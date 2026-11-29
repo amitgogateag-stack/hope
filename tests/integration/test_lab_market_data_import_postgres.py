@@ -11,6 +11,9 @@ from sqlalchemy import create_engine, text
 from hope.application.market_data.lab_import import ingest_verified_export_to_lab
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+)
 from hope.infrastructure.postgres.migrations import apply_migrations
 
 
@@ -90,6 +93,16 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 provider_contract_sha256="d" * 64,
                 observed_at=t2 + timedelta(minutes=2),
             )
+            authorization = MarketDataStorageAuthorization(
+                provider_contract_sha256="d" * 64,
+                decision_receipt_sha256="e" * 64,
+                permission_state="GRANTED",
+                usage_scope="RESEARCH_STORAGE",
+                valid_from=t0,
+                valid_until=t2 + timedelta(days=31),
+                retain_until=t2 + timedelta(days=30),
+                display_permitted=False,
+            )
             receipt = ingest_verified_export_to_lab(
                 connection,
                 expected_database_name=database_name,
@@ -99,11 +112,25 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                 export_path=export,
                 evidence=evidence,
+                storage_authorization=authorization,
+                authorization_evaluated_at=t2 + timedelta(minutes=3),
             )
             assert receipt["bar_count"] == 2 and receipt["sealed"] is True
             assert receipt["paper_authority"] is False
             assert receipt["release_admission"] is False
             assert receipt["live_enabled"] is False
+            assert receipt["display_permitted"] is False
+            manifest = connection.execute(
+                text(
+                    "SELECT manifest FROM market_data_coverage_manifests "
+                    "WHERE dataset_version_id=:id"
+                ),
+                {"id": good_version_id},
+            ).scalar_one()
+            assert manifest["storage_authorization"]["decision_receipt_sha256"] == "e" * 64
+            assert manifest["storage_authorization"]["retain_until"] == (
+                authorization.retain_until.isoformat()
+            )
 
             export.write_bytes(payload + b"\n")
             with pytest.raises(ValueError, match="PAYLOAD_DIGEST_MISMATCH"):
@@ -116,6 +143,8 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                     export_path=export,
                     evidence=evidence,
+                    storage_authorization=authorization,
+                    authorization_evaluated_at=t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests WHERE dataset_version_id=:id"

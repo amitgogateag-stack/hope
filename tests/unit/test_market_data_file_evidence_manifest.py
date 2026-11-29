@@ -11,16 +11,22 @@ from hope.infrastructure.market_data.file_provider import (
     VerifiedCsvMarketDataProvider,
     market_data_file_evidence_payload,
 )
-from hope.infrastructure.market_data.lifecycle import ingest_and_seal_market_data_windows
+from hope.infrastructure.market_data.lifecycle import (
+    ingest_and_seal_market_data_windows,
+)
 from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.market_data.recovery import ingest_market_data_recovery_windows
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+    market_data_storage_authorization_payload,
+)
 from hope.infrastructure.repositories.market_data_manifest import (
     build_market_data_manifest,
     manifest_evidence,
     manifest_file_evidence,
+    manifest_storage_authorization,
     validate_manifest_file_evidence,
 )
-
 
 HEADER = "source,source_symbol,event_time,available_time,ingestion_time,effective_time,open,high,low,close,volume\n"
 ROW = "TEST,ABC,2026-11-20T14:30:00Z,2026-11-20T14:31:00Z,2026-11-20T14:32:00Z,,100,101,99,100,10\n"
@@ -59,6 +65,52 @@ def test_manifest_canonically_binds_file_and_provider_contract_identity():
     assert restored.max_bytes == 32 * 1024 * 1024  # runtime read bound is not provenance
     assert manifest_evidence(manifest)[0] == {(instrument, request().start)}
     validate_manifest_file_evidence(manifest, pinned)
+
+
+def test_manifest_canonically_binds_storage_permission_and_retention():
+    pinned = evidence()
+    authorization = MarketDataStorageAuthorization(
+        provider_contract_sha256=pinned.provider_contract_sha256,
+        decision_receipt_sha256="d" * 64,
+        permission_state="GRANTED",
+        usage_scope="RESEARCH_STORAGE",
+        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
+        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
+        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
+        display_permitted=False,
+    )
+    manifest = build_market_data_manifest(
+        uuid4(),
+        (request(),),
+        identity_map={("TEST", "ABC"): uuid4()},
+        provider_evidence=pinned,
+        storage_authorization=authorization,
+    )
+    assert manifest["storage_authorization"] == (
+        market_data_storage_authorization_payload(authorization)
+    )
+    assert manifest_storage_authorization(manifest) == authorization
+
+
+def test_storage_authorization_requires_matching_provider_evidence():
+    authorization = MarketDataStorageAuthorization(
+        provider_contract_sha256="d" * 64,
+        decision_receipt_sha256="e" * 64,
+        permission_state="GRANTED",
+        usage_scope="RESEARCH_STORAGE",
+        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
+        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
+        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
+        display_permitted=False,
+    )
+    with pytest.raises(ValueError, match="CONTRACT_DIGEST_MISMATCH"):
+        build_market_data_manifest(
+            uuid4(),
+            (request(),),
+            identity_map={("TEST", "ABC"): uuid4()},
+            provider_evidence=evidence(),
+            storage_authorization=authorization,
+        )
 
 
 def test_manifest_rejects_provider_evidence_from_another_source():

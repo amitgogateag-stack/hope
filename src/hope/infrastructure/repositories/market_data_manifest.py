@@ -14,6 +14,11 @@ from hope.infrastructure.market_data.file_provider import (
     parse_market_data_file_evidence,
 )
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+    market_data_storage_authorization_payload,
+    parse_market_data_storage_authorization,
+)
 
 
 class SqlAlchemyMarketDataCoverageManifestRepository:
@@ -30,6 +35,7 @@ class SqlAlchemyMarketDataCoverageManifestRepository:
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         if not isinstance(dataset_version_id, UUID):
             raise TypeError("MARKET_DATA_MANIFEST_REQUIRES_DATASET_VERSION_ID")
@@ -41,6 +47,7 @@ class SqlAlchemyMarketDataCoverageManifestRepository:
             requests,
             identity_map=identity_map,
             provider_evidence=provider_evidence,
+            storage_authorization=storage_authorization,
         )
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         manifest_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -145,6 +152,7 @@ def build_market_data_manifest(
     *,
     identity_map: Mapping[tuple[str, str], UUID],
     provider_evidence: MarketDataFileEvidence | None = None,
+    storage_authorization: MarketDataStorageAuthorization | None = None,
 ) -> dict[str, object]:
     if not isinstance(universe_version_id, UUID):
         raise TypeError("MARKET_DATA_MANIFEST_REQUIRES_UNIVERSE_VERSION_ID")
@@ -203,6 +211,14 @@ def build_market_data_manifest(
         if provider_evidence.observed_at < max(request.end.astimezone(UTC) for request in requests):
             raise ValueError("MARKET_DATA_MANIFEST_PROVIDER_EVIDENCE_PRECEDES_WINDOW")
         payload["provider_evidence"] = evidence_payload
+    if storage_authorization is not None:
+        if provider_evidence is None:
+            raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRES_EVIDENCE")
+        if storage_authorization.provider_contract_sha256 != provider_evidence.provider_contract_sha256:
+            raise ValueError("MARKET_DATA_STORAGE_CONTRACT_DIGEST_MISMATCH")
+        payload["storage_authorization"] = market_data_storage_authorization_payload(
+            storage_authorization
+        )
     return payload
 
 
@@ -210,6 +226,14 @@ def manifest_file_evidence(manifest: Mapping[str, object]) -> MarketDataFileEvid
     if "provider_evidence" not in manifest:
         return None
     return parse_market_data_file_evidence(manifest["provider_evidence"])
+
+
+def manifest_storage_authorization(
+    manifest: Mapping[str, object],
+) -> MarketDataStorageAuthorization | None:
+    if "storage_authorization" not in manifest:
+        return None
+    return parse_market_data_storage_authorization(manifest["storage_authorization"])
 
 
 def validate_manifest_file_evidence(

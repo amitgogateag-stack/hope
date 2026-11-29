@@ -1,9 +1,11 @@
 """Atomic LAB-only ingestion of an independently pinned provider export."""
+
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
-from typing import Mapping
 from uuid import UUID
 
 from sqlalchemy import Connection, text
@@ -12,8 +14,14 @@ from hope.infrastructure.market_data.file_provider import (
     MarketDataFileEvidence,
     VerifiedCsvMarketDataProvider,
 )
-from hope.infrastructure.market_data.lifecycle import ingest_and_seal_market_data_windows
+from hope.infrastructure.market_data.lifecycle import (
+    ingest_and_seal_market_data_windows,
+)
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+    market_data_storage_authorization_sha256,
+)
 from hope.infrastructure.repositories.market_bars import SqlAlchemyMarketBarSink
 from hope.infrastructure.repositories.market_data_finalizer import (
     SqlAlchemyMarketDataVersionFinalizer,
@@ -21,7 +29,6 @@ from hope.infrastructure.repositories.market_data_finalizer import (
 from hope.infrastructure.repositories.market_data_manifest import (
     SqlAlchemyMarketDataCoverageManifestRepository,
 )
-
 
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
 
@@ -45,6 +52,8 @@ def ingest_verified_export_to_lab(
     identity_map: Mapping[tuple[str, str], UUID],
     export_path: str | Path,
     evidence: MarketDataFileEvidence,
+    storage_authorization: MarketDataStorageAuthorization,
+    authorization_evaluated_at: datetime,
 ) -> dict[str, object]:
     """Persist and seal one verified export in an existing LAB staging version.
 
@@ -64,6 +73,12 @@ def ingest_verified_export_to_lab(
         raise TypeError("MARKET_DATA_LAB_REQUEST_PLAN_REQUIRED")
     if type(evidence) is not MarketDataFileEvidence:
         raise TypeError("MARKET_DATA_LAB_EVIDENCE_REQUIRED")
+    if type(storage_authorization) is not MarketDataStorageAuthorization:
+        raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
+    storage_authorization.authorize(
+        evidence,
+        evaluated_at=authorization_evaluated_at,
+    )
     if not connection.in_transaction():
         raise ValueError("MARKET_DATA_LAB_EXPLICIT_TRANSACTION_REQUIRED")
 
@@ -87,6 +102,7 @@ def ingest_verified_export_to_lab(
             requests,
             identity_map=identity_map,
             provider_evidence=evidence,
+            storage_authorization=storage_authorization,
         )
         batches = ingest_and_seal_market_data_windows(
             provider,
@@ -96,18 +112,22 @@ def ingest_verified_export_to_lab(
             requests,
             identity_map=identity_map,
         )
-        result = connection.execute(
-            text(
-                "SELECT dv.immutable, dv.vintage_label, m.manifest_hash, "
-                "(SELECT count(*) FROM market_bars b "
-                " WHERE b.dataset_version_id=dv.dataset_version_id) AS bar_count "
-                "FROM dataset_versions dv "
-                "JOIN market_data_coverage_manifests m "
-                "ON m.dataset_version_id=dv.dataset_version_id "
-                "WHERE dv.dataset_version_id=:dataset_version_id"
-            ),
-            {"dataset_version_id": dataset_version_id},
-        ).mappings().one()
+        result = (
+            connection.execute(
+                text(
+                    "SELECT dv.immutable, dv.vintage_label, m.manifest_hash, "
+                    "(SELECT count(*) FROM market_bars b "
+                    " WHERE b.dataset_version_id=dv.dataset_version_id) AS bar_count "
+                    "FROM dataset_versions dv "
+                    "JOIN market_data_coverage_manifests m "
+                    "ON m.dataset_version_id=dv.dataset_version_id "
+                    "WHERE dv.dataset_version_id=:dataset_version_id"
+                ),
+                {"dataset_version_id": dataset_version_id},
+            )
+            .mappings()
+            .one()
+        )
         expected_bar_count = sum(len(batch.bars) for batch in batches)
         if (
             result["immutable"] is not True
@@ -121,6 +141,11 @@ def ingest_verified_export_to_lab(
             "dataset_version_id": str(dataset_version_id),
             "universe_version_id": str(universe_version_id),
             "manifest_sha256": result["manifest_hash"],
+            "storage_authorization_sha256": market_data_storage_authorization_sha256(
+                storage_authorization
+            ),
+            "retain_until": storage_authorization.retain_until.isoformat(),
+            "display_permitted": storage_authorization.display_permitted,
             "bar_count": result["bar_count"],
             "sealed": True,
             "paper_authority": False,
