@@ -9,11 +9,17 @@ from hope.infrastructure.market_data.file_provider import (
     MarketDataFileEvidence,
     VerifiedCsvMarketDataProvider,
 )
-from hope.infrastructure.market_data.ingestion import NormalizedMarketBarBatch
 from hope.infrastructure.market_data.identity import snapshot_request_bindings
+from hope.infrastructure.market_data.ingestion import NormalizedMarketBarBatch
 from hope.infrastructure.market_data.persistence import MarketBarSink
 from hope.infrastructure.market_data.pipeline import ingest_market_data_window
-from hope.infrastructure.market_data.provider import MarketDataProvider, MarketDataRequest
+from hope.infrastructure.market_data.provider import (
+    MarketDataProvider,
+    MarketDataRequest,
+)
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+)
 
 
 @runtime_checkable
@@ -25,6 +31,7 @@ class MarketDataVersionFinalizer(Protocol):
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         ...
 
@@ -35,6 +42,7 @@ class MarketDataVersionFinalizer(Protocol):
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         ...
 
@@ -48,6 +56,7 @@ def ingest_and_seal_market_data_windows(
     *,
     identity_map: Mapping[tuple[str, str], UUID],
     session_calendar: MarketSessionCalendar | None = None,
+    storage_authorization: MarketDataStorageAuthorization | None = None,
 ) -> tuple[NormalizedMarketBarBatch, ...]:
     """Ingest deterministic windows only after durable-manifest preflight.
 
@@ -119,8 +128,16 @@ def ingest_and_seal_market_data_windows(
     if not callable(preflight):
         raise TypeError("MARKET_DATA_LIFECYCLE_MANIFEST_PREFLIGHT_REQUIRED")
     provider_evidence = provider.evidence if type(provider) is VerifiedCsvMarketDataProvider else None
+    if storage_authorization is not None and provider_evidence is None:
+        raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRES_FILE_PROVIDER")
     if provider_evidence is None:
         preflight(dataset_version_id, requests, identity_map=identity_map)
+    elif storage_authorization is not None:
+        preflight(
+            dataset_version_id, requests, identity_map=identity_map,
+            provider_evidence=provider_evidence,
+            storage_authorization=storage_authorization,
+        )
     else:
         preflight(
             dataset_version_id, requests, identity_map=identity_map,
@@ -139,6 +156,12 @@ def ingest_and_seal_market_data_windows(
     )
     if provider_evidence is None:
         finalizer.finalize(dataset_version_id, requests, identity_map=identity_map)
+    elif storage_authorization is not None:
+        finalizer.finalize(
+            dataset_version_id, requests, identity_map=identity_map,
+            provider_evidence=provider_evidence,
+            storage_authorization=storage_authorization,
+        )
     else:
         finalizer.finalize(
             dataset_version_id, requests, identity_map=identity_map,

@@ -111,6 +111,7 @@ def ingest_verified_export_to_lab(
             dataset_version_id,
             requests,
             identity_map=identity_map,
+            storage_authorization=storage_authorization,
         )
         result = (
             connection.execute(

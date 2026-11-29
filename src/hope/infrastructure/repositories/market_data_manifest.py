@@ -236,6 +236,21 @@ def manifest_storage_authorization(
     return parse_market_data_storage_authorization(manifest["storage_authorization"])
 
 
+def validate_manifest_storage_authorization(
+    manifest: Mapping[str, object],
+    storage_authorization: MarketDataStorageAuthorization | None,
+) -> None:
+    declared = manifest_storage_authorization(manifest)
+    if declared is None and storage_authorization is None:
+        return
+    if declared is None or storage_authorization is None:
+        raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_MISMATCH")
+    if market_data_storage_authorization_payload(declared) != (
+        market_data_storage_authorization_payload(storage_authorization)
+    ):
+        raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_MISMATCH")
+
+
 def validate_manifest_file_evidence(
     manifest: Mapping[str, object],
     provider_evidence: MarketDataFileEvidence | None,
