@@ -65,3 +65,13 @@ savepoint. Any caught failure removes both manifest and bars. Its receipt keeps
 PAPER authority, release admission, and LIVE explicitly false. The service does
 not create databases, identities, credentials, datasets, universes, providers,
 orders, strategies, deployment configuration, or an activation path.
+
+Persistence also requires a version 2 storage-authorization receipt. The
+receipt binds the exact canonical provider source as well as the provider
+contract and decision digests. Provider evidence acquired before the grant's
+effective time, outside its validity window, or after the authorization
+evaluation instant is refused before the export is opened. This prevents a
+valid contract digest from being replayed across provider identities and keeps
+future-dated or retrospectively unlicensed bytes out of the transaction. A
+version 1 receipt is deliberately rejected because it did not bind source
+identity.

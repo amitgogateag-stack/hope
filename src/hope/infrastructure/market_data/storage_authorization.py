@@ -31,6 +31,7 @@ class MarketDataStorageAuthorization:
     deadline denies persistence before any provider bytes are read.
     """
 
+    source: str
     provider_contract_sha256: str
     decision_receipt_sha256: str
     permission_state: str
@@ -41,6 +42,12 @@ class MarketDataStorageAuthorization:
     display_permitted: bool
 
     def __post_init__(self) -> None:
+        if (
+            type(self.source) is not str
+            or not self.source
+            or self.source != self.source.strip()
+        ):
+            raise ValueError("MARKET_DATA_STORAGE_SOURCE_INVALID")
         if any(
             type(value) is not str or _DIGEST.fullmatch(value) is None
             for value in (
@@ -78,6 +85,8 @@ class MarketDataStorageAuthorization:
         evaluated_at = _utc(evaluated_at, "MARKET_DATA_STORAGE_EVALUATED_AT_INVALID")
         if self.permission_state != "GRANTED":
             raise ValueError("MARKET_DATA_STORAGE_PERMISSION_NOT_GRANTED")
+        if not hmac.compare_digest(self.source, evidence.source):
+            raise ValueError("MARKET_DATA_STORAGE_SOURCE_MISMATCH")
         if not hmac.compare_digest(
             self.provider_contract_sha256,
             evidence.provider_contract_sha256,
@@ -87,6 +96,10 @@ class MarketDataStorageAuthorization:
             raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_NOT_CURRENT")
         if evaluated_at >= self.retain_until:
             raise ValueError("MARKET_DATA_STORAGE_RETENTION_EXPIRED")
+        if not self.valid_from <= evidence.observed_at < self.valid_until:
+            raise ValueError("MARKET_DATA_STORAGE_EVIDENCE_OUTSIDE_GRANT")
+        if evidence.observed_at > evaluated_at:
+            raise ValueError("MARKET_DATA_STORAGE_EVIDENCE_FROM_FUTURE")
 
 
 def market_data_storage_authorization_payload(
@@ -95,7 +108,8 @@ def market_data_storage_authorization_payload(
     if type(authorization) is not MarketDataStorageAuthorization:
         raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
     return {
-        "schema": "hope.market-data-storage-authorization.v1",
+        "schema": "hope.market-data-storage-authorization.v2",
+        "source": authorization.source,
         "provider_contract_sha256": authorization.provider_contract_sha256,
         "decision_receipt_sha256": authorization.decision_receipt_sha256,
         "permission_state": authorization.permission_state,
@@ -120,6 +134,7 @@ def parse_market_data_storage_authorization(
 ) -> MarketDataStorageAuthorization:
     expected_fields = {
         "schema",
+        "source",
         "provider_contract_sha256",
         "decision_receipt_sha256",
         "permission_state",
@@ -132,7 +147,7 @@ def parse_market_data_storage_authorization(
     if type(payload) is not dict or set(payload) != expected_fields:
         raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_INVALID")
     values = cast(dict[str, object], payload)
-    if values["schema"] != "hope.market-data-storage-authorization.v1":
+    if values["schema"] != "hope.market-data-storage-authorization.v2":
         raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_INVALID")
     timestamps: dict[str, datetime] = {}
     for field in ("valid_from", "valid_until", "retain_until"):
@@ -148,6 +163,7 @@ def parse_market_data_storage_authorization(
         timestamps[field] = parsed
     try:
         return MarketDataStorageAuthorization(
+            source=cast(str, values["source"]),
             provider_contract_sha256=cast(str, values["provider_contract_sha256"]),
             decision_receipt_sha256=cast(str, values["decision_receipt_sha256"]),
             permission_state=cast(str, values["permission_state"]),

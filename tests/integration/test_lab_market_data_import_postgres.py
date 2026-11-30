@@ -46,6 +46,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             dataset_id = uuid4()
             good_version_id = uuid4()
             failed_version_id = uuid4()
+            source_failed_version_id = uuid4()
             universe_id = uuid4()
             universe_version_id = uuid4()
             t0 = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
@@ -62,8 +63,14 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             connection.execute(text(
                 "INSERT INTO dataset_versions(dataset_version_id,dataset_id,version,vintage_label,immutable) "
                 "VALUES (:good,:dataset,'good','staging',FALSE),"
-                "(:failed,:dataset,'failed','staging',FALSE)"
-            ), {"good": good_version_id, "failed": failed_version_id, "dataset": dataset_id})
+                "(:failed,:dataset,'failed','staging',FALSE),"
+                "(:source_failed,:dataset,'source-failed','staging',FALSE)"
+            ), {
+                "good": good_version_id,
+                "failed": failed_version_id,
+                "source_failed": source_failed_version_id,
+                "dataset": dataset_id,
+            })
             connection.execute(text(
                 "INSERT INTO universes(universe_id,name) VALUES (:id,:name)"
             ), {"id": universe_id, "name": f"lab-import-{universe_id}"})
@@ -94,6 +101,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 observed_at=t2 + timedelta(minutes=2),
             )
             authorization = MarketDataStorageAuthorization(
+                source="TEST_EXPORT",
                 provider_contract_sha256="d" * 64,
                 decision_receipt_sha256="e" * 64,
                 permission_state="GRANTED",
@@ -131,6 +139,41 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert manifest["storage_authorization"]["retain_until"] == (
                 authorization.retain_until.isoformat()
             )
+
+            wrong_source_authorization = MarketDataStorageAuthorization(
+                source="OTHER_EXPORT",
+                provider_contract_sha256="d" * 64,
+                decision_receipt_sha256="f" * 64,
+                permission_state="GRANTED",
+                usage_scope="RESEARCH_STORAGE",
+                valid_from=t0,
+                valid_until=t2 + timedelta(days=31),
+                retain_until=t2 + timedelta(days=30),
+                display_permitted=False,
+            )
+            with pytest.raises(ValueError, match="SOURCE_MISMATCH"):
+                ingest_verified_export_to_lab(
+                    connection,
+                    expected_database_name=database_name,
+                    dataset_version_id=source_failed_version_id,
+                    universe_version_id=universe_version_id,
+                    requests=(market_request,),
+                    identity_map={("TEST_EXPORT", "ABC"): instrument_id},
+                    export_path=export,
+                    evidence=evidence,
+                    storage_authorization=wrong_source_authorization,
+                    authorization_evaluated_at=t2 + timedelta(minutes=3),
+                )
+            assert connection.execute(text(
+                "SELECT count(*) FROM market_data_coverage_manifests "
+                "WHERE dataset_version_id=:id"
+            ), {"id": source_failed_version_id}).scalar_one() == 0
+            assert connection.execute(text(
+                "SELECT count(*) FROM market_bars WHERE dataset_version_id=:id"
+            ), {"id": source_failed_version_id}).scalar_one() == 0
+            assert connection.execute(text(
+                "SELECT immutable FROM dataset_versions WHERE dataset_version_id=:id"
+            ), {"id": source_failed_version_id}).scalar_one() is False
 
             export.write_bytes(payload + b"\n")
             with pytest.raises(ValueError, match="PAYLOAD_DIGEST_MISMATCH"):

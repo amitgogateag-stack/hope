@@ -24,6 +24,7 @@ def evidence(contract: str = "a" * 64) -> MarketDataFileEvidence:
 
 def authorization(**changes) -> MarketDataStorageAuthorization:
     values = {
+        "source": "SYNTHETIC_TEST_ONLY",
         "provider_contract_sha256": "a" * 64,
         "decision_receipt_sha256": "c" * 64,
         "permission_state": "GRANTED",
@@ -59,6 +60,37 @@ def test_contract_mismatch_fails_closed():
         authorization().authorize(evidence("d" * 64), evaluated_at=T0)
 
 
+def test_source_identity_is_bound_to_the_receipt():
+    other_source = MarketDataFileEvidence(
+        source="OTHER_SYNTHETIC_SOURCE",
+        payload_sha256="b" * 64,
+        provider_contract_sha256="a" * 64,
+        observed_at=T0,
+    )
+    with pytest.raises(ValueError, match="SOURCE_MISMATCH"):
+        authorization().authorize(other_source, evaluated_at=T0)
+
+
+@pytest.mark.parametrize(
+    ("observed_at", "evaluated_at", "message"),
+    [
+        (T0 - timedelta(days=2), T0, "EVIDENCE_OUTSIDE_GRANT"),
+        (T0 + timedelta(seconds=1), T0, "EVIDENCE_FROM_FUTURE"),
+    ],
+)
+def test_evidence_acquisition_time_must_be_covered_and_not_future(
+    observed_at, evaluated_at, message
+):
+    observed = MarketDataFileEvidence(
+        source="SYNTHETIC_TEST_ONLY",
+        payload_sha256="b" * 64,
+        provider_contract_sha256="a" * 64,
+        observed_at=observed_at,
+    )
+    with pytest.raises(ValueError, match=message):
+        authorization().authorize(observed, evaluated_at=evaluated_at)
+
+
 @pytest.mark.parametrize(
     ("when", "message"),
     [
@@ -78,6 +110,8 @@ def test_retention_must_be_bounded_by_permission_window():
 
 
 def test_scope_and_display_boolean_are_strict():
+    with pytest.raises(ValueError, match="SOURCE_INVALID"):
+        authorization(source=" SYNTHETIC_TEST_ONLY")
     with pytest.raises(ValueError, match="USAGE_SCOPE_INVALID"):
         authorization(usage_scope="DISPLAY")
     with pytest.raises(TypeError, match="DISPLAY_PERMISSION_INVALID"):
@@ -88,6 +122,7 @@ def test_scope_and_display_boolean_are_strict():
     "change",
     [
         {"schema": "hope.market-data-storage-authorization.v0"},
+        {"schema": "hope.market-data-storage-authorization.v1"},
         {"valid_from": "2026-11-28T12:00:00Z"},
         {"unexpected": "field"},
     ],
