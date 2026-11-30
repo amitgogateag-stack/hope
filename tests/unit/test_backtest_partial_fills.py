@@ -164,3 +164,96 @@ def test_backtest_rejects_non_positive_partial_fill_limit():
         DeterministicBacktest(
             Decimal("10000"), CostModel(version="test"), max_fill_quantity=Decimal("0")
         )
+
+
+@pytest.mark.parametrize(
+    ("instrument_id", "quote_volume"),
+    [
+        (INSTRUMENT, Decimal("30")),
+        (OTHER_INSTRUMENT, Decimal("50")),
+    ],
+    ids=("synthetic-india", "synthetic-us"),
+)
+def test_backtest_caps_each_fill_to_declared_bar_volume_participation(
+    instrument_id, quote_volume
+):
+    first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    signal = Signal(
+        signal_id=UUID("44444444-4444-4444-4444-444444444444"),
+        instrument_id=UUID(instrument_id),
+        strategy_version="synthetic-test-only",
+        decision_time=first,
+        signal_type=SignalType.ENTRY,
+        conviction=Decimal("0.5"),
+        inputs_hash="8" * 64,
+    )
+    assessment = RiskAssessment(
+        signal_id=signal.signal_id,
+        decision=RiskDecision.APPROVE,
+        reason_code="SYNTHETIC_TEST_APPROVED",
+        approved_quantity=Decimal("10"),
+    )
+    decision_bar = bar(first, instrument_id=instrument_id)
+    quote_bar = bar(first + timedelta(minutes=1), "101", instrument_id)
+    quote_bar = quote_bar.model_copy(update={"volume": quote_volume})
+
+    result = DeterministicBacktest(
+        Decimal("10000"),
+        CostModel(version="synthetic-test-only"),
+        max_volume_participation=Decimal("0.1"),
+    ).run(
+        (decision_bar, quote_bar),
+        lambda context: signal if context.as_of == first else None,
+        lambda _signal: assessment,
+        OrderSide.BUY,
+    )
+
+    expected_fill = min(Decimal("10"), quote_volume * Decimal("0.1"))
+    assert len(result.events) == 1
+    assert result.events[0].result.fill.quantity == expected_fill
+    assert result.final_state.positions[UUID(instrument_id)].quantity == expected_fill
+    assert result.unfilled_order_ids == (result.events[0].result.order_id,)
+
+
+def test_backtest_does_not_invent_liquidity_for_zero_volume_quote():
+    first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    signal = make_signal(first)
+    assessment = make_assessment(signal)
+    zero_volume_quote = bar(first + timedelta(minutes=1), "101").model_copy(
+        update={"volume": Decimal("0")}
+    )
+
+    result = DeterministicBacktest(
+        Decimal("10000"),
+        CostModel(version="synthetic-test-only"),
+        max_volume_participation=Decimal("0.1"),
+    ).run(
+        (bar(first), zero_volume_quote),
+        lambda context: signal if context.as_of == first else None,
+        lambda _signal: assessment,
+        OrderSide.BUY,
+    )
+
+    assert result.events == ()
+    assert result.final_state.positions == {}
+    assert len(result.unfilled_order_ids) == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        1,
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        Decimal("0"),
+        Decimal("-0.1"),
+        Decimal("1.01"),
+    ],
+)
+def test_backtest_rejects_invalid_volume_participation(value):
+    with pytest.raises((TypeError, ValueError), match="MAX_VOLUME_PARTICIPATION"):
+        DeterministicBacktest(
+            Decimal("10000"),
+            CostModel(version="test"),
+            max_volume_participation=value,
+        )

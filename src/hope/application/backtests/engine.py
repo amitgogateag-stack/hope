@@ -89,6 +89,10 @@ class DeterministicBacktest:
     ``max_fill_quantity`` is an explicit deterministic execution constraint. When
     set, each eligible quote fills at most that quantity; otherwise the full
     remaining order quantity is filled.
+
+    ``max_volume_participation`` optionally caps each fill to a declared fraction
+    of the quote bar's reported volume.  This is an opt-in research assumption:
+    no participation value is inferred from a provider or silently invented.
     """
 
     def __init__(
@@ -99,6 +103,7 @@ class DeterministicBacktest:
         execution_latency: timedelta = timedelta(0),
         order_submission_delay: timedelta = timedelta(0),
         max_fill_quantity: Decimal | None = None,
+        max_volume_participation: Decimal | None = None,
     ) -> None:
         self._initial_cash = initial_cash
         self._ledger = PortfolioLedger(initial_cash)
@@ -107,6 +112,7 @@ class DeterministicBacktest:
         self._execution_latency = execution_latency
         self._order_submission_delay = order_submission_delay
         self._max_fill_quantity = max_fill_quantity
+        self._max_volume_participation = max_volume_participation
         if execution_latency < timedelta(0):
             raise ValueError("EXECUTION_LATENCY_MUST_BE_NON_NEGATIVE")
         if order_submission_delay < timedelta(0):
@@ -115,6 +121,20 @@ class DeterministicBacktest:
             raise ValueError("MAX_FILL_QUANTITY_MUST_BE_FINITE")
         if max_fill_quantity is not None and max_fill_quantity <= 0:
             raise ValueError("MAX_FILL_QUANTITY_MUST_BE_POSITIVE")
+        if max_volume_participation is not None and not isinstance(
+            max_volume_participation, Decimal
+        ):
+            raise TypeError("MAX_VOLUME_PARTICIPATION_MUST_BE_DECIMAL")
+        if (
+            max_volume_participation is not None
+            and not max_volume_participation.is_finite()
+        ):
+            raise ValueError("MAX_VOLUME_PARTICIPATION_MUST_BE_FINITE")
+        if (
+            max_volume_participation is not None
+            and not Decimal("0") < max_volume_participation <= Decimal("1")
+        ):
+            raise ValueError("MAX_VOLUME_PARTICIPATION_MUST_BE_IN_RANGE")
 
     def run(
         self,
@@ -248,6 +268,13 @@ class DeterministicBacktest:
                         fill_quantity = remaining_quantity
                         if self._max_fill_quantity is not None:
                             fill_quantity = min(fill_quantity, self._max_fill_quantity)
+                        if self._max_volume_participation is not None:
+                            fill_quantity = min(
+                                fill_quantity,
+                                quote_bar.volume * self._max_volume_participation,
+                            )
+                        if fill_quantity <= 0:
+                            continue
                         execution = self._kernel.execute_order(
                             active_result.intent,
                             active_result.order_id,

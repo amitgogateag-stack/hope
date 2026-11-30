@@ -41,6 +41,7 @@ class CounterfactualAcceptanceReplay:
     execution_latency: timedelta
     order_submission_delay: timedelta
     max_fill_quantity: Decimal | None
+    max_volume_participation: Decimal | None
     cost_model_version: str
     horizon_valuation: CounterfactualHorizonValuation
     replay: BacktestResult
@@ -58,6 +59,7 @@ def replay_rejected_entry_acceptance(
     execution_latency: timedelta = timedelta(0),
     order_submission_delay: timedelta = timedelta(0),
     max_fill_quantity: Decimal | None = None,
+    max_volume_participation: Decimal | None = None,
     session_calendar: MarketSessionCalendar | None = None,
 ) -> CounterfactualAcceptanceReplay:
     """Replay one risk-rejected ENTRY on an isolated normal backtest engine.
@@ -127,6 +129,7 @@ def replay_rejected_entry_acceptance(
         execution_latency=execution_latency,
         order_submission_delay=order_submission_delay,
         max_fill_quantity=max_fill_quantity,
+        max_volume_participation=max_volume_participation,
     ).run(
         bounded_bars,
         strategy,
@@ -156,6 +159,7 @@ def replay_rejected_entry_acceptance(
         execution_latency=execution_latency,
         order_submission_delay=order_submission_delay,
         max_fill_quantity=max_fill_quantity,
+        max_volume_participation=max_volume_participation,
         cost_model_version=cost_model.version,
         horizon_valuation=horizon_valuation,
         replay=replay,
