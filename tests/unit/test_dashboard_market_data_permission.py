@@ -59,7 +59,8 @@ def manifest(*, permission="GRANTED", display=True, retain_until=None):
             "observed_at": "2026-11-03T00:00:00+00:00",
         },
         "storage_authorization": {
-            "schema": "hope.market-data-storage-authorization.v1",
+            "schema": "hope.market-data-storage-authorization.v2",
+            "source": "SYNTHETIC_TEST_ONLY",
             "provider_contract_sha256": "b" * 64,
             "decision_receipt_sha256": "c" * 64,
             "permission_state": permission,
@@ -108,8 +109,32 @@ def test_provider_evidence_without_exact_authorization_fails_closed():
         **malformed["storage_authorization"],
         "display_permitted": "true",
     }
-    for value in (missing, malformed):
+    legacy = manifest()
+    legacy["storage_authorization"] = {
+        key: value
+        for key, value in legacy["storage_authorization"].items()
+        if key != "source"
+    }
+    legacy["storage_authorization"]["schema"] = (
+        "hope.market-data-storage-authorization.v1"
+    )
+    for value in (missing, malformed, legacy):
         connection = Connection([dataset(value)])
+        assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
+        assert connection.aggregated is False
+
+
+def test_storage_authorization_identity_must_match_provider_evidence():
+    for field, value in (
+        ("source", "OTHER_SYNTHETIC_SOURCE"),
+        ("provider_contract_sha256", "d" * 64),
+    ):
+        mismatched = manifest()
+        mismatched["storage_authorization"] = {
+            **mismatched["storage_authorization"],
+            field: value,
+        }
+        connection = Connection([dataset(mismatched)])
         assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
         assert connection.aggregated is False
 

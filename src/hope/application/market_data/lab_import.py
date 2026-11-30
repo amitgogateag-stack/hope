@@ -88,7 +88,7 @@ def ingest_verified_export_to_lab(
         request_plan=requests,
     )
     with connection.begin_nested():
-        actual_database_name = connection.execute(
+        actual_database_name: str = connection.execute(
             text("SELECT current_database()")
         ).scalar_one()
         if actual_database_name == "hope":

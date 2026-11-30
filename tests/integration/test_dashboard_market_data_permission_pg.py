@@ -113,6 +113,7 @@ def _seed_sealed_provider_dataset(connection, *, display_permitted):
         observed_at=end_time,
     )
     authorization = MarketDataStorageAuthorization(
+        source=source,
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
         permission_state="GRANTED",
@@ -153,7 +154,7 @@ def _seed_sealed_provider_dataset(connection, *, display_permitted):
         provider_evidence=evidence,
         storage_authorization=authorization,
     )
-    return observed_at
+    return observed_at, version_id
 
 
 @pytest.mark.parametrize("display_permitted", [True, False])
@@ -166,7 +167,7 @@ def test_dashboard_postgres_obeys_separate_provider_display_permission(
         connection.execute(
             text(f'SET LOCAL search_path TO "{dashboard_permission_schema}", public')
         )
-        observed_at = _seed_sealed_provider_dataset(
+        observed_at, _ = _seed_sealed_provider_dataset(
             connection,
             display_permitted=display_permitted,
         )
@@ -181,3 +182,29 @@ def test_dashboard_postgres_obeys_separate_provider_display_permission(
             }
         else:
             assert projection == {"status": "UNAVAILABLE"}
+
+
+def test_dashboard_postgres_rejects_corrupted_authorization_source(
+    postgres_engine,
+    dashboard_permission_schema,
+):
+    with postgres_engine.begin() as connection:
+        connection.execute(
+            text(f'SET LOCAL search_path TO "{dashboard_permission_schema}", public')
+        )
+        observed_at, version_id = _seed_sealed_provider_dataset(
+            connection,
+            display_permitted=True,
+        )
+        connection.execute(
+            text(
+                "UPDATE market_data_coverage_manifests SET manifest=jsonb_set("
+                "manifest,'{storage_authorization,source}',to_jsonb('OTHER'::text)) "
+                "WHERE dataset_version_id=:version_id"
+            ),
+            {"version_id": version_id},
+        )
+
+        assert _market_data_projection(connection, observed_at) == {
+            "status": "UNAVAILABLE"
+        }

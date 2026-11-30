@@ -6,6 +6,7 @@ The export is local: operators decide where the resulting JSON is served.
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from hope.api.dashboard_projection import (
 from hope.infrastructure.durable_file import durable_replace
 from hope.infrastructure.repositories.market_data_manifest import (
     manifest_evidence,
+    manifest_file_evidence,
     manifest_storage_authorization,
 )
 
@@ -73,14 +75,21 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
             return {"status": "UNAVAILABLE"}
         try:
             manifest_evidence(manifest)
+            provider_evidence = manifest_file_evidence(manifest)
             authorization = manifest_storage_authorization(manifest)
         except (TypeError, ValueError):
             return {"status": "UNAVAILABLE"}
-        has_provider_evidence = "provider_evidence" in manifest
+        has_provider_evidence = provider_evidence is not None
         if has_provider_evidence != (authorization is not None):
             return {"status": "UNAVAILABLE"}
         if authorization is not None and (
-            authorization.permission_state != "GRANTED"
+            provider_evidence is None
+            or not hmac.compare_digest(authorization.source, provider_evidence.source)
+            or not hmac.compare_digest(
+                authorization.provider_contract_sha256,
+                provider_evidence.provider_contract_sha256,
+            )
+            or authorization.permission_state != "GRANTED"
             or authorization.display_permitted is not True
             or not authorization.valid_from <= observed_at < authorization.valid_until
             or observed_at >= authorization.retain_until

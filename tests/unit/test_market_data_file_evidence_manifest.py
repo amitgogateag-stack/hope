@@ -71,6 +71,7 @@ def test_manifest_canonically_binds_file_and_provider_contract_identity():
 def test_manifest_canonically_binds_storage_permission_and_retention():
     pinned = evidence()
     authorization = MarketDataStorageAuthorization(
+        source=pinned.source,
         provider_contract_sha256=pinned.provider_contract_sha256,
         decision_receipt_sha256="d" * 64,
         permission_state="GRANTED",
@@ -96,6 +97,7 @@ def test_manifest_canonically_binds_storage_permission_and_retention():
 
 def test_storage_authorization_requires_matching_provider_evidence():
     authorization = MarketDataStorageAuthorization(
+        source="TEST",
         provider_contract_sha256="d" * 64,
         decision_receipt_sha256="e" * 64,
         permission_state="GRANTED",
@@ -118,6 +120,7 @@ def test_storage_authorization_requires_matching_provider_evidence():
 def test_runtime_storage_authorization_must_match_manifest():
     pinned = evidence()
     authorization = MarketDataStorageAuthorization(
+        source=pinned.source,
         provider_contract_sha256=pinned.provider_contract_sha256,
         decision_receipt_sha256="d" * 64,
         permission_state="GRANTED",
@@ -134,6 +137,7 @@ def test_runtime_storage_authorization_must_match_manifest():
     with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
         validate_manifest_storage_authorization(manifest, None)
     replacement = MarketDataStorageAuthorization(
+        source=authorization.source,
         provider_contract_sha256=authorization.provider_contract_sha256,
         decision_receipt_sha256="e" * 64,
         permission_state=authorization.permission_state,
@@ -202,6 +206,7 @@ def test_file_provider_evidence_crosses_preflight_and_final_seal(tmp_path):
     pinned = evidence(payload)
     provider = VerifiedCsvMarketDataProvider(path, pinned)
     authorization = MarketDataStorageAuthorization(
+        source=pinned.source,
         provider_contract_sha256=pinned.provider_contract_sha256,
         decision_receipt_sha256="d" * 64,
         permission_state="GRANTED",

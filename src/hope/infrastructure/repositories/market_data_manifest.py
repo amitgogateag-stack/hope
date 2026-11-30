@@ -214,7 +214,12 @@ def build_market_data_manifest(
     if storage_authorization is not None:
         if provider_evidence is None:
             raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRES_EVIDENCE")
-        if storage_authorization.provider_contract_sha256 != provider_evidence.provider_contract_sha256:
+        if storage_authorization.source != provider_evidence.source:
+            raise ValueError("MARKET_DATA_STORAGE_SOURCE_MISMATCH")
+        if (
+            storage_authorization.provider_contract_sha256
+            != provider_evidence.provider_contract_sha256
+        ):
             raise ValueError("MARKET_DATA_STORAGE_CONTRACT_DIGEST_MISMATCH")
         payload["storage_authorization"] = market_data_storage_authorization_payload(
             storage_authorization
