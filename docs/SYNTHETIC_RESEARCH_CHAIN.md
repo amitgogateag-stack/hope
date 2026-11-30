@@ -49,3 +49,8 @@ all six cases and the workflow must pass. Test cleanup drops only its exact
 new randomly named database, including on failure. No AWS initialization,
 service change, real provider fetch, operational activation or deployment is
 part of this command.
+
+Each receipt records the exact reviewed source commit separately from the
+ephemeral merge commit executed by pull-request CI. The source commit is the
+candidate identity; the tested commit records the actual combined tree and must
+not be substituted for release provenance.

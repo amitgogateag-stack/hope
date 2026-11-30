@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 import runpy
-import subprocess
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -53,6 +52,17 @@ from hope.infrastructure.scheduling.paper_reconciliation import (
 
 ROOT = Path(__file__).parents[2]
 seed = runpy.run_path(str(Path(__file__).with_name("m2_research_fixture.py")))["seed"]
+
+
+def _required_commit(name: str) -> str:
+    value = os.getenv(name)
+    if value is None or len(value) != 40:
+        raise ValueError(f"{name}_REQUIRED")
+    try:
+        int(value, 16)
+    except ValueError as error:
+        raise ValueError(f"{name}_INVALID") from error
+    return value.lower()
 
 
 class SyntheticIndicatorStrategy(Strategy):
@@ -104,6 +114,8 @@ def test_connected_synthetic_research_chain(
         and os.getenv("HOPE_DISPOSABLE_POSTGRES_ACCEPTANCE") != "1"
     ):
         pytest.skip("explicit disposable PostgreSQL acceptance required")
+    source_commit = _required_commit("HOPE_SOURCE_COMMIT")
+    tested_commit = _required_commit("HOPE_TESTED_COMMIT")
     database = "hope_lab_chain_" + uuid4().hex
     admin = create_engine(postgres_engine.url, isolation_level="AUTOCOMMIT")
     with admin.connect() as connection:
@@ -294,13 +306,10 @@ def test_connected_synthetic_research_chain(
                     "pnl": str(valuation.total_pnl),
                 }
 
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip()
         with engine.connect() as connection:
             snapshot = build_dashboard_snapshot(
                 connection,
-                deployed_commit=commit,
+                deployed_commit=source_commit,
                 data_classification="DISPOSABLE_LAB",
                 expected_database=database,
             )
@@ -335,7 +344,9 @@ def test_connected_synthetic_research_chain(
             "live_enabled": False,
             "independent_production_admission": False,
             "reviewer_authority": "EXPLICIT_TEST_MODEL",
-            "release_commit": commit,
+            "release_commit": source_commit,
+            "source_commit": source_commit,
+            "tested_commit": tested_commit,
             "market": market.value,
             "currency": currency,
             "scenario": scenario,

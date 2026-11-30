@@ -12,6 +12,9 @@ jobs:
   test:
     name: test (PostgreSQL ${{ matrix.postgres.major }})
     runs-on: ubuntu-latest
+    env:
+      HOPE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      HOPE_TESTED_COMMIT: ${{ github.sha }}
     strategy:
       fail-fast: false
       matrix:
