@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from hope.application.market_data.lab_compatibility import (
+    inspect_market_lab_compatibility,
+)
+from hope.infrastructure.postgres.migrations import apply_migrations
+
+
+@pytest.mark.integration
+def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
+    postgres_engine, request
+):
+    database_name = f"hope_market_lab_{uuid4().hex}"
+    admin_engine = create_engine(postgres_engine.url, isolation_level="AUTOCOMMIT")
+    with admin_engine.connect() as admin:
+        admin.exec_driver_sql(f'CREATE DATABASE "{database_name}"')
+    lab_engine = create_engine(postgres_engine.url.set(database=database_name))
+
+    def cleanup() -> None:
+        lab_engine.dispose(close=True)
+        with admin_engine.connect() as admin:
+            admin.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database_name}" WITH (FORCE)')
+        admin_engine.dispose(close=True)
+
+    request.addfinalizer(cleanup)
+    migrations_dir = Path(__file__).parents[2] / "migrations"
+
+    with lab_engine.begin() as connection:
+        connection.execute(text("CREATE TABLE source_batches(id bigint PRIMARY KEY)"))
+        connection.execute(text("CREATE TABLE daily_bars(id bigint PRIMARY KEY)"))
+        connection.execute(text(
+            "CREATE TABLE hope_schema_migrations("
+            "version text PRIMARY KEY,checksum char(64),applied_at timestamptz DEFAULT now())"
+        ))
+        connection.execute(text(
+            "INSERT INTO hope_schema_migrations(version,checksum) "
+            "VALUES ('001_initial.sql',repeat('0',64))"
+        ))
+
+    with lab_engine.connect() as connection:
+        with connection.begin():
+            report = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+            )
+        assert report["canonical_schema_compatible"] is False
+        assert report["ingestion_ready"] is False
+        assert report["provider_payload_read"] is False
+        assert report["writes_performed"] is False
+        assert report["exploratory_tables_present"] == ["daily_bars", "source_batches"]
+        assert report["migration_history"]["state"] == "INVALID"
+
+    with lab_engine.begin() as connection:
+        connection.execute(text("DROP TABLE hope_schema_migrations"))
+
+    with lab_engine.begin() as connection:
+        apply_migrations(connection, migrations_dir)
+
+    with lab_engine.connect() as connection:
+        with connection.begin():
+            report = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+            )
+        assert report["canonical_schema_compatible"] is True
+        assert report["ingestion_ready"] is True
+        assert report["migration_history"]["state"] == "EXACT"
+        assert report["migration_history"]["applied_count"] == report["migration_history"]["expected_count"]
+        assert report["provider_permission_evaluated"] is False
+        assert report["paper_authority"] is False
+        assert report["release_admission"] is False
+        assert report["live_enabled"] is False
+
+    with lab_engine.connect() as connection:
+        with connection.begin(), pytest.raises(
+            ValueError, match="MARKET_DATA_LAB_DATABASE_IDENTITY_MISMATCH"
+        ):
+            inspect_market_lab_compatibility(
+                connection,
+                expected_database_name="hope_expected_lab",
+                migrations_dir=migrations_dir,
+            )
+
+
+@pytest.mark.integration
+def test_market_lab_probe_rejects_production_database_before_identity_mismatch(
+    postgres_engine,
+):
+    migrations_dir = Path(__file__).parents[2] / "migrations"
+    with postgres_engine.connect() as connection:
+        with connection.begin(), pytest.raises(
+            ValueError, match="MARKET_DATA_PRODUCTION_DATABASE_FORBIDDEN"
+        ):
+            inspect_market_lab_compatibility(
+                connection,
+                expected_database_name="hope_expected_lab",
+                migrations_dir=migrations_dir,
+            )
