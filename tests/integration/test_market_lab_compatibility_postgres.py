@@ -79,13 +79,25 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
         assert report["release_admission"] is False
         assert report["live_enabled"] is False
 
+    with lab_engine.connect() as connection:
+        with connection.begin(), pytest.raises(
+            ValueError, match="MARKET_DATA_LAB_DATABASE_IDENTITY_MISMATCH"
+        ):
+            inspect_market_lab_compatibility(
+                connection,
+                expected_database_name="hope_expected_lab",
+                migrations_dir=migrations_dir,
+            )
+
 
 @pytest.mark.integration
-def test_market_lab_probe_rejects_database_identity_mismatch(postgres_engine):
+def test_market_lab_probe_rejects_production_database_before_identity_mismatch(
+    postgres_engine,
+):
     migrations_dir = Path(__file__).parents[2] / "migrations"
     with postgres_engine.connect() as connection:
         with connection.begin(), pytest.raises(
-            ValueError, match="MARKET_DATA_LAB_DATABASE_IDENTITY_MISMATCH"
+            ValueError, match="MARKET_DATA_PRODUCTION_DATABASE_FORBIDDEN"
         ):
             inspect_market_lab_compatibility(
                 connection,
