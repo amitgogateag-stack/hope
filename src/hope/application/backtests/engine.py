@@ -158,6 +158,11 @@ class DeterministicBacktest:
             event_times
             | {bar.available_time for bar in ordered}
             | {bar.ingestion_time for bar in ordered}
+            | {
+                bar.effective_time
+                for bar in ordered
+                if bar.effective_time is not None
+            }
         )
 
         for current_time in clock_times:
@@ -292,6 +297,10 @@ class DeterministicBacktest:
                     if (
                         current_bar.available_time <= current_time
                         and current_bar.ingestion_time <= current_time
+                        and (
+                            current_bar.effective_time is None
+                            or current_bar.effective_time <= current_time
+                        )
                     ):
                         current_bars_by_instrument[instrument_id] = current_bar
                 current_instrument_ids = set(current_bars_by_instrument)
