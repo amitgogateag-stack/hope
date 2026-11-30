@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -64,7 +64,9 @@ def test_uptrend_uses_wilder_rsi_and_positive_momentum():
     )
 
     assert snapshot.rsi == Decimal(100)
-    assert snapshot.momentum == Decimal(139) / Decimal(119) - Decimal(1)
+    with localcontext() as context:
+        context.prec = 34
+        assert snapshot.momentum == Decimal(20) / Decimal(119)
     assert snapshot.ema == Decimal("129.5")
     assert snapshot.macd is not None and snapshot.macd > 0
     assert snapshot.macd_signal is not None
@@ -139,3 +141,30 @@ def test_invalid_periods_and_macd_order_fail_closed():
             macd_fast_period=26,
             macd_slow_period=12,
         )
+
+
+@pytest.mark.parametrize("instrument_id", ["INDIA:INFY", "USA:AAPL"])
+def test_available_but_not_ingested_bar_cannot_enter_research(instrument_id):
+    bars = _bars(instrument_id, tuple(Decimal(100 + i) for i in range(40)))
+    as_of = bars[-1].available_time
+    expected = technical_indicator_snapshot(bars[:-1], as_of=as_of)
+    assert technical_indicator_snapshot(bars, as_of=as_of) == expected
+
+
+@pytest.mark.parametrize("instrument_id", ["INDIA:INFY", "USA:AAPL"])
+def test_future_effective_bar_cannot_enter_research(instrument_id):
+    bars = _bars(instrument_id, tuple(Decimal(100 + i) for i in range(40)))
+    as_of = bars[-1].ingestion_time
+    delayed = bars[-1].model_copy(update={"effective_time": as_of + timedelta(days=1)})
+    assert technical_indicator_snapshot(bars[:-1] + (delayed,), as_of=as_of) == (
+        technical_indicator_snapshot(bars[:-1], as_of=as_of)
+    )
+
+
+def test_prefix_digest_preserves_decimal_digits_beyond_calculation_precision():
+    left = _bars("INDIA:INFY", (Decimal("100.000000000000000000000000000000000001"),))
+    right = _bars("INDIA:INFY", (Decimal("100.000000000000000000000000000000000002"),))
+    as_of = left[0].ingestion_time
+    assert technical_indicator_snapshot(left, as_of=as_of).inputs_sha256 != (
+        technical_indicator_snapshot(right, as_of=as_of).inputs_sha256
+    )
