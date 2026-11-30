@@ -151,6 +151,22 @@ def test_certified_backtest_execution_settings_fail_closed() -> None:
         ({"max_fill_quantity": 1}, "MAX_FILL_QUANTITY_MUST_BE_DECIMAL"),
         ({"max_fill_quantity": Decimal("NaN")}, "MAX_FILL_QUANTITY_MUST_BE_FINITE"),
         ({"max_fill_quantity": Decimal("0")}, "MAX_FILL_QUANTITY_MUST_BE_POSITIVE"),
+        (
+            {"max_volume_participation": 1},
+            "MAX_VOLUME_PARTICIPATION_MUST_BE_DECIMAL",
+        ),
+        (
+            {"max_volume_participation": Decimal("NaN")},
+            "MAX_VOLUME_PARTICIPATION_MUST_BE_FINITE",
+        ),
+        (
+            {"max_volume_participation": Decimal("0")},
+            "MAX_VOLUME_PARTICIPATION_MUST_BE_IN_RANGE",
+        ),
+        (
+            {"max_volume_participation": Decimal("1.01")},
+            "MAX_VOLUME_PARTICIPATION_MUST_BE_IN_RANGE",
+        ),
         ({"expected_interval": "1m"}, "EXPECTED_INTERVAL_MUST_BE_TIMEDELTA"),
         ({"expected_interval": timedelta(0)}, "EXPECTED_INTERVAL_MUST_BE_POSITIVE"),
         ({"session_calendar": object()}, "SESSION_CALENDAR_REQUIRED"),
@@ -170,6 +186,7 @@ def test_certified_backtest_applies_explicit_cadence_and_session_contract() -> N
             execution_latency=timedelta(seconds=1),
             order_submission_delay=timedelta(seconds=2),
             max_fill_quantity=Decimal("10"),
+            max_volume_participation=Decimal("0.1"),
             expected_interval=timedelta(minutes=1),
             session_calendar=calendar,
         )

@@ -28,6 +28,7 @@ class CertifiedBacktestExecutionSettings:
     execution_latency: timedelta = timedelta(0)
     order_submission_delay: timedelta = timedelta(0)
     max_fill_quantity: Decimal | None = None
+    max_volume_participation: Decimal | None = None
     expected_interval: timedelta | None = None
     session_calendar: MarketSessionCalendar | None = None
 
@@ -47,6 +48,19 @@ class CertifiedBacktestExecutionSettings:
                 raise ValueError("CERTIFIED_BACKTEST_MAX_FILL_QUANTITY_MUST_BE_FINITE")
             if self.max_fill_quantity <= 0:
                 raise ValueError("CERTIFIED_BACKTEST_MAX_FILL_QUANTITY_MUST_BE_POSITIVE")
+        if self.max_volume_participation is not None:
+            if not isinstance(self.max_volume_participation, Decimal):
+                raise TypeError(
+                    "CERTIFIED_BACKTEST_MAX_VOLUME_PARTICIPATION_MUST_BE_DECIMAL"
+                )
+            if not self.max_volume_participation.is_finite():
+                raise ValueError(
+                    "CERTIFIED_BACKTEST_MAX_VOLUME_PARTICIPATION_MUST_BE_FINITE"
+                )
+            if not Decimal("0") < self.max_volume_participation <= Decimal("1"):
+                raise ValueError(
+                    "CERTIFIED_BACKTEST_MAX_VOLUME_PARTICIPATION_MUST_BE_IN_RANGE"
+                )
         if self.expected_interval is not None:
             if not isinstance(self.expected_interval, timedelta):
                 raise TypeError("CERTIFIED_BACKTEST_EXPECTED_INTERVAL_MUST_BE_TIMEDELTA")
@@ -129,6 +143,7 @@ def certified_backtest_handler(definition: CertifiedBacktestDefinition):
             execution_latency=execution_settings.execution_latency,
             order_submission_delay=execution_settings.order_submission_delay,
             max_fill_quantity=execution_settings.max_fill_quantity,
+            max_volume_participation=execution_settings.max_volume_participation,
         )
         return backtest.run(
             inputs.market_context.bars,
