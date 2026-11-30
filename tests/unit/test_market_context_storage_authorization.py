@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+
+from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+)
+from hope.infrastructure.repositories.market_contexts import (
+    _verify_read_side_storage_authorization,
+)
+from hope.infrastructure.repositories.market_data_manifest import (
+    build_market_data_manifest,
+)
+
+T0 = datetime(2026, 11, 29, 12, tzinfo=UTC)
+
+
+def _provider_bound_manifest(
+    source: str,
+) -> tuple[dict[str, object], MarketDataStorageAuthorization]:
+    instrument_id = uuid4()
+    request = MarketDataRequest(
+        source=source,
+        source_symbols=("SYNTHETIC",),
+        start=T0,
+        end=T0 + timedelta(days=1),
+        interval=timedelta(days=1),
+    )
+    evidence = MarketDataFileEvidence(
+        source=source,
+        payload_sha256="a" * 64,
+        provider_contract_sha256="b" * 64,
+        observed_at=T0 + timedelta(days=1, minutes=1),
+    )
+    authorization = MarketDataStorageAuthorization(
+        source=source,
+        provider_contract_sha256="b" * 64,
+        decision_receipt_sha256="c" * 64,
+        permission_state="GRANTED",
+        usage_scope="RESEARCH_STORAGE",
+        valid_from=T0 - timedelta(days=1),
+        valid_until=T0 + timedelta(days=31),
+        retain_until=T0 + timedelta(days=30),
+        display_permitted=False,
+    )
+    return (
+        build_market_data_manifest(
+            uuid4(),
+            (request,),
+            identity_map={(source, "SYNTHETIC"): instrument_id},
+            provider_evidence=evidence,
+            storage_authorization=authorization,
+        ),
+        authorization,
+    )
+
+
+@pytest.mark.parametrize("source", ["SYNTHETIC_INDIA_TEST", "SYNTHETIC_US_TEST"])
+def test_provider_bound_read_requires_exact_current_receipt_for_each_market(source):
+    manifest, authorization = _provider_bound_manifest(source)
+
+    _verify_read_side_storage_authorization(
+        manifest,
+        authorization,
+        evaluated_at=T0 + timedelta(days=2),
+    )
+
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_REQUIRED"):
+        _verify_read_side_storage_authorization(
+            manifest,
+            None,
+            evaluated_at=None,
+        )
+
+
+def test_provider_bound_read_rejects_substituted_receipt_before_bar_access():
+    manifest, authorization = _provider_bound_manifest("SYNTHETIC_INDIA_TEST")
+    replacement = MarketDataStorageAuthorization(
+        source=authorization.source,
+        provider_contract_sha256=authorization.provider_contract_sha256,
+        decision_receipt_sha256="d" * 64,
+        permission_state=authorization.permission_state,
+        usage_scope=authorization.usage_scope,
+        valid_from=authorization.valid_from,
+        valid_until=authorization.valid_until,
+        retain_until=authorization.retain_until,
+        display_permitted=authorization.display_permitted,
+    )
+
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
+        _verify_read_side_storage_authorization(
+            manifest,
+            replacement,
+            evaluated_at=T0 + timedelta(days=2),
+        )
+
+
+def test_provider_bound_read_rejects_expired_retention():
+    manifest, authorization = _provider_bound_manifest("SYNTHETIC_US_TEST")
+
+    with pytest.raises(ValueError, match="STORAGE_RETENTION_EXPIRED"):
+        _verify_read_side_storage_authorization(
+            manifest,
+            authorization,
+            evaluated_at=authorization.retain_until,
+        )
+
+
+def test_legacy_manifest_cannot_accept_injected_storage_authority():
+    provider_manifest, authorization = _provider_bound_manifest(
+        "SYNTHETIC_INDIA_TEST"
+    )
+    legacy_manifest = {
+        key: value
+        for key, value in provider_manifest.items()
+        if key not in {"provider_evidence", "storage_authorization"}
+    }
+
+    _verify_read_side_storage_authorization(
+        legacy_manifest,
+        None,
+        evaluated_at=None,
+    )
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
+        _verify_read_side_storage_authorization(
+            legacy_manifest,
+            authorization,
+            evaluated_at=T0 + timedelta(days=2),
+        )
