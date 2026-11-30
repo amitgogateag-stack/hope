@@ -86,9 +86,10 @@ def test_full_migrated_projection_distinguishes_verified_zero_and_recorded_metad
     assert recorded["strategies"]["versions"] == 1
     assert recorded["experiments"]["total"] == recorded["experiments"]["by_status"]["CREATED"] == 1
     assert recorded["paper_activity"] == {"status": "AVAILABLE", "last_completed_at": (scheduled + timedelta(minutes=1)).isoformat(), "succeeded_no_trade": 1}
-    assert recorded["market_data"]["bar_count"] == 1
-    assert recorded["market_data"]["latest_event_at"] == scheduled.isoformat()
-    assert recorded["market_data"]["freshness_policy"] == "UNKNOWN"
+    # Unsealed or manifest-free observations are not display-qualified. This
+    # prevents a provider export from becoming visible merely because rows were
+    # inserted before its separate display permission was reviewed.
+    assert recorded["market_data"] == {"status": "UNAVAILABLE"}
     assert "private hypothesis" not in str(recorded)
     # M2 intentionally permits only bounded strategy-version UUIDs; all family
     # text is constrained to its fixed vocabulary and arbitrary labels collapse.
