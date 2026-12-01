@@ -58,6 +58,10 @@ jobs:
           python -m mypy --follow-imports=silent --check-untyped-defs src/hope/api/dashboard_snapshot_refresh.py src/hope/api/dashboard_projection.py src/hope/api/dashboard_m2_snapshot.py
       - name: Dashboard publication crash and ledger invariants
         run: pytest -q tests/unit/test_dashboard_refresh_recovery.py tests/unit/test_dashboard_ledger_consistency.py tests/unit/test_dashboard_snapshot_refresh.py
+      - name: Synthetic static evidence integrity and refresh behavior
+        run: |
+          pytest -q tests/unit/test_synthetic_preview.py tests/unit/test_synthetic_receipt_bundle.py
+          node tests/browser/synthetic_preview_behavior.cjs
       - name: Dashboard receipt job lineage (read-only)
         env:
           HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
@@ -120,6 +124,20 @@ jobs:
           name: SYNTHETIC-LAB-research-chain-pg${{ matrix.postgres.major }}
           path: artifacts/synthetic-chain/*.json
           if-no-files-found: warn
+          retention-days: 7
+      - name: Build verified synthetic static preview
+        run: >-
+          python -m hope.api.synthetic_preview
+          --directory artifacts/synthetic-chain
+          --output artifacts/synthetic-preview
+          --source "$HOPE_SOURCE_COMMIT"
+          --tested "$HOPE_TESTED_COMMIT"
+      - name: Preserve static preview (not continuously updating market data)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-static-preview-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-preview/*
+          if-no-files-found: error
           retention-days: 7
       - name: Tests
         env:
