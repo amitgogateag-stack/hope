@@ -9,6 +9,10 @@ from typing import Iterable
 from sqlalchemy import Connection, text
 
 from hope.application.market_data.lab_import import validate_lab_database_name
+from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+)
 from hope.infrastructure.postgres.migrations import migration_inventory, validate_history
 
 
@@ -62,6 +66,35 @@ _CANONICAL_COLUMNS: dict[str, frozenset[str]] = {
 _EXPLORATORY_TABLES = frozenset({"source_batches", "daily_bars"})
 
 
+def _evaluate_provider_permission(
+    storage_authorization: MarketDataStorageAuthorization | None,
+    provider_evidence: MarketDataFileEvidence | None,
+    *,
+    evaluated_at: datetime | None,
+) -> tuple[bool, bool, str, str | None]:
+    """Evaluate permission metadata without opening or reading provider payloads."""
+    supplied = (
+        storage_authorization is not None,
+        provider_evidence is not None,
+        evaluated_at is not None,
+    )
+    if not any(supplied):
+        return False, False, "NOT_EVALUATED", None
+    if not all(supplied):
+        raise ValueError("MARKET_LAB_PROVIDER_PERMISSION_EVIDENCE_INCOMPLETE")
+    assert storage_authorization is not None
+    assert provider_evidence is not None
+    assert evaluated_at is not None
+    try:
+        storage_authorization.authorize(
+            provider_evidence,
+            evaluated_at=evaluated_at,
+        )
+    except (TypeError, ValueError) as error:
+        return True, False, "DENIED", str(error)
+    return True, True, "GRANTED", None
+
+
 def _missing_columns(rows: Iterable[tuple[object, object]]) -> dict[str, list[str]]:
     present: dict[str, set[str]] = {table: set() for table in _CANONICAL_COLUMNS}
     for table, column in rows:
@@ -79,12 +112,17 @@ def inspect_market_lab_compatibility(
     *,
     expected_database_name: str,
     migrations_dir: str | Path,
+    storage_authorization: MarketDataStorageAuthorization | None = None,
+    provider_evidence: MarketDataFileEvidence | None = None,
+    permission_evaluated_at: datetime | None = None,
 ) -> dict[str, object]:
     """Inspect canonical ingestion prerequisites without reading payload rows.
 
     Compatibility is intentionally exact and fail closed: the database identity,
     required columns, complete migration filenames and every migration checksum
-    must match.  Exploratory tables are reported but never treated as canonical.
+    must match. Exploratory tables are reported but never treated as canonical.
+    Schema compatibility is not ingestion readiness; current provider permission
+    metadata is independently required without reading provider payload bytes.
     """
     if not isinstance(connection, Connection):
         raise TypeError("MARKET_LAB_COMPATIBILITY_CONNECTION_REQUIRED")
@@ -152,6 +190,17 @@ def inspect_market_lab_compatibility(
             migration_error = str(error)
 
     compatible = not missing and migration_state == "EXACT"
+    (
+        permission_evaluated,
+        permission_granted,
+        permission_state,
+        permission_reason,
+    ) = _evaluate_provider_permission(
+        storage_authorization,
+        provider_evidence,
+        evaluated_at=permission_evaluated_at,
+    )
+    ingestion_ready = compatible and permission_granted
     reasons: list[str] = []
     if missing:
         reasons.append("CANONICAL_COLUMNS_MISSING")
@@ -159,15 +208,20 @@ def inspect_market_lab_compatibility(
         reasons.append("CANONICAL_MIGRATION_HISTORY_NOT_EXACT")
     if observed_tables & _EXPLORATORY_TABLES:
         reasons.append("EXPLORATORY_TABLES_NOT_CANONICAL_INPUT")
+    if not permission_evaluated:
+        reasons.append("PROVIDER_PERMISSION_NOT_EVALUATED")
+    elif not permission_granted:
+        reasons.append("PROVIDER_PERMISSION_NOT_GRANTED")
 
     return {
-        "schema": "hope.market-lab-compatibility.v1",
+        "schema": "hope.market-lab-compatibility.v2",
         "generated_at": generated_at.astimezone(UTC).isoformat(),
         "database_name": actual_database_name,
         "database_principal": database_principal,
         "postgresql_major": int(server_version) // 10000,
         "canonical_schema_compatible": compatible,
-        "ingestion_ready": compatible,
+        "schema_ready": compatible,
+        "ingestion_ready": ingestion_ready,
         "missing_columns": missing,
         "migration_history": {
             "state": migration_state,
@@ -177,7 +231,9 @@ def inspect_market_lab_compatibility(
         },
         "exploratory_tables_present": sorted(observed_tables & _EXPLORATORY_TABLES),
         "reasons": reasons,
-        "provider_permission_evaluated": False,
+        "provider_permission_evaluated": permission_evaluated,
+        "provider_permission_state": permission_state,
+        "provider_permission_reason": permission_reason,
         "provider_payload_read": False,
         "writes_performed": False,
         "paper_authority": False,
