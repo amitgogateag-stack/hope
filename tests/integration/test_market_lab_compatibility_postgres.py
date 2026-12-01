@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,6 +9,10 @@ from sqlalchemy import create_engine, text
 
 from hope.application.market_data.lab_compatibility import (
     inspect_market_lab_compatibility,
+)
+from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
 )
 from hope.infrastructure.postgres.migrations import apply_migrations
 
@@ -51,6 +56,7 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 migrations_dir=migrations_dir,
             )
         assert report["canonical_schema_compatible"] is False
+        assert report["schema_ready"] is False
         assert report["ingestion_ready"] is False
         assert report["provider_payload_read"] is False
         assert report["writes_performed"] is False
@@ -71,13 +77,53 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 migrations_dir=migrations_dir,
             )
         assert report["canonical_schema_compatible"] is True
-        assert report["ingestion_ready"] is True
+        assert report["schema_ready"] is True
+        assert report["ingestion_ready"] is False
         assert report["migration_history"]["state"] == "EXACT"
-        assert report["migration_history"]["applied_count"] == report["migration_history"]["expected_count"]
+        assert report["migration_history"]["applied_count"] == report[
+            "migration_history"
+        ]["expected_count"]
         assert report["provider_permission_evaluated"] is False
+        assert report["provider_permission_state"] == "NOT_EVALUATED"
+        assert "PROVIDER_PERMISSION_NOT_EVALUATED" in report["reasons"]
         assert report["paper_authority"] is False
         assert report["release_admission"] is False
         assert report["live_enabled"] is False
+
+        evaluated_at = datetime.fromisoformat(report["generated_at"]).astimezone(UTC)
+        source = "SYNTHETIC_PERMISSION_TEST"
+        evidence = MarketDataFileEvidence(
+            source=source,
+            payload_sha256="a" * 64,
+            provider_contract_sha256="b" * 64,
+            observed_at=evaluated_at - timedelta(minutes=1),
+        )
+        authorization = MarketDataStorageAuthorization(
+            source=source,
+            provider_contract_sha256="b" * 64,
+            decision_receipt_sha256="c" * 64,
+            permission_state="GRANTED",
+            usage_scope="RESEARCH_STORAGE",
+            valid_from=evaluated_at - timedelta(days=1),
+            valid_until=evaluated_at + timedelta(days=2),
+            retain_until=evaluated_at + timedelta(days=1),
+            display_permitted=False,
+        )
+        with connection.begin():
+            authorized = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+                storage_authorization=authorization,
+                provider_evidence=evidence,
+                permission_evaluated_at=evaluated_at,
+            )
+        assert authorized["schema_ready"] is True
+        assert authorized["provider_permission_evaluated"] is True
+        assert authorized["provider_permission_state"] == "GRANTED"
+        assert authorized["provider_permission_reason"] is None
+        assert authorized["ingestion_ready"] is True
+        assert authorized["provider_payload_read"] is False
 
     with lab_engine.connect() as connection:
         with connection.begin(), pytest.raises(
