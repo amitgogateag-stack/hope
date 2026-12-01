@@ -44,9 +44,13 @@ production admission and actual operational PAPER remain unqualified.
 Successful cases write `SYNTHETIC_LAB_<MARKET>_<SCENARIO>.json`. Set
 `HOPE_SYNTHETIC_RECEIPT_DIR` to choose a local evidence directory; otherwise each
 receipt stays in pytest's temporary directory. CI uploads these unsigned audit
-receipts for seven days. A partial artifact is not a successful acceptance run:
-all six cases and the workflow must pass. Test cleanup drops only its exact
-new randomly named database, including on failure. No AWS initialization,
+receipts for seven days. Before upload, CI requires the exact six-file
+India/USA × FILLED/NO_TRADE/RISK_BLOCKED set, revalidates its safety and
+source/tested-commit bindings, and atomically writes a canonical manifest that
+binds every exact receipt byte stream by SHA-256. A partial, extra, noncanonical,
+unsafe, or provenance-inconsistent artifact fails the workflow. The manifest is
+unsigned evidence and grants no admission authority. Test cleanup drops only
+its exact new randomly named database, including on failure. No AWS initialization,
 service change, real provider fetch, operational activation or deployment is
 part of this command.
 

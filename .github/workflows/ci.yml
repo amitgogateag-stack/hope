@@ -107,6 +107,12 @@ jobs:
           HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
           HOPE_SYNTHETIC_RECEIPT_DIR: artifacts/synthetic-chain
         run: pytest -q -s tests/integration/test_synthetic_research_chain_postgres.py
+      - name: Bind complete synthetic receipt bundle
+        run: >-
+          python tests/synthetic_receipt_bundle.py
+          --directory artifacts/synthetic-chain
+          --source-commit "$HOPE_SOURCE_COMMIT"
+          --tested-commit "$HOPE_TESTED_COMMIT"
       - name: Preserve synthetic research receipts (not admission)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
