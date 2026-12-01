@@ -12,6 +12,9 @@ jobs:
   test:
     name: test (PostgreSQL ${{ matrix.postgres.major }})
     runs-on: ubuntu-latest
+    env:
+      HOPE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      HOPE_TESTED_COMMIT: ${{ github.sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -98,6 +101,26 @@ jobs:
           HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
           HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
         run: pytest -q tests/unit/test_startup_authority.py tests/unit/test_startup_diagnostics.py tests/integration/test_startup_transition_postgres.py tests/integration/test_provider_window_integrity_postgres.py
+      - name: Connected synthetic India and USA research chain
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+          HOPE_SYNTHETIC_RECEIPT_DIR: artifacts/synthetic-chain
+        run: pytest -q -s tests/integration/test_synthetic_research_chain_postgres.py
+      - name: Bind complete synthetic receipt bundle
+        run: >-
+          python tests/synthetic_receipt_bundle.py
+          --directory artifacts/synthetic-chain
+          --source-commit "$HOPE_SOURCE_COMMIT"
+          --tested-commit "$HOPE_TESTED_COMMIT"
+      - name: Preserve synthetic research receipts (not admission)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-research-chain-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-chain/*.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Tests
         env:
           HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
