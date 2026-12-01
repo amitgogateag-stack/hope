@@ -47,6 +47,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             good_version_id = uuid4()
             failed_version_id = uuid4()
             source_failed_version_id = uuid4()
+            expired_version_id = uuid4()
             universe_id = uuid4()
             universe_version_id = uuid4()
             t0 = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
@@ -64,11 +65,13 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 "INSERT INTO dataset_versions(dataset_version_id,dataset_id,version,vintage_label,immutable) "
                 "VALUES (:good,:dataset,'good','staging',FALSE),"
                 "(:failed,:dataset,'failed','staging',FALSE),"
-                "(:source_failed,:dataset,'source-failed','staging',FALSE)"
+                "(:source_failed,:dataset,'source-failed','staging',FALSE),"
+                "(:expired,:dataset,'expired','staging',FALSE)"
             ), {
                 "good": good_version_id,
                 "failed": failed_version_id,
                 "source_failed": source_failed_version_id,
+                "expired": expired_version_id,
                 "dataset": dataset_id,
             })
             connection.execute(text(
@@ -111,6 +114,20 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 retain_until=t2 + timedelta(days=30),
                 display_permitted=False,
             )
+            with pytest.raises(ValueError, match="TRANSACTION_MUST_BE_OWNED"):
+                ingest_verified_export_to_lab(
+                    connection,
+                    expected_database_name=database_name,
+                    dataset_version_id=good_version_id,
+                    universe_version_id=universe_version_id,
+                    requests=(market_request,),
+                    identity_map={("TEST_EXPORT", "ABC"): instrument_id},
+                    export_path=export,
+                    evidence=evidence,
+                    storage_authorization=authorization,
+                    authorization_clock=lambda: t2 + timedelta(minutes=3),
+                )
+            transaction.commit()
             receipt = ingest_verified_export_to_lab(
                 connection,
                 expected_database_name=database_name,
@@ -121,7 +138,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 export_path=export,
                 evidence=evidence,
                 storage_authorization=authorization,
-                authorization_evaluated_at=t2 + timedelta(minutes=3),
+                authorization_clock=lambda: t2 + timedelta(minutes=3),
             )
             assert receipt["bar_count"] == 2 and receipt["sealed"] is True
             assert receipt["paper_authority"] is False
@@ -139,6 +156,13 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert manifest["storage_authorization"]["retain_until"] == (
                 authorization.retain_until.isoformat()
             )
+            assert receipt["authorization_started_at"] == (
+                t2 + timedelta(minutes=3)
+            ).isoformat()
+            assert receipt["authorization_committed_at"] == (
+                t2 + timedelta(minutes=3)
+            ).isoformat()
+            connection.rollback()
 
             wrong_source_authorization = MarketDataStorageAuthorization(
                 source="OTHER_EXPORT",
@@ -162,7 +186,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     export_path=export,
                     evidence=evidence,
                     storage_authorization=wrong_source_authorization,
-                    authorization_evaluated_at=t2 + timedelta(minutes=3),
+                    authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests "
@@ -174,6 +198,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert connection.execute(text(
                 "SELECT immutable FROM dataset_versions WHERE dataset_version_id=:id"
             ), {"id": source_failed_version_id}).scalar_one() is False
+            connection.rollback()
 
             export.write_bytes(payload + b"\n")
             with pytest.raises(ValueError, match="PAYLOAD_DIGEST_MISMATCH"):
@@ -187,7 +212,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     export_path=export,
                     evidence=evidence,
                     storage_authorization=authorization,
-                    authorization_evaluated_at=t2 + timedelta(minutes=3),
+                    authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests WHERE dataset_version_id=:id"
@@ -198,5 +223,38 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert connection.execute(text(
                 "SELECT immutable FROM dataset_versions WHERE dataset_version_id=:id"
             ), {"id": failed_version_id}).scalar_one() is False
+            connection.rollback()
+
+            export.write_bytes(payload)
+            authorization_times = iter(
+                (
+                    t2 + timedelta(minutes=3),
+                    authorization.retain_until,
+                )
+            )
+            with pytest.raises(ValueError, match="RETENTION_EXPIRED"):
+                ingest_verified_export_to_lab(
+                    connection,
+                    expected_database_name=database_name,
+                    dataset_version_id=expired_version_id,
+                    universe_version_id=universe_version_id,
+                    requests=(market_request,),
+                    identity_map={("TEST_EXPORT", "ABC"): instrument_id},
+                    export_path=export,
+                    evidence=evidence,
+                    storage_authorization=authorization,
+                    authorization_clock=lambda: next(authorization_times),
+                )
+            assert connection.execute(text(
+                "SELECT count(*) FROM market_data_coverage_manifests "
+                "WHERE dataset_version_id=:id"
+            ), {"id": expired_version_id}).scalar_one() == 0
+            assert connection.execute(text(
+                "SELECT count(*) FROM market_bars WHERE dataset_version_id=:id"
+            ), {"id": expired_version_id}).scalar_one() == 0
+            assert connection.execute(text(
+                "SELECT immutable FROM dataset_versions WHERE dataset_version_id=:id"
+            ), {"id": expired_version_id}).scalar_one() is False
         finally:
-            transaction.rollback()
+            if connection.in_transaction():
+                connection.rollback()
