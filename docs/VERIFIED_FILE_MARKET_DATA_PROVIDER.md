@@ -56,12 +56,15 @@ database acceptance, release admission or permission to trade.
 ## LAB PostgreSQL ingestion boundary
 
 `ingest_verified_export_to_lab` is an application service for a separately
-reviewed operator entry point. It requires an explicit existing SQLAlchemy transaction,
-existing PIT-certified universe, and existing empty staging dataset version. It
+reviewed operator entry point. It requires a SQLAlchemy connection with no active
+transaction, an existing PIT-certified universe, and an existing empty staging
+dataset version. It
 hard-denies the production database name `hope`, requires an exact database name
 containing `lab`, `test`, or `recovery`, and spans manifest declaration, complete
-export validation, bar insertion, coverage verification, and sealing with one
-savepoint. Any caught failure removes both manifest and bars. Its receipt keeps
+export validation, bar insertion, coverage verification, sealing, and commit with one
+root transaction owned by the service. A caller-owned transaction is refused, so
+a successful result cannot remain provisional after the authorization check. Any
+failure removes both manifest and bars. Its receipt keeps
 PAPER authority, release admission, and LIVE explicitly false. The service does
 not create databases, identities, credentials, datasets, universes, providers,
 orders, strategies, deployment configuration, or an activation path.
@@ -75,3 +78,8 @@ valid contract digest from being replayed across provider identities and keeps
 future-dated or retrospectively unlicensed bytes out of the transaction. A
 version 1 receipt is deliberately rejected because it did not bind source
 identity.
+
+The trusted authorization clock is sampled again after sealing and immediately
+before commit. If permission or retention has expired, or the clock regresses,
+the entire transaction is rolled back. The version 2 import receipt records both
+check instants; these timestamps are authorization evidence, not market data.

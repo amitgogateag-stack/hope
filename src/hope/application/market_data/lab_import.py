@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
-from datetime import datetime
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
@@ -33,6 +33,17 @@ from hope.infrastructure.repositories.market_data_manifest import (
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
 
 
+def _authorization_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _authorization_time(clock: Callable[[], datetime]) -> datetime:
+    value = clock()
+    if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("MARKET_DATA_STORAGE_EVALUATED_AT_INVALID")
+    return value.astimezone(UTC)
+
+
 def validate_lab_database_name(value: object) -> str:
     """Require an explicit non-production database identity."""
     if value == "hope":
@@ -53,14 +64,14 @@ def ingest_verified_export_to_lab(
     export_path: str | Path,
     evidence: MarketDataFileEvidence,
     storage_authorization: MarketDataStorageAuthorization,
-    authorization_evaluated_at: datetime,
+    authorization_clock: Callable[[], datetime] = _authorization_now,
 ) -> dict[str, object]:
-    """Persist and seal one verified export in an existing LAB staging version.
+    """Commit one verified export in an existing LAB staging version.
 
-    The caller owns the outer transaction and connection.  This function opens
-    one savepoint spanning database identity, manifest declaration, provider
-    validation, bar persistence and sealing, so a caught failure cannot leave a
-    partial manifest or partial bar set in the caller's transaction.
+    This function owns the root transaction. Permission is checked using the
+    supplied trusted clock both before provider bytes are read and immediately
+    before the transaction commits. A caller-owned transaction is refused so a
+    successful return cannot remain provisional past the retention deadline.
     """
     if not isinstance(connection, Connection):
         raise TypeError("MARKET_DATA_LAB_CONNECTION_REQUIRED")
@@ -75,19 +86,23 @@ def ingest_verified_export_to_lab(
         raise TypeError("MARKET_DATA_LAB_EVIDENCE_REQUIRED")
     if type(storage_authorization) is not MarketDataStorageAuthorization:
         raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
+    if not callable(authorization_clock):
+        raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REQUIRED")
+    if connection.in_transaction():
+        raise ValueError("MARKET_DATA_LAB_TRANSACTION_MUST_BE_OWNED")
+    authorization_started_at = _authorization_time(authorization_clock)
     storage_authorization.authorize(
         evidence,
-        evaluated_at=authorization_evaluated_at,
+        evaluated_at=authorization_started_at,
     )
-    if not connection.in_transaction():
-        raise ValueError("MARKET_DATA_LAB_EXPLICIT_TRANSACTION_REQUIRED")
 
     provider = VerifiedCsvMarketDataProvider(
         export_path,
         evidence,
         request_plan=requests,
     )
-    with connection.begin_nested():
+    receipt: dict[str, object]
+    with connection.begin():
         actual_database_name: str = connection.execute(
             text("SELECT current_database()")
         ).scalar_one()
@@ -136,8 +151,15 @@ def ingest_verified_export_to_lab(
             or result["bar_count"] != expected_bar_count
         ):
             raise ValueError("MARKET_DATA_LAB_POSTCONDITION_FAILED")
-        return {
-            "schema": "hope.lab-market-data-import.v1",
+        authorization_committed_at = _authorization_time(authorization_clock)
+        if authorization_committed_at < authorization_started_at:
+            raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REGRESSED")
+        storage_authorization.authorize(
+            evidence,
+            evaluated_at=authorization_committed_at,
+        )
+        receipt = {
+            "schema": "hope.lab-market-data-import.v2",
             "database_name": actual_database_name,
             "dataset_version_id": str(dataset_version_id),
             "universe_version_id": str(universe_version_id),
@@ -147,9 +169,12 @@ def ingest_verified_export_to_lab(
             ),
             "retain_until": storage_authorization.retain_until.isoformat(),
             "display_permitted": storage_authorization.display_permitted,
+            "authorization_started_at": authorization_started_at.isoformat(),
+            "authorization_committed_at": authorization_committed_at.isoformat(),
             "bar_count": result["bar_count"],
             "sealed": True,
             "paper_authority": False,
             "release_admission": False,
             "live_enabled": False,
         }
+    return receipt
