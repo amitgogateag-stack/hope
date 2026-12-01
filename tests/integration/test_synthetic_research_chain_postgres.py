@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import runpy
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -305,6 +306,10 @@ def test_connected_synthetic_research_chain(
                     "equity": str(valuation.equity),
                     "commissions": str(valuation.commissions),
                     "pnl": str(valuation.total_pnl),
+                    "positions": {
+                        str(key): str(value.quantity)
+                        for key, value in ledger.state.positions.items()
+                    },
                 }
 
         with engine.connect() as connection:
@@ -340,6 +345,12 @@ def test_connected_synthetic_research_chain(
             Decimal("799.75996") if scenario == "FILLED" else Decimal(1000)
         )
         receipt = {
+            "technical_indicators": asdict(expected_feature),
+            "research_summary": {
+                "decisions": len(research[0].decisions),
+                "fills": len(research[0].events),
+                "total_return": str(research[0].metrics.total_return),
+            },
             "scope": "SYNTHETIC_LAB",
             "operational_paper": False,
             "live_enabled": False,
