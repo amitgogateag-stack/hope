@@ -9,6 +9,8 @@ const SyntheticPreview = (() => {
   const number = (s,reason) => {require(typeof s==='string' && /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(s) && Number.isFinite(Number(s)),reason);return Number(s);};
   const stable = value => Array.isArray(value)?value.map(stable):(value && typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value);
   const equal = (left,right) => JSON.stringify(stable(left))===JSON.stringify(stable(right));
+  const keys = (value,expected,reason) => require(value && typeof value==='object' && !Array.isArray(value) && equal(Object.keys(value).sort(),expected),reason);
+  const receiptFields=['cost_assumptions','currency','dashboard_refresh','independent_production_admission','inputs_sha256','live_enabled','manifest_sha256','market','max_volume_participation','operational_paper','other_stage_scope','persisted_bars','pit_bars','portfolio','reconciliation_receipts','release_commit','research_summary','reviewer_authority','scenario','scope','simulated_execution','snapshot','source_commit','strategy_qualification','synthetic_provider','technical_indicators','tested_commit','walk_forward'].sort();
   async function validate(raw, expectedHash, source, now=Date.now()) {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
@@ -22,6 +24,8 @@ const SyntheticPreview = (() => {
       const text=data.receipts[name];
       require(typeof text==='string' && await hash(bytes(text))===m.receipts[name], 'RECEIPT_HASH_MISMATCH');
       const d=JSON.parse(text), p=d.snapshot?.provenance, l=d.snapshot?.projections?.execution_ledger;
+      keys(d,receiptFields,'RECEIPT_SCHEMA_INVALID');
+      keys(p,['data_classification','database_identity_sha256','execution_authorized','live_enabled','synthetic_activity'],'PROVENANCE_SCHEMA_INVALID');
       require(d.source_commit===source && d.release_commit===source && d.tested_commit===m.tested_commit && d.snapshot?.deployed_commit===source, 'RECEIPT_SOURCE_MISMATCH');
       require(d.scope==='SYNTHETIC_LAB' && d.operational_paper===false && d.live_enabled===false && d.independent_production_admission===false && p?.data_classification==='DISPOSABLE_LAB' && p.synthetic_activity===true && p.execution_authorized===false && p.live_enabled===false, 'UNSAFE_PROVENANCE');
       require(name===`SYNTHETIC_LAB_${d.market}_${d.scenario}.json` && d.currency===({INDIA:'INR',USA:'USD'})[d.market], 'MARKET_MISMATCH');
@@ -35,6 +39,7 @@ const SyntheticPreview = (() => {
       for(const [key,value] of Object.entries(expectedIndicators)) require(number(indicators[key],`INDICATOR_${key.toUpperCase()}_INVALID`)===value,`INDICATOR_${key.toUpperCase()}_CONTRADICTION`);
       require(stamp(indicators.event_time)<=stamp(indicators.available_time), 'INDICATOR_TIME_INVALID');
       const provider=d.synthetic_provider;
+      keys(provider,['display_authorized','import_binding_sha256','qualification_receipt_sha256'],'PROVIDER_SCHEMA_INVALID');
       require(provider?.display_authorized===true, 'DISPLAY_AUTHORIZATION_MISSING');
       digest(provider.qualification_receipt_sha256,'QUALIFICATION_DIGEST_INVALID');digest(provider.import_binding_sha256,'IMPORT_DIGEST_INVALID');
       const summary=d.research_summary;
@@ -53,6 +58,7 @@ const SyntheticPreview = (() => {
       for(const f of d.walk_forward) {const train=stamp(f.train_end),start=stamp(f.test_start),end=stamp(f.test_end);require(train<start && start<=end && priorEnd<start, 'FOLD_LOOKAHEAD');priorEnd=end;require(f.fill_count===count && Number.isFinite(number(f.total_return,'FOLD_RETURN_INVALID')), 'FOLD_RESULT_INVALID');}
       require(d.snapshot.projections.market_data?.status==='AVAILABLE' && d.snapshot.projections.market_data.bar_count===41 && stamp(d.snapshot.projections.market_data.latest_event_at)>=stamp(indicators.event_time), 'MARKET_DATA_CONTRADICTION');
       const execution=d.simulated_execution;
+      keys(execution,['orders','signals'],'EXECUTION_SCHEMA_INVALID');
       require(Array.isArray(execution?.signals) && Array.isArray(execution?.orders) && execution.signals.length===count && execution.orders.length===count, 'EXECUTION_EVIDENCE_INVALID');
       if(count) {
         const signal=execution.signals[0],order=execution.orders[0];
@@ -74,6 +80,9 @@ const SyntheticPreview = (() => {
       const expectedMarketFills={INDIA:0,OTHER:0,USA:0};expectedMarketFills[d.market]=count;
       require(equal(l.fills_by_market,expectedMarketFills) && equal(l.unapplied_fills_by_market,{INDIA:0,OTHER:0,USA:0}) && l.reconciliation_state===(count?'OBSERVED_COMPLETE':'NO_FILLS'), 'LEDGER_MARKET_CONTRADICTION');
       const {before_research:before, after_research:after}=d.dashboard_refresh??{};
+      keys(d.dashboard_refresh,['after_research','before_research'],'REFRESH_SCHEMA_INVALID');
+      keys(before?.provenance,['data_classification','database_identity_sha256','execution_authorized','live_enabled','synthetic_activity'],'PROVENANCE_SCHEMA_INVALID');
+      keys(after?.provenance,['data_classification','database_identity_sha256','execution_authorized','live_enabled','synthetic_activity'],'PROVENANCE_SCHEMA_INVALID');
       require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count===2, 'REFRESH_COUNT_MISMATCH');
       require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.data_classification==='DISPOSABLE_LAB' && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false && s.provenance?.live_enabled===false), 'REFRESH_IDENTITY_MISMATCH');
       require([before,after].every(s=>s.schema_version===d.snapshot.schema_version && s.source===d.snapshot.source), 'REFRESH_SCHEMA_MISMATCH');

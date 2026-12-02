@@ -16,6 +16,8 @@ function fixture(){
   const projections={market_data:{status:'AVAILABLE',bar_count:41,latest_event_at:'2025-01-01T10:02:00Z'},execution_ledger:ledger,certified_outcomes:{status:'AVAILABLE',total:1,claimed_records:0,latest_decision_at:'2025-01-01T10:00:00Z',by_outcome:outcomes,risk_blocked_reasons:riskReasons},decision_activity:{status:'AVAILABLE',claimed_no_trade:0,no_trade_records:noTrade,latest_decision_at:noTrade?'2025-01-01T10:00:00Z':null},paper_activity:{status:'AVAILABLE',succeeded_no_trade:noTrade,last_completed_at:'2025-01-01T10:01:00Z'},strategy_catalog:{status:'AVAILABLE',total:1,truncated:false,rows:[{candidate_state:'OPERATIONAL_CANDIDATE',family_code:'TIME_SERIES_TREND',markets:[market]}]}};
   const paper={environment_state:'RUNNING',job_runs:{claimed:0,failed:0,succeeded:1,total:1},recovery:{claimed_with_effects:0,claimed_without_effects:0,claims_older_than_one_hour:0,reconciliation_receipts:1}};
   const d={scope:'SYNTHETIC_LAB',source_commit:source,release_commit:source,tested_commit:tested,operational_paper:false,live_enabled:false,independent_production_admission:false,market,scenario,currency,persisted_bars:41,pit_bars:40,max_volume_participation:'0.1',reconciliation_receipts:1,
+   manifest_sha256:'e'.repeat(64),cost_assumptions:'0.1% commission and 2bps slippage; synthetic fixture',
+   reviewer_authority:'EXPLICIT_TEST_MODEL',other_stage_scope:'EXPLICIT_TEST_REVIEW_MODEL_NOT_STAGE_QUALIFICATION',strategy_qualification:'NOT_QUALIFIED; synthetic smoke hypothesis only',
    inputs_sha256:inputs,
    technical_indicators:{instrument_id:'3'.repeat(8)+'-'+['4'.repeat(4),'4'.repeat(4),'8'.repeat(4),'4'.repeat(12)].join('-'),event_time:'2025-01-01T10:00:00Z',available_time:'2025-01-01T10:00:00Z',close:'100',ema:'100.000',rsi:'50',macd:'0E-31',macd_signal:'0E-37',macd_histogram:'0',atr:'2',momentum_return:'0',input_count:40,inputs_sha256:inputs},
    synthetic_provider:{display_authorized:true,qualification_receipt_sha256:'c'.repeat(64),import_binding_sha256:'d'.repeat(64)},
@@ -39,6 +41,11 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  const b=raw(x),control=api.controller(el,source,digest(b));await control.accept(b,now);const before=el('INDIA').textContent;control.failed(now+60000);assert.equal(el('INDIA').textContent,before);assert.match(el('transport').textContent,/retained last verified/);
  await assert.rejects(control.accept(Buffer.from('tampered'),now),/HASH_MISMATCH/);
  for(const [change,reason] of [
+  [d=>d.deployment_authorized=true,'RECEIPT_SCHEMA_INVALID'],
+  [d=>d.synthetic_provider.credentials_hint='x','PROVIDER_SCHEMA_INVALID'],
+  [d=>d.snapshot.provenance.operational_paper=true,'PROVENANCE_SCHEMA_INVALID'],
+  [d=>d.dashboard_refresh.authorized=true,'REFRESH_SCHEMA_INVALID'],
+  [d=>d.simulated_execution.live_order_id='x','EXECUTION_SCHEMA_INVALID'],
   [d=>d.snapshot.provenance.execution_authorized=true,'UNSAFE_PROVENANCE'],
   [d=>d.source_commit='3'.repeat(40),'SOURCE_MISMATCH'],
   [d=>d.snapshot.projections.execution_ledger.fills=2,'LEDGER_CONTRADICTION'],

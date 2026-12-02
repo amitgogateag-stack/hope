@@ -33,6 +33,50 @@ EXPECTED_RECEIPTS = {
 }
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+RECEIPT_FIELDS = {
+    "cost_assumptions",
+    "currency",
+    "dashboard_refresh",
+    "independent_production_admission",
+    "inputs_sha256",
+    "live_enabled",
+    "manifest_sha256",
+    "market",
+    "max_volume_participation",
+    "operational_paper",
+    "other_stage_scope",
+    "persisted_bars",
+    "pit_bars",
+    "portfolio",
+    "reconciliation_receipts",
+    "release_commit",
+    "research_summary",
+    "reviewer_authority",
+    "scenario",
+    "scope",
+    "simulated_execution",
+    "snapshot",
+    "source_commit",
+    "strategy_qualification",
+    "synthetic_provider",
+    "technical_indicators",
+    "tested_commit",
+    "walk_forward",
+}
+PROVIDER_FIELDS = {
+    "display_authorized",
+    "import_binding_sha256",
+    "qualification_receipt_sha256",
+}
+PROVENANCE_FIELDS = {
+    "data_classification",
+    "database_identity_sha256",
+    "execution_authorized",
+    "live_enabled",
+    "synthetic_activity",
+}
+REFRESH_FIELDS = {"after_research", "before_research"}
+EXECUTION_FIELDS = {"orders", "signals"}
 
 
 class ReceiptBundleError(ValueError):
@@ -205,6 +249,7 @@ def _verify_scenario_projection(
 def _verify_receipt(
     path: Path, receipt: dict[str, Any], source_commit: str, tested_commit: str
 ) -> None:
+    _require(set(receipt) == RECEIPT_FIELDS, f"{path.name}:RECEIPT_SCHEMA_INVALID")
     parts = path.stem.split("_")
     _require(len(parts) >= 4, f"{path.name}:NAME_INVALID")
     market = parts[2]
@@ -241,6 +286,10 @@ def _verify_receipt(
     )
     provenance = snapshot.get("provenance")
     _require(type(provenance) is dict, f"{path.name}:PROVENANCE_INVALID")
+    _require(
+        set(provenance) == PROVENANCE_FIELDS,
+        f"{path.name}:PROVENANCE_SCHEMA_INVALID",
+    )
     _require(
         provenance.get("synthetic_activity") is True,
         f"{path.name}:SYNTHETIC_LABEL_MISSING",
@@ -318,6 +367,7 @@ def _verify_receipt(
 
     provider = receipt.get("synthetic_provider")
     _require(type(provider) is dict, f"{path.name}:PROVIDER_EVIDENCE_INVALID")
+    _require(set(provider) == PROVIDER_FIELDS, f"{path.name}:PROVIDER_SCHEMA_INVALID")
     _require(
         provider.get("display_authorized") is True,
         f"{path.name}:DISPLAY_AUTHORIZATION_MISSING",
@@ -343,6 +393,10 @@ def _verify_receipt(
     )
     execution = receipt.get("simulated_execution")
     _require(type(execution) is dict, f"{path.name}:EXECUTION_EVIDENCE_INVALID")
+    _require(
+        set(execution) == EXECUTION_FIELDS,
+        f"{path.name}:EXECUTION_SCHEMA_INVALID",
+    )
     signals = execution.get("signals")
     orders = execution.get("orders")
     _require(
@@ -468,6 +522,7 @@ def _verify_receipt(
     )
     refresh = receipt.get("dashboard_refresh")
     _require(type(refresh) is dict, f"{path.name}:REFRESH_INVALID")
+    _require(set(refresh) == REFRESH_FIELDS, f"{path.name}:REFRESH_SCHEMA_INVALID")
     before = refresh.get("before_research")
     after = refresh.get("after_research")
     _require(
@@ -483,6 +538,10 @@ def _verify_receipt(
             and observed_provenance.get("execution_authorized") is False
             and observed_provenance.get("live_enabled") is False,
             f"{path.name}:REFRESH_PROVENANCE_INVALID",
+        )
+        _require(
+            set(observed_provenance) == PROVENANCE_FIELDS,
+            f"{path.name}:PROVENANCE_SCHEMA_INVALID",
         )
         _require(
             observed.get("schema_version") == snapshot.get("schema_version")
