@@ -96,11 +96,17 @@ def test_current_explicit_display_permission_allows_aggregate_only_projection():
     assert connection.aggregated is True
 
 
-def test_pending_or_storage_only_provider_permission_hides_all_market_metadata():
-    for value in (manifest(permission="PENDING"), manifest(display=False)):
-        connection = Connection([dataset(value)])
-        assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
-        assert connection.aggregated is False
+@pytest.mark.parametrize(("value", "reason"), [
+    (manifest(permission="PENDING"), "PROVIDER_PERMISSION_NOT_GRANTED"),
+    (manifest(display=False), "PROVIDER_DISPLAY_NOT_PERMITTED"),
+])
+def test_pending_or_storage_only_provider_permission_hides_all_market_metadata(value, reason):
+    connection = Connection([dataset(value)])
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": reason,
+    }
+    assert connection.aggregated is False
 
 
 def test_provider_evidence_without_exact_authorization_fails_closed():
@@ -111,9 +117,15 @@ def test_provider_evidence_without_exact_authorization_fails_closed():
         **malformed["storage_authorization"],
         "display_permitted": "true",
     }
-    for value in (missing, malformed):
+    for value, reason in (
+        (missing, "PROVIDER_AUTHORIZATION_REQUIRED"),
+        (malformed, "PROVIDER_AUTHORIZATION_INVALID"),
+    ):
         connection = Connection([dataset(value)])
-        assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
+        assert _market_data_projection(connection, NOW) == {
+            "status": "UNAVAILABLE",
+            "reason": reason,
+        }
         assert connection.aggregated is False
 
 
@@ -121,18 +133,24 @@ def test_expired_retention_hides_all_market_metadata():
     connection = Connection(
         [dataset(manifest(retain_until=NOW - timedelta(seconds=1)))]
     )
-    assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": "PROVIDER_RETENTION_EXPIRED",
+    }
     assert connection.aggregated is False
 
 
 def test_unsealed_or_manifest_free_rows_fail_closed_without_leaking_count():
-    for value in (
-        {**dataset(manifest()), "immutable": False},
-        {**dataset(manifest()), "vintage_label": "staging"},
-        {**dataset(manifest()), "manifest": None},
+    for value, reason in (
+        ({**dataset(manifest()), "immutable": False}, "DATASET_NOT_SEALED"),
+        ({**dataset(manifest()), "vintage_label": "staging"}, "DATASET_NOT_SEALED"),
+        ({**dataset(manifest()), "manifest": None}, "MANIFEST_INVALID"),
     ):
         connection = Connection([value])
-        assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
+        assert _market_data_projection(connection, NOW) == {
+            "status": "UNAVAILABLE",
+            "reason": reason,
+        }
         assert connection.aggregated is False
 
 
@@ -146,5 +164,19 @@ def test_display_rejects_unbound_or_legacy_provider_grant(field, value):
     payload = manifest()
     payload["storage_authorization"][field] = value
     connection = Connection([dataset(payload)])
-    assert _market_data_projection(connection, NOW) == {"status": "UNAVAILABLE"}
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": "PROVIDER_AUTHORIZATION_INVALID",
+    }
     assert connection.aggregated is False
+
+
+def test_future_market_timestamp_is_bounded_without_exposing_timestamp():
+    future = NOW + timedelta(seconds=1)
+    connection = Connection([dataset(manifest())], aggregate=(1, future, future))
+
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": "FUTURE_MARKET_TIMESTAMP",
+    }
+    assert future.isoformat() not in str(_market_data_projection(connection, NOW))

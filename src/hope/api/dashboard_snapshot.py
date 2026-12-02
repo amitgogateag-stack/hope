@@ -20,6 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from hope.api.dashboard_m2_snapshot import readers as m2_readers
 from hope.api.dashboard_projection import (
     EXPERIMENT_STATES,
+    MARKET_DATA_UNAVAILABLE_REASONS,
     VERDICTS,
     verified_projections,
 )
@@ -50,6 +51,11 @@ def _validate_read_budget(statement_timeout_ms: int, lock_timeout_ms: int) -> No
 
 def _market_data_projection(connection: Connection, generated: datetime) -> dict:
     """Expose only sealed market data whose provider display right is current."""
+    def unavailable(reason: str) -> dict[str, str]:
+        if reason not in MARKET_DATA_UNAVAILABLE_REASONS:
+            raise ValueError("HOPE_DASHBOARD_MARKET_DATA_REASON_INVALID")
+        return {"status": "UNAVAILABLE", "reason": reason}
+
     datasets = (
         connection.execute(
             text(
@@ -66,32 +72,39 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
     observed_at = generated.astimezone(UTC)
     for dataset in datasets:
         manifest = dataset["manifest"]
-        if (
-            dataset["immutable"] is not True
-            or dataset["vintage_label"] != "sealed"
-            or type(manifest) is not dict
-        ):
-            return {"status": "UNAVAILABLE"}
+        if dataset["immutable"] is not True or dataset["vintage_label"] != "sealed":
+            return unavailable("DATASET_NOT_SEALED")
+        if type(manifest) is not dict:
+            return unavailable("MANIFEST_INVALID")
         try:
             manifest_evidence(manifest)
+        except (TypeError, ValueError):
+            return unavailable("MANIFEST_INVALID")
+        try:
             authorization = manifest_storage_authorization(manifest)
             evidence = manifest_file_evidence(manifest)
-            if authorization is not None:
-                if evidence is None:
-                    return {"status": "UNAVAILABLE"}
-                authorization.authorize(evidence, evaluated_at=observed_at)
         except (TypeError, ValueError):
-            return {"status": "UNAVAILABLE"}
+            return unavailable("PROVIDER_AUTHORIZATION_INVALID")
         has_provider_evidence = "provider_evidence" in manifest
-        if has_provider_evidence != (authorization is not None):
-            return {"status": "UNAVAILABLE"}
-        if authorization is not None and (
-            authorization.permission_state != "GRANTED"
-            or authorization.display_permitted is not True
-            or not authorization.valid_from <= observed_at < authorization.valid_until
-            or observed_at >= authorization.retain_until
-        ):
-            return {"status": "UNAVAILABLE"}
+        if has_provider_evidence and authorization is None:
+            return unavailable("PROVIDER_AUTHORIZATION_REQUIRED")
+        if not has_provider_evidence and authorization is not None:
+            return unavailable("PROVIDER_AUTHORIZATION_INVALID")
+        if authorization is not None:
+            if evidence is None:
+                return unavailable("MANIFEST_INVALID")
+            if authorization.permission_state != "GRANTED":
+                return unavailable("PROVIDER_PERMISSION_NOT_GRANTED")
+            if authorization.display_permitted is not True:
+                return unavailable("PROVIDER_DISPLAY_NOT_PERMITTED")
+            if observed_at >= authorization.retain_until:
+                return unavailable("PROVIDER_RETENTION_EXPIRED")
+            if not authorization.valid_from <= observed_at < authorization.valid_until:
+                return unavailable("PROVIDER_AUTHORIZATION_NOT_CURRENT")
+            try:
+                authorization.authorize(evidence, evaluated_at=observed_at)
+            except (TypeError, ValueError):
+                return unavailable("PROVIDER_AUTHORIZATION_INVALID")
 
     total, event, available = connection.execute(
         text("SELECT count(*), max(event_time), max(available_time) FROM market_bars")
@@ -103,7 +116,7 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
         and value > generated
         for value in (event, available)
     ):
-        return {"status": "UNAVAILABLE"}
+        return unavailable("FUTURE_MARKET_TIMESTAMP")
     return {
         "bar_count": total,
         "latest_event_at": event.isoformat() if event else None,
