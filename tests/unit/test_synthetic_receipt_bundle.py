@@ -76,6 +76,14 @@ def _receipt(market: str, scenario: str) -> dict:
         "reconciliation_state": "OBSERVED_COMPLETE" if filled else "NO_FILLS",
     }
     projections = {
+        "blocked_runs": {"status": "AVAILABLE", "total": 0},
+        "certified_chain": {"status": "AVAILABLE"},
+        "dataset_certification": {"status": "AVAILABLE"},
+        "datasets": {"status": "AVAILABLE"},
+        "decisions": {"status": "AVAILABLE", "total": 1},
+        "experiments": {"status": "AVAILABLE", "total": 2},
+        "portfolio": {"status": "UNAVAILABLE"},
+        "strategies": {"status": "AVAILABLE", "versions": 1},
         "market_data": {
             "status": "AVAILABLE",
             "bar_count": 41,
@@ -114,11 +122,10 @@ def _receipt(market: str, scenario: str) -> dict:
             ],
         },
     }
-    baseline_projections = {
-        "market_data": {"bar_count": 0},
-        "execution_ledger": {"fills": 0},
-        "certified_outcomes": {"total": 0},
-    }
+    baseline_projections = copy.deepcopy(projections)
+    baseline_projections["market_data"]["bar_count"] = 0
+    baseline_projections["execution_ledger"]["fills"] = 0
+    baseline_projections["certified_outcomes"]["total"] = 0
     paper = {
         "environment_state": "RUNNING",
         "job_runs": {"claimed": 0, "failed": 0, "succeeded": 1, "total": 1},
@@ -211,6 +218,7 @@ def _receipt(market: str, scenario: str) -> dict:
                 "generated_at": "2026-12-01T07:00:00+00:00",
                 "provenance": provenance,
                 "research": {"run_count": 0},
+                "paper": copy.deepcopy(paper),
                 "projections": baseline_projections,
             },
             "after_research": {
@@ -288,6 +296,26 @@ def test_verifier_binds_complete_bundle_and_is_deterministic(tmp_path):
         (
             lambda value: value["simulated_execution"].update(live_order_id="x"),
             "EXECUTION_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["snapshot"].update(operational_paper=True),
+            "ROOT_SNAPSHOT_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["snapshot"]["paper"].update(activation=True),
+            "ROOT_PAPER_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["snapshot"]["projections"].update(
+                release_authorized=True
+            ),
+            "ROOT_PROJECTION_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["dashboard_refresh"]["before_research"].update(
+                deployment_authorized=True
+            ),
+            "REFRESH_SNAPSHOT_SCHEMA_INVALID",
         ),
         (lambda value: value.update(source_commit="3" * 40), "SOURCE_COMMIT_MISMATCH"),
         (

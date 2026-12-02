@@ -77,6 +77,41 @@ PROVENANCE_FIELDS = {
 }
 REFRESH_FIELDS = {"after_research", "before_research"}
 EXECUTION_FIELDS = {"orders", "signals"}
+SNAPSHOT_FIELDS = {
+    "deployed_commit",
+    "generated_at",
+    "paper",
+    "projections",
+    "provenance",
+    "research",
+    "schema_version",
+    "source",
+}
+RESEARCH_FIELDS = {"run_count"}
+PAPER_FIELDS = {"environment_state", "job_runs", "recovery"}
+JOB_RUN_FIELDS = {"claimed", "failed", "succeeded", "total"}
+RECOVERY_FIELDS = {
+    "claimed_with_effects",
+    "claimed_without_effects",
+    "claims_older_than_one_hour",
+    "reconciliation_receipts",
+}
+PROJECTION_FIELDS = {
+    "blocked_runs",
+    "certified_chain",
+    "certified_outcomes",
+    "dataset_certification",
+    "datasets",
+    "decision_activity",
+    "decisions",
+    "execution_ledger",
+    "experiments",
+    "market_data",
+    "paper_activity",
+    "portfolio",
+    "strategies",
+    "strategy_catalog",
+}
 
 
 class ReceiptBundleError(ValueError):
@@ -133,6 +168,38 @@ def _canonical_receipt(path: Path) -> tuple[dict[str, Any], bytes]:
     )
     _require(raw == canonical, f"{path.name}:NON_CANONICAL")
     return receipt, raw
+
+
+def _verify_snapshot_schema(path: Path, snapshot: object, reason: str) -> None:
+    _require(
+        type(snapshot) is dict and set(snapshot) == SNAPSHOT_FIELDS,
+        f"{path.name}:{reason}_SNAPSHOT_SCHEMA_INVALID",
+    )
+    research = snapshot.get("research")
+    paper = snapshot.get("paper")
+    projections = snapshot.get("projections")
+    _require(
+        type(research) is dict and set(research) == RESEARCH_FIELDS,
+        f"{path.name}:{reason}_RESEARCH_SCHEMA_INVALID",
+    )
+    _require(
+        type(paper) is dict and set(paper) == PAPER_FIELDS,
+        f"{path.name}:{reason}_PAPER_SCHEMA_INVALID",
+    )
+    _require(
+        type(paper.get("job_runs")) is dict
+        and set(paper["job_runs"]) == JOB_RUN_FIELDS,
+        f"{path.name}:{reason}_JOB_RUN_SCHEMA_INVALID",
+    )
+    _require(
+        type(paper.get("recovery")) is dict
+        and set(paper["recovery"]) == RECOVERY_FIELDS,
+        f"{path.name}:{reason}_RECOVERY_SCHEMA_INVALID",
+    )
+    _require(
+        type(projections) is dict and set(projections) == PROJECTION_FIELDS,
+        f"{path.name}:{reason}_PROJECTION_SCHEMA_INVALID",
+    )
 
 
 def _verify_scenario_projection(
@@ -271,7 +338,7 @@ def _verify_receipt(
         f"{path.name}:TESTED_COMMIT_MISMATCH",
     )
     snapshot = receipt.get("snapshot")
-    _require(type(snapshot) is dict, f"{path.name}:SNAPSHOT_INVALID")
+    _verify_snapshot_schema(path, snapshot, "ROOT")
     _require(
         snapshot.get("deployed_commit") == source_commit,
         f"{path.name}:SNAPSHOT_COMMIT_MISMATCH",
@@ -529,6 +596,7 @@ def _verify_receipt(
         type(before) is dict and type(after) is dict, f"{path.name}:REFRESH_INVALID"
     )
     for observed in (before, after):
+        _verify_snapshot_schema(path, observed, "REFRESH")
         observed_provenance = observed.get("provenance")
         _require(
             observed.get("deployed_commit") == source_commit
