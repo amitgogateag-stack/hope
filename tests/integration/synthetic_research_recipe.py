@@ -1,17 +1,26 @@
 """Synthetic LAB recipe only; never a registered operational strategy."""
 
+import csv
+import hashlib
+import json
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import Connection
 
+from hope.api.market_data_export_qualification import qualify_provider_export
 from hope.application.backtests.engine import BacktestResult, DeterministicBacktest
 from hope.application.backtests.technical_indicator_context import (
     build_pit_technical_indicator_context,
 )
 from hope.application.market_data.calendar import MarketSessionCalendar
+from hope.application.market_data.lab_import import (
+    ingest_verified_export_to_lab,
+    validate_lab_import_receipt,
+)
 from hope.application.market_data.technical_indicators import TechnicalIndicatorSnapshot
 from hope.application.trading.risk import assess_portfolio_entry_signal
 from hope.domain.execution import CostModel, OrderSide
@@ -22,13 +31,12 @@ from hope.domain.risk.inputs import build_portfolio_entry_risk_inputs
 from hope.domain.risk.models import RiskAssessment
 from hope.domain.risk.portfolio import PortfolioRiskEngine, PortfolioRiskLimits
 from hope.domain.signal.models import Signal, SignalType
-from hope.infrastructure.market_data.ingestion import RawMarketBar
-from hope.infrastructure.market_data.pipeline import ingest_market_data_window
-from hope.infrastructure.market_data.provider import (
-    MarketDataRequest,
-    ProviderMarketDataBatch,
+from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
 )
-from hope.infrastructure.repositories.market_bars import SqlAlchemyMarketBarSink
+from hope.infrastructure.repositories.market_contexts import PITMarketContextRepository
 
 
 SYNTHETIC_VOLUME_PARTICIPATION = Decimal("0.1")
@@ -139,41 +147,86 @@ def run_costed_research(
 def ingest_synthetic(
     connection: Connection,
     dataset: UUID,
+    universe: UUID,
     request: MarketDataRequest,
     identities: Mapping[tuple[str, str], UUID],
     bars: tuple[MarketBar, ...],
-) -> None:
-    class SyntheticProvider:
-        source = request.source
-
-        def fetch_bars(
-            self, observed_request: MarketDataRequest
-        ) -> ProviderMarketDataBatch:
-            assert observed_request == request
-            raw = tuple(
-                RawMarketBar(
-                    source=request.source,
-                    source_symbol="ABC",
-                    event_time=b.event_time,
-                    available_time=b.available_time,
-                    ingestion_time=b.ingestion_time,
-                    open=b.open,
-                    high=b.high,
-                    low=b.low,
-                    close=b.close,
-                    volume=b.volume,
-                )
-                for b in bars
-            )
-            return ProviderMarketDataBatch(
-                request.source, observed_request, raw, request.end
-            )
-
-    batch = ingest_market_data_window(
-        SyntheticProvider(),
-        SqlAlchemyMarketBarSink(connection),
-        dataset,
-        request,
-        identity_map=identities,
+    *,
+    directory: Path,
+    database: str,
+) -> tuple[tuple[MarketBar, ...], dict[str, object], MarketDataStorageAuthorization]:
+    source_symbol, = request.source_symbols
+    fields = ("event_time", "available_time", "ingestion_time", "effective_time",
+              "open", "high", "low", "close", "volume")
+    export = directory / "synthetic.csv"
+    with export.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("source", "source_symbol", *fields))
+        for bar in bars:
+            values = [getattr(bar, field) for field in fields]
+            writer.writerow((request.source, source_symbol, *(
+                value.isoformat() if isinstance(value, datetime) else value
+                for value in values
+            )))
+    observed_at = datetime.now(UTC)
+    evidence = MarketDataFileEvidence(
+        source=request.source,
+        payload_sha256=hashlib.sha256(export.read_bytes()).hexdigest(),
+        provider_contract_sha256=hashlib.sha256(b"HOPE synthetic fixture contract").hexdigest(),
+        observed_at=observed_at,
     )
-    assert not batch.rejections and len(batch.bars) == len(bars)
+    authorization = MarketDataStorageAuthorization(
+        source=request.source,
+        provider_contract_sha256=evidence.provider_contract_sha256,
+        decision_receipt_sha256=hashlib.sha256(b"HOPE synthetic fixture grant").hexdigest(),
+        permission_state="GRANTED",
+        usage_scope="RESEARCH_STORAGE",
+        valid_from=observed_at,
+        valid_until=observed_at + timedelta(hours=2),
+        retain_until=observed_at + timedelta(hours=1),
+        display_permitted=True,
+    )
+    instrument = identities[request.source, source_symbol]
+    plan = {
+        "schema": "hope.market-data-export-plan.v1",
+        "universe_version_id": str(universe),
+        "source": request.source,
+        "window": {
+            "start": request.start.isoformat(),
+            "end": request.end.isoformat(),
+            "interval_seconds": int(request.interval.total_seconds()),
+        },
+        "instruments": [{"source_symbol": source_symbol, "instrument_id": str(instrument)}],
+    }
+    plan_path = directory / "synthetic-plan.json"
+    plan_bytes = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+    plan_path.write_bytes(plan_bytes)
+    qualified = qualify_provider_export(
+        plan_path=plan_path,
+        plan_sha256=hashlib.sha256(plan_bytes).hexdigest(),
+        export_path=export,
+        export_sha256=evidence.payload_sha256,
+        provider_contract_sha256=evidence.provider_contract_sha256,
+        observed_at=observed_at,
+    )
+    # The importer owns the transaction that opens the export and seals the data.
+    connection.commit()
+    receipt = ingest_verified_export_to_lab(
+        connection,
+        expected_database_name=database,
+        dataset_version_id=dataset,
+        universe_version_id=universe,
+        requests=(request,),
+        identity_map=identities,
+        export_path=export,
+        evidence=evidence,
+        storage_authorization=authorization,
+        qualification_receipt=qualified,
+    )
+    stored = PITMarketContextRepository(connection).get(
+        dataset, as_of=bars[-1].event_time, universe_version_id=universe,
+        instrument_ids=(instrument,),
+        storage_authorization=authorization, authorization_evaluated_at=datetime.now(UTC),
+    )
+    assert len(stored.bars) == len(bars) == receipt["bar_count"]
+    return stored.bars, validate_lab_import_receipt(receipt), authorization

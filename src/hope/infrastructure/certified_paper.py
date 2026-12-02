@@ -1,6 +1,7 @@
 """Certified research-to-PAPER bridge; no broker or independent trading engine."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, timedelta
 from decimal import Decimal
@@ -28,6 +29,7 @@ from hope.domain.signal.models import SignalType
 from hope.domain.strategy.candidates import StrategyMarket
 from hope.domain.strategy.models import ParameterSnapshot, Strategy
 from hope.domain.trading.kernel import create_order_intent, materialize_order
+from hope.infrastructure.market_data.storage_authorization import MarketDataStorageAuthorization
 from hope.infrastructure.repositories.execution_provenance import CertifiedExecutionPlanResolver, SqlAlchemyExecutionProvenanceRepository
 from hope.infrastructure.repositories.experiments import SqlAlchemyExperimentRepository
 from hope.infrastructure.repositories.market_contexts import PITMarketContextRepository
@@ -133,6 +135,7 @@ class CertifiedResearchPaperWork:
     research_decision_id: str
     dataset_version_id: UUID
     definition: CertifiedPaperDefinition
+    lab_storage_authorization: MarketDataStorageAuthorization | None = None
 
     def __post_init__(self):
         if any(not isinstance(v, UUID) for v in (self.strategy_version_id, self.classification_id, self.dataset_version_id)):
@@ -143,6 +146,11 @@ class CertifiedResearchPaperWork:
     def bind(self, connection: Connection):
         # run_paper_once invokes bind before its new claim, holding this outer
         # transaction through all effects. Terminal/reconciliation paths skip it.
+        grant = self.lab_storage_authorization
+        if grant is not None:
+            database = connection.execute(text("SELECT current_database()")).scalar_one()
+            if not re.fullmatch(r"hope_lab_chain_[0-9a-f]{32}", database):
+                raise RuntimeError("PAPER_CERTIFIED_LAB_DATABASE_REQUIRED")
         assert_current_eligibility(connection, self.strategy_version_id, self.market,
                                    self.classification_id, self.research_decision_id)
         decision, experiment, plan = resolve_certified_decision(connection, self.research_decision_id, self.strategy_version_id)
@@ -184,8 +192,18 @@ class CertifiedResearchPaperWork:
             if len(rows) != len(active) or any(row.exchange not in exchanges[self.market] or row.status != "ACTIVE" for row in rows):
                 raise RuntimeError("PAPER_CERTIFIED_INSTRUMENT_MARKET_MISMATCH")
             contexts = PITMarketContextRepository(connection)
-            context = contexts.get(self.dataset_version_id, as_of=decision_time,
-                universe_version_id=experiment.universe_version_id, instrument_ids=active)
+
+            def read_context(as_of):
+                evaluated_at = None
+                if grant is not None:
+                    evaluated_at = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+                return contexts.get(
+                    self.dataset_version_id, as_of=as_of,
+                    universe_version_id=experiment.universe_version_id, instrument_ids=active,
+                    storage_authorization=grant, authorization_evaluated_at=evaluated_at,
+                )
+
+            context = read_context(decision_time)
             max_age = timedelta(seconds=settings.market_data_max_age_seconds)
             assert_paper_market_data_fresh(context, active, max_age)
             inputs_hash = paper_decision_inputs_hash(strategy, context, universe, parameters,
@@ -236,8 +254,7 @@ class CertifiedResearchPaperWork:
                 runtime.record_no_trade(strategy_version=strategy.version, decision_time=run.scheduled_for, inputs_hash=inputs_hash)
                 outcome("RISK_BLOCKED", assessment.reason_code)
                 return
-            fill_context = contexts.get(self.dataset_version_id, as_of=run.scheduled_for,
-                universe_version_id=experiment.universe_version_id, instrument_ids=active)
+            fill_context = read_context(run.scheduled_for)
             quotes = [bar for bar in fill_context.for_instrument(str(signal.instrument_id))
                       if bar.event_time.astimezone(UTC) == run.scheduled_for.astimezone(UTC)]
             if len(quotes) != 1:

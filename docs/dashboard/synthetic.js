@@ -31,19 +31,29 @@ const SyntheticPreview = (() => {
       else require(Object.keys(d.portfolio).length===1, 'INVENTED_PORTFOLIO');
       require(Array.isArray(d.walk_forward) && d.walk_forward.length===2, 'FOLDS_MISSING');
       for(const f of d.walk_forward) require(stamp(f.train_end)<stamp(f.test_start) && stamp(f.test_start)<=stamp(f.test_end), 'FOLD_LOOKAHEAD');
+      if(d.dashboard_refresh!==undefined) {
+        const {before_research:before, after_research:after}=d.dashboard_refresh;
+        require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count>0, 'REFRESH_COUNT_MISMATCH');
+        require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false), 'REFRESH_IDENTITY_MISMATCH');
+        require(stamp(before.generated_at)<stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
+      }
       cases.push(d);
     }
     return {source, tested:m.tested_commit, cases, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
   }
   function render(model, element, now=Date.now()) {
     element('identity').textContent=`Source ${model.source}\nTested ${model.tested}\nUnsigned CI audit receipts · not independent admission`;
-    element('freshness').textContent=`STATIC TEST EVIDENCE · ${now-model.latest>300000?'HISTORICAL / STALE':'RECENT TEST RUN'}\nLatest database observation ${new Date(model.latest).toISOString()}\nPage checked ${new Date(now).toISOString()} · page refresh does not refresh database evidence`;
+    element('freshness').textContent=`STATIC TEST EVIDENCE · ${now-model.latest>300000?'HISTORICAL / STALE':'RECENT TEST RUN'}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nPage checked ${new Date(now).toISOString()} · page refresh does not refresh database evidence`;
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
       element(market).textContent=rows.map(d=>{
         const l=d.snapshot.projections.execution_ledger;
         const indicators=d.technical_indicators ? JSON.stringify(d.technical_indicators,null,2) : 'UNAVAILABLE in this historical receipt; all five indicator assertions passed in the referenced CI';
-        return `${d.scenario} · ${d.currency}\nDatabase observation ${d.snapshot.generated_at}\n41 persisted bars → 40 PIT bars → sealed manifest ${d.manifest_sha256}\nINDICATORS\n${indicators}\nRESEARCH / WALK-FORWARD\n${JSON.stringify(d.research_summary??{status:'UNAVAILABLE'},null,2)}\n${JSON.stringify(d.walk_forward,null,2)}\nSIMULATED EXECUTION / LEDGER\nFills ${l.fills}; applications ${l.fill_applications}; accounting ${l.accounting_receipts}; reconciliation ${d.reconciliation_receipts}\nOrders: UNAVAILABLE (not serialized in receipt)\nPORTFOLIO\n${JSON.stringify(d.portfolio,null,2)}\nPositions: ${JSON.stringify(d.portfolio.positions??'UNAVAILABLE in this receipt')}\nCOSTS\n${d.cost_assumptions}\nVolume participation cap ${d.max_volume_participation}\nQualification: ${d.strategy_qualification}\n`;
+        const marketData=d.snapshot.projections.market_data;
+        const refresh=d.dashboard_refresh;
+        const grant=d.synthetic_provider?.display_authorized===true && marketData?.status==='AVAILABLE' ? 'GRANTED FOR SYNTHETIC FIXTURE' : 'UNAVAILABLE';
+        const execution=d.simulated_execution;
+        return `${d.scenario} · ${d.currency}\nSnapshot generated ${d.snapshot.generated_at}\nLatest fixture market observation ${marketData?.latest_event_at??'UNAVAILABLE'}\nFixture freshness policy ${marketData?.freshness_policy??'UNAVAILABLE'}\nProvider display authorization ${grant}\n${d.persisted_bars} persisted bars → ${d.pit_bars} PIT bars → sealed manifest ${d.manifest_sha256}\nINDICATORS\n${indicators}\nRESEARCH / WALK-FORWARD\nCommitted research runs ${d.snapshot.research?.run_count??'UNAVAILABLE'}\n${refresh?`Isolated refresh observed ${refresh.before_research.research.run_count} → ${refresh.after_research.research.run_count} committed runs\n`:''}${JSON.stringify(d.research_summary??{status:'UNAVAILABLE'},null,2)}\n${JSON.stringify(d.walk_forward,null,2)}\nSIMULATED EXECUTION / LEDGER\nFills ${l.fills}; applications ${l.fill_applications}; accounting ${l.accounting_receipts}; reconciliation ${d.reconciliation_receipts}\nSignals ${execution?JSON.stringify(execution.signals,null,2):'UNAVAILABLE'}\nOrders ${execution?JSON.stringify(execution.orders,null,2):'UNAVAILABLE'}\nPORTFOLIO\n${JSON.stringify(d.portfolio,null,2)}\nPositions: ${JSON.stringify(d.portfolio.positions??'UNAVAILABLE in this receipt')}\nCOSTS\n${d.cost_assumptions}\nVolume participation cap ${d.max_volume_participation}\nQualification: ${d.strategy_qualification}\n`;
       }).join('\n────────────────────────\n\n');
     }
   }

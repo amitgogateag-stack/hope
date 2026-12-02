@@ -60,16 +60,16 @@ def seed(connection, *, configuration=None, market=StrategyMarket.USA, as_of=Non
         connection.execute(text(sql), args)
     request = MarketDataRequest("TEST", ("ABC",), as_of-timedelta(minutes=history_minutes), as_of + (timedelta(minutes=1) if include_quote else timedelta(0)), timedelta(minutes=1))
     identities = {("TEST", "ABC"): instrument_id}
-    SqlAlchemyMarketDataCoverageManifestRepository(connection).declare(dataset_version_id, universe_version_id, (request,), identity_map=identities)
     bar = MarketBar(instrument_id=str(instrument_id), event_time=request.start, available_time=request.start,
         ingestion_time=request.start, open="100", high="101", low="99", close="100", volume="1000")
     bars = tuple(bar.model_copy(update={"event_time": instant, "available_time": instant, "ingestion_time": instant})
                  for _, instant in request.expected_keys)
     if ingest is None:
+        SqlAlchemyMarketDataCoverageManifestRepository(connection).declare(dataset_version_id, universe_version_id, (request,), identity_map=identities)
         SqlAlchemyMarketBarSink(connection).append(dataset_version_id, bars)
+        SqlAlchemyMarketDataVersionFinalizer(connection).finalize(dataset_version_id, (request,), identity_map=identities)
     else:
-        ingest(connection, dataset_version_id, request, identities, bars)
-    SqlAlchemyMarketDataVersionFinalizer(connection).finalize(dataset_version_id, (request,), identity_map=identities)
+        bars = ingest(connection, dataset_version_id, universe_version_id, request, identities, bars)
     manifest_hash = connection.execute(text("SELECT manifest_hash FROM market_data_coverage_manifests WHERE dataset_version_id=:id"), {"id": dataset_version_id}).scalar_one()
     universe_snapshot = UniverseSnapshotRepository(connection).get(universe_version_id)
 
