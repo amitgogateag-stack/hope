@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import re
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ EXPECTED_RECEIPTS = {
     for scenario in SCENARIOS
 }
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
 class ReceiptBundleError(ValueError):
@@ -33,6 +36,31 @@ def _require(condition: bool, reason: str) -> None:
 def _commit(value: str, name: str) -> str:
     _require(bool(COMMIT_PATTERN.fullmatch(value)), f"{name}_INVALID")
     return value
+
+
+def _digest(value: object, reason: str) -> str:
+    _require(type(value) is str and bool(DIGEST_PATTERN.fullmatch(value)), reason)
+    return value
+
+
+def _decimal(value: object, reason: str) -> Decimal:
+    _require(type(value) is str, reason)
+    try:
+        parsed = Decimal(value)
+    except InvalidOperation as exc:
+        raise ReceiptBundleError(reason) from exc
+    _require(parsed.is_finite(), reason)
+    return parsed
+
+
+def _instant(value: object, reason: str) -> datetime:
+    _require(type(value) is str, reason)
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ReceiptBundleError(reason) from exc
+    _require(parsed.tzinfo is not None and parsed.utcoffset() is not None, reason)
+    return parsed
 
 
 def _canonical_receipt(path: Path) -> tuple[dict[str, Any], bytes]:
@@ -95,17 +123,119 @@ def _verify_receipt(
     _require(receipt.get("persisted_bars") == 41, f"{path.name}:BAR_COUNT_INVALID")
     _require(receipt.get("pit_bars") == 40, f"{path.name}:PIT_COUNT_INVALID")
     _require(
+        receipt.get("reconciliation_receipts") == 1,
+        f"{path.name}:RECONCILIATION_INVALID",
+    )
+    _require(
         receipt.get("max_volume_participation") == "0.1",
         f"{path.name}:VOLUME_PARTICIPATION_INVALID",
     )
     folds = receipt.get("walk_forward")
     _require(type(folds) is list and len(folds) == 2, f"{path.name}:FOLDS_INVALID")
+    expected = 1 if scenario == "FILLED" else 0
+    previous_test_end: datetime | None = None
+    for fold in folds:
+        _require(type(fold) is dict, f"{path.name}:FOLD_INVALID")
+        train_end = _instant(fold.get("train_end"), f"{path.name}:FOLD_TIME_INVALID")
+        test_start = _instant(fold.get("test_start"), f"{path.name}:FOLD_TIME_INVALID")
+        test_end = _instant(fold.get("test_end"), f"{path.name}:FOLD_TIME_INVALID")
+        _require(train_end < test_start <= test_end, f"{path.name}:FOLD_LOOKAHEAD")
+        _require(
+            previous_test_end is None or previous_test_end < test_start,
+            f"{path.name}:FOLD_OVERLAP",
+        )
+        previous_test_end = test_end
+        _require(fold.get("fill_count") == expected, f"{path.name}:FOLD_FILL_INVALID")
+        _decimal(fold.get("total_return"), f"{path.name}:FOLD_RETURN_INVALID")
+
+    indicators = receipt.get("technical_indicators")
+    _require(type(indicators) is dict, f"{path.name}:INDICATORS_INVALID")
+    _require(indicators.get("input_count") == 40, f"{path.name}:INDICATOR_COUNT_INVALID")
+    indicator_digest = _digest(
+        indicators.get("inputs_sha256"), f"{path.name}:INDICATOR_DIGEST_INVALID"
+    )
+    _require(
+        receipt.get("inputs_sha256") == indicator_digest,
+        f"{path.name}:INDICATOR_BINDING_INVALID",
+    )
+    expected_indicators = {
+        "close": Decimal(100),
+        "ema": Decimal(100),
+        "rsi": Decimal(50),
+        "macd": Decimal(0),
+        "macd_signal": Decimal(0),
+        "macd_histogram": Decimal(0),
+        "atr": Decimal(2),
+        "momentum_return": Decimal(0),
+    }
+    for field, expected_value in expected_indicators.items():
+        _require(
+            _decimal(
+                indicators.get(field), f"{path.name}:{field.upper()}_INVALID"
+            )
+            == expected_value,
+            f"{path.name}:{field.upper()}_CONTRADICTION",
+        )
+    indicator_event = _instant(
+        indicators.get("event_time"), f"{path.name}:INDICATOR_TIME_INVALID"
+    )
+    indicator_available = _instant(
+        indicators.get("available_time"), f"{path.name}:INDICATOR_TIME_INVALID"
+    )
+    _require(
+        indicator_event <= indicator_available,
+        f"{path.name}:INDICATOR_TIME_INVALID",
+    )
+
+    provider = receipt.get("synthetic_provider")
+    _require(type(provider) is dict, f"{path.name}:PROVIDER_EVIDENCE_INVALID")
+    _require(
+        provider.get("display_authorized") is True,
+        f"{path.name}:DISPLAY_AUTHORIZATION_MISSING",
+    )
+    _digest(
+        provider.get("qualification_receipt_sha256"),
+        f"{path.name}:QUALIFICATION_DIGEST_INVALID",
+    )
+    _digest(
+        provider.get("import_binding_sha256"),
+        f"{path.name}:IMPORT_DIGEST_INVALID",
+    )
+
+    summary = receipt.get("research_summary")
+    _require(type(summary) is dict, f"{path.name}:RESEARCH_SUMMARY_INVALID")
+    _require(summary.get("fills") == expected, f"{path.name}:RESEARCH_FILL_INVALID")
+    _require(
+        summary.get("decisions") == int(scenario != "NO_TRADE"),
+        f"{path.name}:RESEARCH_DECISION_INVALID",
+    )
+    total_return = _decimal(
+        summary.get("total_return"), f"{path.name}:RESEARCH_RETURN_INVALID"
+    )
+    execution = receipt.get("simulated_execution")
+    _require(type(execution) is dict, f"{path.name}:EXECUTION_EVIDENCE_INVALID")
+    signals = execution.get("signals")
+    orders = execution.get("orders")
+    _require(
+        type(signals) is list
+        and type(orders) is list
+        and len(signals) == expected
+        and len(orders) == expected,
+        f"{path.name}:EXECUTION_EVIDENCE_INVALID",
+    )
+    _require(
+        receipt.get("reviewer_authority") == "EXPLICIT_TEST_MODEL"
+        and receipt.get("other_stage_scope")
+        == "EXPLICIT_TEST_REVIEW_MODEL_NOT_STAGE_QUALIFICATION"
+        and receipt.get("strategy_qualification")
+        == "NOT_QUALIFIED; synthetic smoke hypothesis only",
+        f"{path.name}:SYNTHETIC_SCOPE_INVALID",
+    )
 
     projections = snapshot.get("projections")
     _require(type(projections) is dict, f"{path.name}:PROJECTIONS_INVALID")
     ledger = projections.get("execution_ledger")
     _require(type(ledger) is dict, f"{path.name}:LEDGER_INVALID")
-    expected = 1 if scenario == "FILLED" else 0
     for field in ("fills", "applied_fills", "fill_applications", "accounting_receipts"):
         _require(ledger.get(field) == expected, f"{path.name}:{field.upper()}_INVALID")
     _require(
@@ -128,6 +258,84 @@ def _verify_receipt(
             portfolio.get("currency") == MARKETS[market],
             f"{path.name}:PORTFOLIO_CURRENCY_MISMATCH",
         )
+        cash = _decimal(portfolio.get("cash"), f"{path.name}:PORTFOLIO_CASH_INVALID")
+        equity = _decimal(
+            portfolio.get("equity"), f"{path.name}:PORTFOLIO_EQUITY_INVALID"
+        )
+        commissions = _decimal(
+            portfolio.get("commissions"),
+            f"{path.name}:PORTFOLIO_COMMISSION_INVALID",
+        )
+        pnl = _decimal(portfolio.get("pnl"), f"{path.name}:PORTFOLIO_PNL_INVALID")
+        positions = portfolio.get("positions")
+        _require(
+            type(positions) is dict
+            and len(positions) == 1
+            and tuple(positions.values()) == ("2",),
+            f"{path.name}:PORTFOLIO_POSITION_INVALID",
+        )
+        _require(cash == Decimal("799.75996"), f"{path.name}:CASH_CONTRADICTION")
+        _require(equity == Decimal("999.75996"), f"{path.name}:EQUITY_CONTRADICTION")
+        _require(
+            commissions == Decimal("0.20004"),
+            f"{path.name}:COMMISSION_CONTRADICTION",
+        )
+        _require(pnl == Decimal("-0.24004"), f"{path.name}:PNL_CONTRADICTION")
+        _require(
+            total_return == pnl / Decimal(1000),
+            f"{path.name}:RETURN_PNL_CONTRADICTION",
+        )
+    else:
+        _require(set(portfolio) == {"status"}, f"{path.name}:INVENTED_PORTFOLIO")
+
+    market_data = projections.get("market_data")
+    _require(
+        type(market_data) is dict
+        and market_data.get("status") == "AVAILABLE"
+        and market_data.get("bar_count") == 41,
+        f"{path.name}:MARKET_DATA_INVALID",
+    )
+    _require(
+        _instant(
+            market_data.get("latest_event_at"),
+            f"{path.name}:MARKET_TIME_INVALID",
+        )
+        >= indicator_event,
+        f"{path.name}:MARKET_TIME_CONTRADICTION",
+    )
+    refresh = receipt.get("dashboard_refresh")
+    _require(type(refresh) is dict, f"{path.name}:REFRESH_INVALID")
+    before = refresh.get("before_research")
+    after = refresh.get("after_research")
+    _require(type(before) is dict and type(after) is dict, f"{path.name}:REFRESH_INVALID")
+    for observed in (before, after):
+        observed_provenance = observed.get("provenance")
+        _require(
+            observed.get("deployed_commit") == source_commit
+            and type(observed_provenance) is dict
+            and observed_provenance.get("data_classification") == "DISPOSABLE_LAB"
+            and observed_provenance.get("synthetic_activity") is True
+            and observed_provenance.get("execution_authorized") is False
+            and observed_provenance.get("live_enabled") is False,
+            f"{path.name}:REFRESH_PROVENANCE_INVALID",
+        )
+    _require(
+        before["provenance"].get("database_identity_sha256")
+        == after["provenance"].get("database_identity_sha256")
+        == provenance.get("database_identity_sha256"),
+        f"{path.name}:REFRESH_DATABASE_MISMATCH",
+    )
+    _require(
+        before.get("research", {}).get("run_count") == 0
+        and after.get("research") == snapshot.get("research")
+        and after.get("research", {}).get("run_count") == 2,
+        f"{path.name}:REFRESH_COUNT_MISMATCH",
+    )
+    _require(
+        _instant(before.get("generated_at"), f"{path.name}:REFRESH_TIME_INVALID")
+        < _instant(after.get("generated_at"), f"{path.name}:REFRESH_TIME_INVALID"),
+        f"{path.name}:REFRESH_TIME_INVALID",
+    )
 
 
 def verify_and_manifest(

@@ -18,12 +18,30 @@ TESTED = "2" * 40
 def _receipt(market: str, scenario: str) -> dict:
     filled = scenario == "FILLED"
     count = int(filled)
+    decision_count = int(scenario != "NO_TRADE")
     currency = "INR" if market == "INDIA" else "USD"
     portfolio = (
-        {"status": "AVAILABLE", "currency": currency}
+        {
+            "status": "AVAILABLE",
+            "currency": currency,
+            "cash": "799.75996",
+            "equity": "999.75996",
+            "commissions": "0.20004",
+            "pnl": "-0.24004",
+            "positions": {"instrument": "2"},
+        }
         if filled
         else {"status": "UNAVAILABLE"}
     )
+    database_identity = "a" * 64
+    provenance = {
+        "data_classification": "DISPOSABLE_LAB",
+        "database_identity_sha256": database_identity,
+        "synthetic_activity": True,
+        "execution_authorized": False,
+        "live_enabled": False,
+    }
+    research = {"run_count": 2}
     return {
         "scope": "SYNTHETIC_LAB",
         "operational_paper": False,
@@ -37,17 +55,81 @@ def _receipt(market: str, scenario: str) -> dict:
         "scenario": scenario,
         "persisted_bars": 41,
         "pit_bars": 40,
+        "reconciliation_receipts": 1,
         "max_volume_participation": "0.1",
-        "walk_forward": [{"fold": 1}, {"fold": 2}],
+        "inputs_sha256": "b" * 64,
+        "technical_indicators": {
+            "instrument_id": "33333333-4444-4444-8888-444444444444",
+            "event_time": "2025-01-01T10:00:00+00:00",
+            "available_time": "2025-01-01T10:00:00+00:00",
+            "close": "100",
+            "ema": "100.000",
+            "rsi": "50",
+            "macd": "0E-31",
+            "macd_signal": "0E-37",
+            "macd_histogram": "0",
+            "atr": "2",
+            "momentum_return": "0",
+            "input_count": 40,
+            "inputs_sha256": "b" * 64,
+        },
+        "synthetic_provider": {
+            "display_authorized": True,
+            "qualification_receipt_sha256": "c" * 64,
+            "import_binding_sha256": "d" * 64,
+        },
+        "research_summary": {
+            "decisions": decision_count,
+            "fills": count,
+            "total_return": "-0.00024004" if filled else "0",
+        },
+        "simulated_execution": {
+            "signals": [{"state": "SIGNAL"}] * count,
+            "orders": [{"side": "BUY"}] * count,
+        },
+        "reviewer_authority": "EXPLICIT_TEST_MODEL",
+        "other_stage_scope": "EXPLICIT_TEST_REVIEW_MODEL_NOT_STAGE_QUALIFICATION",
+        "strategy_qualification": "NOT_QUALIFIED; synthetic smoke hypothesis only",
+        "walk_forward": [
+            {
+                "train_end": f"2025-01-01T10:0{index * 3}:00+00:00",
+                "test_start": f"2025-01-01T10:0{index * 3 + 1}:00+00:00",
+                "test_end": f"2025-01-01T10:0{index * 3 + 2}:00+00:00",
+                "fill_count": count,
+                "total_return": "-0.00024004" if filled else "0",
+            }
+            for index in range(2)
+        ],
         "portfolio": portfolio,
-        "snapshot": {
-            "deployed_commit": SOURCE,
-            "provenance": {
-                "synthetic_activity": True,
-                "execution_authorized": False,
+        "dashboard_refresh": {
+            "before_research": {
+                "deployed_commit": SOURCE,
+                "generated_at": "2026-12-01T07:00:00+00:00",
+                "provenance": provenance,
+                "research": {"run_count": 0},
             },
+            "after_research": {
+                "deployed_commit": SOURCE,
+                "generated_at": "2026-12-01T08:00:00+00:00",
+                "provenance": provenance,
+                "research": research,
+            },
+        },
+        "snapshot": {
+            "schema_version": 2,
+            "source": "hope_postgresql",
+            "deployed_commit": SOURCE,
+            "generated_at": "2026-12-01T08:00:00+00:00",
+            "provenance": provenance,
+            "research": research,
             "projections": {
+                "market_data": {
+                    "status": "AVAILABLE",
+                    "bar_count": 41,
+                    "latest_event_at": "2025-01-01T10:02:00+00:00",
+                },
                 "execution_ledger": {
+                    "status": "AVAILABLE",
                     "fills": count,
                     "applied_fills": count,
                     "fill_applications": count,
@@ -106,6 +188,30 @@ def test_verifier_binds_complete_bundle_and_is_deterministic(tmp_path):
                 fills_without_application=1
             ),
             "UNAPPLIED_FILLS",
+        ),
+        (
+            lambda value: value["technical_indicators"].update(rsi="51"),
+            "RSI_CONTRADICTION",
+        ),
+        (
+            lambda value: value["synthetic_provider"].update(
+                display_authorized=False
+            ),
+            "DISPLAY_AUTHORIZATION_MISSING",
+        ),
+        (
+            lambda value: value["research_summary"].update(fills=2),
+            "RESEARCH_FILL_INVALID",
+        ),
+        (
+            lambda value: value["dashboard_refresh"]["after_research"][
+                "research"
+            ].update(run_count=1),
+            "REFRESH_COUNT_MISMATCH",
+        ),
+        (
+            lambda value: value["portfolio"]["positions"].update(instrument="3"),
+            "PORTFOLIO_POSITION_INVALID",
         ),
     ],
 )
