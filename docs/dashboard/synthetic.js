@@ -21,6 +21,7 @@ const SyntheticPreview = (() => {
     require(data.schema==='hope.synthetic-preview.v1', 'SCHEMA_MISMATCH');
     const m=JSON.parse(data.manifest), cases=[];
     keys(m,['independent_production_admission','live_enabled','operational_paper','receipts','schema_version','scope','source_commit','tested_commit'],'MANIFEST_SCHEMA_INVALID');
+    require(m.schema_version===1, 'MANIFEST_VERSION_INVALID');
     require(m.source_commit===source && /^[0-9a-f]{40}$/.test(m.tested_commit), 'SOURCE_MISMATCH');
     require(m.scope==='SYNTHETIC_LAB_RECEIPT_BUNDLE' && m.operational_paper===false && m.live_enabled===false && m.independent_production_admission===false, 'UNSAFE_MANIFEST');
     const names=['INDIA','USA'].flatMap(m=>['FILLED','NO_TRADE','RISK_BLOCKED'].map(s=>`SYNTHETIC_LAB_${m}_${s}.json`)).sort();

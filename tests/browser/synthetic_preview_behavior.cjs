@@ -42,6 +42,7 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  await assert.rejects(control.accept(Buffer.from('tampered'),now),/HASH_MISMATCH/);
  const unknownEnvelope=fixture();unknownEnvelope.deployment_authorized=true;await assert.rejects(validate(unknownEnvelope),/EVIDENCE_SCHEMA_INVALID/);
  const unknownManifest=fixture(),manifest=JSON.parse(unknownManifest.manifest);manifest.deployment_authorized=true;unknownManifest.manifest=JSON.stringify(manifest);await assert.rejects(validate(unknownManifest),/MANIFEST_SCHEMA_INVALID/);
+ const wrongManifest=fixture(),versioned=JSON.parse(wrongManifest.manifest);versioned.schema_version=999;wrongManifest.manifest=JSON.stringify(versioned);await assert.rejects(validate(wrongManifest),/MANIFEST_VERSION_INVALID/);
  for(const [change,reason] of [
   [d=>d.deployment_authorized=true,'RECEIPT_SCHEMA_INVALID'],
   [d=>d.synthetic_provider.credentials_hint='x','PROVIDER_SCHEMA_INVALID'],
