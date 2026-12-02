@@ -81,5 +81,9 @@ identity.
 
 The trusted authorization clock is sampled again after sealing and immediately
 before commit. If permission or retention has expired, or the clock regresses,
-the entire transaction is rolled back. The version 2 import receipt records both
-check instants; these timestamps are authorization evidence, not market data.
+the entire transaction is rolled back. The version 3 import receipt records both
+check instants and canonically binds the payload, provider contract, storage
+authorization, coverage manifest, dataset/universe identities and row count.
+Its SHA-256 detects drift relative to a reviewed receipt; it is unsigned and is
+not independent attestation. The timestamps are authorization evidence, not
+market data.

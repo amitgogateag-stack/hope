@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -31,6 +34,28 @@ from hope.infrastructure.repositories.market_data_manifest import (
 )
 
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_IMPORT_RECEIPT_FIELDS = frozenset(
+    {
+        "schema",
+        "database_name",
+        "dataset_version_id",
+        "universe_version_id",
+        "manifest_sha256",
+        "provider_payload_sha256",
+        "provider_contract_sha256",
+        "storage_authorization_sha256",
+        "retain_until",
+        "display_permitted",
+        "authorization_started_at",
+        "authorization_committed_at",
+        "bar_count",
+        "sealed",
+        "paper_authority",
+        "release_admission",
+        "live_enabled",
+    }
+)
 
 
 def _authorization_now() -> datetime:
@@ -51,6 +76,76 @@ def validate_lab_database_name(value: object) -> str:
     if type(value) is not str or _LAB_DATABASE.fullmatch(value) is None:
         raise ValueError("MARKET_DATA_LAB_DATABASE_NAME_REQUIRED")
     return value
+
+
+def _canonical_lab_import_binding(receipt: Mapping[str, object]) -> bytes:
+    return json.dumps(
+        {field: receipt[field] for field in sorted(_IMPORT_RECEIPT_FIELDS)},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def validate_lab_import_receipt(value: object) -> dict[str, object]:
+    """Validate a bounded LAB receipt and its unsigned canonical binding."""
+    expected = _IMPORT_RECEIPT_FIELDS | {"import_binding_sha256"}
+    if type(value) is not dict or set(value) != expected:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    receipt = dict(value)
+    if receipt["schema"] != "hope.lab-market-data-import.v3":
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    validate_lab_database_name(receipt["database_name"])
+    for field in ("dataset_version_id", "universe_version_id"):
+        raw = receipt[field]
+        if type(raw) is not str or str(UUID(raw)) != raw:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    for field in (
+        "manifest_sha256",
+        "provider_payload_sha256",
+        "provider_contract_sha256",
+        "storage_authorization_sha256",
+        "import_binding_sha256",
+    ):
+        if type(receipt[field]) is not str or _DIGEST.fullmatch(receipt[field]) is None:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    times: dict[str, datetime] = {}
+    for field in (
+        "retain_until",
+        "authorization_started_at",
+        "authorization_committed_at",
+    ):
+        raw = receipt[field]
+        if type(raw) is not str:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError as error:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID") from error
+        if parsed.tzinfo is None or parsed.utcoffset() is None or parsed.isoformat() != raw:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+        times[field] = parsed.astimezone(UTC)
+    if not (
+        times["authorization_started_at"]
+        <= times["authorization_committed_at"]
+        < times["retain_until"]
+    ):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_TIME_INVALID")
+    if type(receipt["bar_count"]) is not int or receipt["bar_count"] <= 0:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    if type(receipt["display_permitted"]) is not bool:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    if (
+        receipt["sealed"] is not True
+        or receipt["paper_authority"] is not False
+        or receipt["release_admission"] is not False
+        or receipt["live_enabled"] is not False
+    ):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_AUTHORITY_INVALID")
+    actual = hashlib.sha256(_canonical_lab_import_binding(receipt)).hexdigest()
+    if not hmac.compare_digest(actual, receipt["import_binding_sha256"]):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_BINDING_INVALID")
+    return receipt
 
 
 def ingest_verified_export_to_lab(
@@ -159,11 +254,13 @@ def ingest_verified_export_to_lab(
             evaluated_at=authorization_committed_at,
         )
         receipt = {
-            "schema": "hope.lab-market-data-import.v2",
+            "schema": "hope.lab-market-data-import.v3",
             "database_name": actual_database_name,
             "dataset_version_id": str(dataset_version_id),
             "universe_version_id": str(universe_version_id),
             "manifest_sha256": result["manifest_hash"],
+            "provider_payload_sha256": evidence.payload_sha256,
+            "provider_contract_sha256": evidence.provider_contract_sha256,
             "storage_authorization_sha256": market_data_storage_authorization_sha256(
                 storage_authorization
             ),
@@ -177,4 +274,8 @@ def ingest_verified_export_to_lab(
             "release_admission": False,
             "live_enabled": False,
         }
+        receipt["import_binding_sha256"] = hashlib.sha256(
+            _canonical_lab_import_binding(receipt)
+        ).hexdigest()
+        validate_lab_import_receipt(receipt)
     return receipt

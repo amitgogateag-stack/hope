@@ -8,7 +8,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 
-from hope.application.market_data.lab_import import ingest_verified_export_to_lab
+from hope.application.market_data.lab_import import (
+    ingest_verified_export_to_lab,
+    validate_lab_import_receipt,
+)
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.market_data.storage_authorization import (
@@ -145,6 +148,11 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert receipt["release_admission"] is False
             assert receipt["live_enabled"] is False
             assert receipt["display_permitted"] is False
+            assert receipt["provider_payload_sha256"] == evidence.payload_sha256
+            assert receipt["provider_contract_sha256"] == (
+                evidence.provider_contract_sha256
+            )
+            assert validate_lab_import_receipt(receipt) == receipt
             manifest = connection.execute(
                 text(
                     "SELECT manifest FROM market_data_coverage_manifests "
