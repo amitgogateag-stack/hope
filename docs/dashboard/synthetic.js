@@ -5,6 +5,8 @@ const SyntheticPreview = (() => {
   const bytes = s => new TextEncoder().encode(s);
   const require = (condition, reason) => {if (!condition) throw Error(reason);};
   const stamp = s => {require(typeof s==='string' && /(?:Z|[+-]\d\d:\d\d)$/.test(s) && Number.isFinite(Date.parse(s)), 'INVALID_TIMESTAMP');return Date.parse(s);};
+  const digest = (s,reason) => {require(typeof s==='string' && /^[0-9a-f]{64}$/.test(s),reason);return s;};
+  const number = (s,reason) => {require(typeof s==='string' && /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(s) && Number.isFinite(Number(s)),reason);return Number(s);};
   async function validate(raw, expectedHash, source, now=Date.now()) {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
@@ -25,18 +27,35 @@ const SyntheticPreview = (() => {
       require(d.snapshot.schema_version===2 && d.snapshot.source==='hope_postgresql', 'SNAPSHOT_SCHEMA_MISMATCH');
       const generation=stamp(d.snapshot.generated_at);require(generation<=now, 'FUTURE_EVIDENCE');
       const count=d.scenario==='FILLED'?1:0;
+      const indicators=d.technical_indicators;
+      require(indicators && indicators.input_count===40 && digest(indicators.inputs_sha256,'INDICATOR_DIGEST_INVALID')===d.inputs_sha256, 'INDICATOR_BINDING_INVALID');
+      const expectedIndicators={close:100,ema:100,rsi:50,macd:0,macd_signal:0,macd_histogram:0,atr:2,momentum_return:0};
+      for(const [key,value] of Object.entries(expectedIndicators)) require(number(indicators[key],`INDICATOR_${key.toUpperCase()}_INVALID`)===value,`INDICATOR_${key.toUpperCase()}_CONTRADICTION`);
+      require(stamp(indicators.event_time)<=stamp(indicators.available_time), 'INDICATOR_TIME_INVALID');
+      const provider=d.synthetic_provider;
+      require(provider?.display_authorized===true, 'DISPLAY_AUTHORIZATION_MISSING');
+      digest(provider.qualification_receipt_sha256,'QUALIFICATION_DIGEST_INVALID');digest(provider.import_binding_sha256,'IMPORT_DIGEST_INVALID');
+      const summary=d.research_summary;
+      require(summary?.fills===count && summary.decisions===Number(d.scenario!=='NO_TRADE'), 'RESEARCH_SUMMARY_INVALID');
+      const totalReturn=number(summary.total_return,'RESEARCH_RETURN_INVALID');
       require(l?.status==='AVAILABLE' && ['fills','applied_fills','fill_applications','accounting_receipts'].every(k=>l[k]===count) && l.fills_without_application===0 && l.applications_without_pnl===0, 'LEDGER_CONTRADICTION');
       require(d.portfolio?.status===(count?'AVAILABLE':'UNAVAILABLE'), 'PORTFOLIO_CONTRADICTION');
-      if(count) {require(d.portfolio.currency===d.currency && ['cash','equity','commissions','pnl'].every(k=>typeof d.portfolio[k]==='string' && /^-?\d+(\.\d+)?$/.test(d.portfolio[k])), 'PORTFOLIO_INVALID');}
+      if(count) {
+        require(d.portfolio.currency===d.currency && ['cash','equity','commissions','pnl'].every(k=>Number.isFinite(number(d.portfolio[k],'PORTFOLIO_INVALID'))), 'PORTFOLIO_INVALID');
+        require(Number(d.portfolio.cash)===799.75996 && Number(d.portfolio.equity)===999.75996 && Number(d.portfolio.commissions)===0.20004 && Number(d.portfolio.pnl)===-0.24004 && totalReturn===Number(d.portfolio.pnl)/1000, 'PORTFOLIO_CONTRADICTION');
+        require(d.portfolio.positions && Object.keys(d.portfolio.positions).length===1 && Object.values(d.portfolio.positions)[0]==='2', 'PORTFOLIO_POSITION_INVALID');
+      }
       else require(Object.keys(d.portfolio).length===1, 'INVENTED_PORTFOLIO');
       require(Array.isArray(d.walk_forward) && d.walk_forward.length===2, 'FOLDS_MISSING');
-      for(const f of d.walk_forward) require(stamp(f.train_end)<stamp(f.test_start) && stamp(f.test_start)<=stamp(f.test_end), 'FOLD_LOOKAHEAD');
-      if(d.dashboard_refresh!==undefined) {
-        const {before_research:before, after_research:after}=d.dashboard_refresh;
-        require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count>0, 'REFRESH_COUNT_MISMATCH');
-        require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false), 'REFRESH_IDENTITY_MISMATCH');
-        require(stamp(before.generated_at)<stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
-      }
+      let priorEnd=-Infinity;
+      for(const f of d.walk_forward) {const train=stamp(f.train_end),start=stamp(f.test_start),end=stamp(f.test_end);require(train<start && start<=end && priorEnd<start, 'FOLD_LOOKAHEAD');priorEnd=end;require(f.fill_count===count && Number.isFinite(number(f.total_return,'FOLD_RETURN_INVALID')), 'FOLD_RESULT_INVALID');}
+      require(d.snapshot.projections.market_data?.status==='AVAILABLE' && d.snapshot.projections.market_data.bar_count===41 && stamp(d.snapshot.projections.market_data.latest_event_at)>=stamp(indicators.event_time), 'MARKET_DATA_CONTRADICTION');
+      const execution=d.simulated_execution;
+      require(Array.isArray(execution?.signals) && Array.isArray(execution?.orders) && execution.signals.length===count && execution.orders.length===count, 'EXECUTION_EVIDENCE_INVALID');
+      const {before_research:before, after_research:after}=d.dashboard_refresh??{};
+      require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count===2, 'REFRESH_COUNT_MISMATCH');
+      require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.data_classification==='DISPOSABLE_LAB' && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false && s.provenance?.live_enabled===false), 'REFRESH_IDENTITY_MISMATCH');
+      require(stamp(before.generated_at)<stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
       cases.push(d);
     }
     return {source, tested:m.tested_commit, cases, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
