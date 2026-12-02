@@ -51,7 +51,11 @@ price values, and explicitly records that no persistence or PAPER authority was
 created. Version 1 single-window plans remain accepted; version 2 plans bind a
 bounded ordered window list and reject overlapping logical keys before the
 export is opened. A receipt is preflight evidence only: it is not provider attestation,
-database acceptance, release admission or permission to trade.
+database acceptance, release admission or permission to trade. The complete
+receipt is strictly validated and canonically hashed before LAB ingestion. The
+transactional importer requires that exact receipt and refuses source, payload,
+contract, universe, manifest, window, observation-time, or row-count drift
+before provider bytes are opened.
 
 ## LAB PostgreSQL ingestion boundary
 
@@ -81,5 +85,10 @@ identity.
 
 The trusted authorization clock is sampled again after sealing and immediately
 before commit. If permission or retention has expired, or the clock regresses,
-the entire transaction is rolled back. The version 2 import receipt records both
-check instants; these timestamps are authorization evidence, not market data.
+the entire transaction is rolled back. The version 4 import receipt records both
+check instants and canonically binds the payload, provider contract, storage
+authorization, offline qualification receipt, coverage manifest,
+dataset/universe identities and row count.
+Its SHA-256 detects drift relative to a reviewed receipt; it is unsigned and is
+not independent attestation. The timestamps are authorization evidence, not
+market data.

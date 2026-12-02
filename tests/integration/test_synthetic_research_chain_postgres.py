@@ -26,6 +26,7 @@ from synthetic_research_recipe import (
 from test_certified_paper_bridge import configuration
 
 from hope.api.dashboard_snapshot import build_dashboard_snapshot
+from hope.api.dashboard_snapshot_refresh import refresh_once
 from hope.application.jobs import create_scheduled_job_run
 from hope.application.paper import PaperCycleOutcome
 from hope.application.paper.context import PaperCycleContext
@@ -132,6 +133,28 @@ def test_connected_synthetic_research_chain(
     try:
         with engine.begin() as connection:
             apply_migrations(connection, ROOT / "migrations")
+        refresh_output = tmp_path / "snapshot.json"
+        refresh_status = tmp_path / "refresh-status.json"
+        database_url = engine.url.render_as_string(hide_password=False)
+
+        def publish_snapshot():
+            assert refresh_once(
+                refresh_output,
+                refresh_status,
+                database_url,
+                expected_database=database,
+                deployed_commit=source_commit,
+            )
+            raw = refresh_output.read_bytes()
+            status = json.loads(refresh_status.read_bytes())
+            snapshot = json.loads(raw)
+            assert status["state"] == "CURRENT"
+            assert status["snapshot_sha256"] == hashlib.sha256(raw).hexdigest()
+            assert status["snapshot_generated_at"] == snapshot["generated_at"]
+            return snapshot
+
+        before_research = publish_snapshot()
+        assert before_research["research"]["run_count"] == 0
         settings = configuration(blocked=scenario == "RISK_BLOCKED")
         settings["paper_execution"]["market"] = market.value
         settings["synthetic_lab"] = {"scenario": scenario, "currency": currency}
@@ -183,9 +206,19 @@ def test_connected_synthetic_research_chain(
                 "aggregation": "mean_of_independent_test_windows",
             }
 
-        # This single transaction includes canonical normalization, insertion,
-        # manifest coverage verification, sealing and real costed research storage.
-        with engine.begin() as connection:
+        import_receipt = {}
+        authorization = None
+
+        def qualify_and_ingest(connection, dataset, universe, request, identities, bars):
+            nonlocal authorization
+            stored, receipt, authorization = ingest_synthetic(
+                connection, dataset, universe, request, identities, bars,
+                directory=tmp_path, database=database,
+            )
+            import_receipt.update(receipt)
+            return stored
+
+        with engine.connect() as connection:
             data = seed(
                 connection,
                 configuration=settings,
@@ -193,10 +226,12 @@ def test_connected_synthetic_research_chain(
                 as_of=datetime(2025, 9, 15, hour, tzinfo=UTC),
                 include_quote=True,
                 history_minutes=40,
-                ingest=ingest_synthetic,
+                ingest=qualify_and_ingest,
                 backtest_runner=backtest,
                 evaluation_payload=evaluation,
             )
+            connection.commit()
+        assert authorization is not None
         with engine.connect() as connection:
             assert (
                 connection.execute(text("SELECT current_database()")).scalar_one()
@@ -220,6 +255,8 @@ def test_connected_synthetic_research_chain(
                 as_of=data["as_of"] - timedelta(minutes=1),
                 universe_version_id=data["universe_version_id"],
                 instrument_ids=(data["instrument_id"],),
+                storage_authorization=authorization,
+                authorization_evaluated_at=datetime.now(UTC),
             )
             assert len(context.bars) == 40
             expected_feature = ready_features(context)
@@ -256,6 +293,7 @@ def test_connected_synthetic_research_chain(
                 lambda _: strategy,
                 lambda _: ParameterSnapshot(),
             ),
+            lab_storage_authorization=authorization,
         )
         registry = PaperJobRegistry([PaperJobDefinition(run.job_key, work)])
         clock = lambda: data["as_of"] + timedelta(minutes=1)
@@ -287,6 +325,22 @@ def test_connected_synthetic_research_chain(
                 {"id": str(run.job_run_id)},
             ).scalar_one()
             assert receipts == 1
+            instrument = {"instrument": data["instrument_id"]}
+            signals = connection.execute(
+                text("SELECT state, decision_time FROM signals WHERE instrument_id=:instrument ORDER BY decision_time, signal_id"),
+                instrument,
+            ).mappings().all()
+            orders = connection.execute(
+                text("""
+                    SELECT o.side, o.quantity, f.quantity AS filled_quantity,
+                           f.fill_price, f.transaction_cost, f.filled_at
+                    FROM orders o LEFT JOIN fills f ON f.order_id=o.order_id
+                    WHERE o.instrument_id=:instrument AND o.environment='PAPER'
+                    ORDER BY o.created_at, o.order_id, f.filled_at, f.fill_id
+                """),
+                instrument,
+            ).mappings().all()
+            assert len(orders) == int(scenario == "FILLED")
             if scenario == "FILLED":
                 ledger = SqlAlchemyPaperPortfolioRepository(connection).load_ledger(
                     UUID(settings["paper_execution"]["portfolio_id"])
@@ -324,9 +378,17 @@ def test_connected_synthetic_research_chain(
                 == "on"
             )
         assert snapshot["research"]["run_count"] == 2
+        after_research = publish_snapshot()
+        assert after_research["research"] == snapshot["research"]
+        assert after_research["provenance"] == before_research["provenance"]
+        assert datetime.fromisoformat(after_research["generated_at"]) > (
+            datetime.fromisoformat(before_research["generated_at"])
+        )
         assert snapshot["provenance"]["synthetic_activity"] is True
         assert snapshot["provenance"]["execution_authorized"] is False
         ledger_view = snapshot["projections"]["execution_ledger"]
+        market_view = snapshot["projections"]["market_data"]
+        assert market_view["bar_count"] == 41
         assert ledger_view["status"] == "AVAILABLE"
         for field in (
             "fills",
@@ -368,7 +430,20 @@ def test_connected_synthetic_research_chain(
             "manifest_sha256": data["manifest_hash"],
             "reconciliation_receipts": receipts,
             "portfolio": portfolio,
+            "simulated_execution": {
+                "signals": [dict(row) for row in signals],
+                "orders": [dict(row) for row in orders],
+            },
             "snapshot": snapshot,
+            "synthetic_provider": {
+                "display_authorized": import_receipt["display_permitted"],
+                "qualification_receipt_sha256": import_receipt["qualification_receipt_sha256"],
+                "import_binding_sha256": import_receipt["import_binding_sha256"],
+            },
+            "dashboard_refresh": {
+                "before_research": before_research,
+                "after_research": after_research,
+            },
             "cost_assumptions": "0.1% commission and2bps slippage; statutory charges not qualified",
             "max_volume_participation": str(SYNTHETIC_VOLUME_PARTICIPATION),
             "strategy_qualification": "NOT_QUALIFIED; synthetic smoke hypothesis only",
