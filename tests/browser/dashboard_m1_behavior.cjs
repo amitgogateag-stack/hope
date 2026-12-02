@@ -163,6 +163,13 @@ async function main() {
   assert.match(b.element('projection-decisions').textContent,/INCONCLUSIVE: 1/);
   assert.equal(b.element('projection-no-trade').textContent,'1');
   assert.match(b.element('projection-market').textContent,/policy UNKNOWN/);
+  data.projections.market_data={status:'UNAVAILABLE',reason:'PROVIDER_DISPLAY_NOT_PERMITTED'};
+  b.api.applySnapshot(data,'local file');
+  assert.equal(b.element('projection-market').textContent,'UNAVAILABLE · PROVIDER_DISPLAY_NOT_PERMITTED');
+  data.projections.market_data={status:'UNAVAILABLE',reason:'PRIVATE_PROVIDER_ERROR'};
+  assert.throws(()=>b.api.applySnapshot(data,'local file'));
+  data.projections.market_data={status:'UNAVAILABLE',reason:{provider:'secret'}};
+  assert.throws(()=>b.api.applySnapshot(data,'local file'));
   b.advance(3600001);assert.match(b.element('projection-no-trade').textContent,/STALE/);
   data.projections.datasets.pit_certified=1;
   assert.throws(()=>b.api.applySnapshot(data,'local file'));

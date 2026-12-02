@@ -181,4 +181,7 @@ def test_dashboard_postgres_obeys_separate_provider_display_permission(
                 "freshness_policy": "UNKNOWN",
             }
         else:
-            assert projection == {"status": "UNAVAILABLE"}
+            assert projection == {
+                "status": "UNAVAILABLE",
+                "reason": "PROVIDER_DISPLAY_NOT_PERMITTED",
+            }

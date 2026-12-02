@@ -6,6 +6,17 @@ from typing import Any
 EXPERIMENT_STATES = ("CREATED", "RUNNING", "COMPLETED", "FAILED", "INVALIDATED", "OTHER")
 VERDICTS = ("SUPPORTED", "WEAK_EVIDENCE", "INCONCLUSIVE", "REJECTED", "INVALIDATED", "REQUIRES_MORE_DATA")
 SECTIONS = ("datasets", "strategies", "experiments", "decisions", "paper_activity", "market_data", "portfolio")
+MARKET_DATA_UNAVAILABLE_REASONS = frozenset({
+    "DATASET_NOT_SEALED",
+    "FUTURE_MARKET_TIMESTAMP",
+    "MANIFEST_INVALID",
+    "PROVIDER_AUTHORIZATION_INVALID",
+    "PROVIDER_AUTHORIZATION_NOT_CURRENT",
+    "PROVIDER_AUTHORIZATION_REQUIRED",
+    "PROVIDER_DISPLAY_NOT_PERMITTED",
+    "PROVIDER_PERMISSION_NOT_GRANTED",
+    "PROVIDER_RETENTION_EXPIRED",
+})
 M2_SECTIONS = ("strategy_catalog", "dataset_certification", "execution_ledger", "blocked_runs", "decision_activity", "certified_chain", "certified_outcomes")
 CERTIFIED_OUTCOMES = ("NO_TRADE", "RISK_BLOCKED", "FILLED")
 RISK_BLOCK_REASONS = ("MAX_DAILY_LOSS_REACHED", "MAX_DRAWDOWN_REACHED", "MAX_POSITION_NOTIONAL_EXCEEDED", "MAX_STRATEGY_EXPOSURE_EXCEEDED", "CONCENTRATION_CONTEXT_REQUIRED", "MAX_CONCENTRATION_EXPOSURE_EXCEEDED", "MAX_GROSS_EXPOSURE_EXCEEDED", "MAX_OPEN_POSITIONS_EXCEEDED", "INTELLIGENCE_ENTRY_REVIEW_REQUIRED", "OTHER")
@@ -36,7 +47,13 @@ def verified_projections(value: object, generated: datetime) -> dict[str, dict[s
         if not isinstance(item, dict) or item.get("status") not in {"AVAILABLE", "UNAVAILABLE"}:
             raise ValueError("HOPE_DASHBOARD_PROJECTION_STATUS_INVALID")
         if item["status"] == "UNAVAILABLE":
-            safe[section] = {"status": "UNAVAILABLE"}
+            if section == "market_data" and "reason" in item:
+                reason = item["reason"]
+                if not isinstance(reason, str) or reason not in MARKET_DATA_UNAVAILABLE_REASONS:
+                    raise ValueError("HOPE_DASHBOARD_MARKET_DATA_REASON_INVALID")
+                safe[section] = {"status": "UNAVAILABLE", "reason": reason}
+            else:
+                safe[section] = {"status": "UNAVAILABLE"}
             continue
         result: dict[str, Any] = {"status": "AVAILABLE"}
         if section == "datasets":

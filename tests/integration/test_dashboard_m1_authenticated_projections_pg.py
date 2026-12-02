@@ -89,7 +89,10 @@ def test_full_migrated_projection_distinguishes_verified_zero_and_recorded_metad
     # Unsealed or manifest-free observations are not display-qualified. This
     # prevents a provider export from becoming visible merely because rows were
     # inserted before its separate display permission was reviewed.
-    assert recorded["market_data"] == {"status": "UNAVAILABLE"}
+    assert recorded["market_data"] == {
+        "status": "UNAVAILABLE",
+        "reason": "DATASET_NOT_SEALED",
+    }
     assert "private hypothesis" not in str(recorded)
     # M2 intentionally permits only bounded strategy-version UUIDs; all family
     # text is constrained to its fixed vocabulary and arbitrary labels collapse.
@@ -103,7 +106,10 @@ def test_full_migrated_projection_distinguishes_verified_zero_and_recorded_metad
         future = datetime.now(timezone.utc) + timedelta(days=1)
         connection.execute(text("INSERT INTO market_bars(dataset_version_id,instrument_id,event_time,available_time,ingestion_time,open,high,low,close,volume) VALUES (:dataset,:instrument,:time,:time,:time,100,100,100,100,1)"), {"dataset": staging_version, "instrument": instrument, "time": future})
     uncertain = read_snapshot(postgres_engine, schema)
-    assert uncertain["projections"]["market_data"] == {"status": "UNAVAILABLE"}
+    assert uncertain["projections"]["market_data"] == {
+        "status": "UNAVAILABLE",
+        "reason": "DATASET_NOT_SEALED",
+    }
     assert uncertain["projections"]["datasets"]["registered"] == 1
     assert uncertain["paper"]["job_runs"]["succeeded"] == 1
 
