@@ -13,7 +13,7 @@ function fixture(){
   const riskReasons=Object.fromEntries(['CONCENTRATION_CONTEXT_REQUIRED','INTELLIGENCE_ENTRY_REVIEW_REQUIRED','MAX_CONCENTRATION_EXPOSURE_EXCEEDED','MAX_DAILY_LOSS_REACHED','MAX_DRAWDOWN_REACHED','MAX_GROSS_EXPOSURE_EXCEEDED','MAX_OPEN_POSITIONS_EXCEEDED','MAX_POSITION_NOTIONAL_EXCEEDED','MAX_STRATEGY_EXPOSURE_EXCEEDED','OTHER'].map(reason=>[reason,0]));if(scenario==='RISK_BLOCKED')riskReasons.MAX_POSITION_NOTIONAL_EXCEEDED=1;
   const marketFills={INDIA:0,OTHER:0,USA:0};marketFills[market]=count;
   const ledger={status:'AVAILABLE',fills:count,applied_fills:count,fill_applications:count,accounting_receipts:count,fills_without_application:0,applications_without_pnl:0,fills_by_market:marketFills,unapplied_fills_by_market:{INDIA:0,OTHER:0,USA:0},reconciliation_state:count?'OBSERVED_COMPLETE':'NO_FILLS'};
-  const projections={market_data:{status:'AVAILABLE',bar_count:41,latest_event_at:'2025-01-01T10:02:00Z'},execution_ledger:ledger,certified_outcomes:{status:'AVAILABLE',total:1,claimed_records:0,latest_decision_at:'2025-01-01T10:00:00Z',by_outcome:outcomes,risk_blocked_reasons:riskReasons},decision_activity:{status:'AVAILABLE',claimed_no_trade:0,no_trade_records:noTrade,latest_decision_at:noTrade?'2025-01-01T10:00:00Z':null},paper_activity:{status:'AVAILABLE',succeeded_no_trade:noTrade,last_completed_at:'2025-01-01T10:01:00Z'},strategy_catalog:{status:'AVAILABLE',total:1,truncated:false,rows:[{candidate_state:'OPERATIONAL_CANDIDATE',family_code:'TIME_SERIES_TREND',markets:[market]}]}};
+  const projections={blocked_runs:{status:'AVAILABLE',total:0},certified_chain:{status:'AVAILABLE'},dataset_certification:{status:'AVAILABLE'},datasets:{status:'AVAILABLE'},decisions:{status:'AVAILABLE',total:1},experiments:{status:'AVAILABLE',total:2},portfolio:{status:'UNAVAILABLE'},strategies:{status:'AVAILABLE',versions:1},market_data:{status:'AVAILABLE',bar_count:41,latest_event_at:'2025-01-01T10:02:00Z'},execution_ledger:ledger,certified_outcomes:{status:'AVAILABLE',total:1,claimed_records:0,latest_decision_at:'2025-01-01T10:00:00Z',by_outcome:outcomes,risk_blocked_reasons:riskReasons},decision_activity:{status:'AVAILABLE',claimed_no_trade:0,no_trade_records:noTrade,latest_decision_at:noTrade?'2025-01-01T10:00:00Z':null},paper_activity:{status:'AVAILABLE',succeeded_no_trade:noTrade,last_completed_at:'2025-01-01T10:01:00Z'},strategy_catalog:{status:'AVAILABLE',total:1,truncated:false,rows:[{candidate_state:'OPERATIONAL_CANDIDATE',family_code:'TIME_SERIES_TREND',markets:[market]}]}};
   const paper={environment_state:'RUNNING',job_runs:{claimed:0,failed:0,succeeded:1,total:1},recovery:{claimed_with_effects:0,claimed_without_effects:0,claims_older_than_one_hour:0,reconciliation_receipts:1}};
   const d={scope:'SYNTHETIC_LAB',source_commit:source,release_commit:source,tested_commit:tested,operational_paper:false,live_enabled:false,independent_production_admission:false,market,scenario,currency,persisted_bars:41,pit_bars:40,max_volume_participation:'0.1',reconciliation_receipts:1,
    manifest_sha256:'e'.repeat(64),cost_assumptions:'0.1% commission and 2bps slippage; synthetic fixture',
@@ -25,11 +25,11 @@ function fixture(){
    simulated_execution:{signals:Array.from({length:count},()=>({state:'SIGNAL',decision_time:'2025-01-01T10:00:00Z'})),orders:Array.from({length:count},()=>({side:'BUY',quantity:'2',filled_quantity:'2',fill_price:'100.02',transaction_cost:'0.20004',filled_at:'2025-01-01T10:01:00Z'}))},
    portfolio:count?{status:'AVAILABLE',currency,cash:'799.75996',equity:'999.75996',commissions:'0.20004',pnl:'-0.24004',positions:{instrument:'2'}}:{status:'UNAVAILABLE'},
    walk_forward:[0,1].map(i=>({train_end:`2025-01-01T10:0${i*3}:00Z`,test_start:`2025-01-01T10:0${i*3+1}:00Z`,test_end:`2025-01-01T10:0${i*3+2}:00Z`,fill_count:count,total_return:count?'-0.00024004':'0'})),
-   dashboard_refresh:{before_research:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T07:00:00Z',provenance,research:{run_count:0},projections:{market_data:{bar_count:0},execution_ledger:{fills:0},certified_outcomes:{total:0}}},after_research:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T08:00:01Z',provenance,research:{run_count:2},paper:JSON.parse(JSON.stringify(paper)),projections:JSON.parse(JSON.stringify(projections))}},
+   dashboard_refresh:{before_research:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T07:00:00Z',provenance,research:{run_count:0},paper:JSON.parse(JSON.stringify(paper)),projections:Object.assign(JSON.parse(JSON.stringify(projections)),{market_data:{bar_count:0},execution_ledger:{fills:0},certified_outcomes:{total:0}})},after_research:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T08:00:01Z',provenance,research:{run_count:2},paper:JSON.parse(JSON.stringify(paper)),projections:JSON.parse(JSON.stringify(projections))}},
    snapshot:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T08:00:00Z',provenance,research:{run_count:2},paper,projections}};
   const name=`SYNTHETIC_LAB_${market}_${scenario}.json`;receipts[name]=JSON.stringify(d);hashes[name]=digest(receipts[name]);
  }
- return {schema:'hope.synthetic-preview.v1',manifest:JSON.stringify({scope:'SYNTHETIC_LAB_RECEIPT_BUNDLE',source_commit:source,tested_commit:tested,operational_paper:false,live_enabled:false,independent_production_admission:false,receipts:hashes}),receipts};
+ return {schema:'hope.synthetic-preview.v1',manifest:JSON.stringify({schema_version:1,scope:'SYNTHETIC_LAB_RECEIPT_BUNDLE',source_commit:source,tested_commit:tested,operational_paper:false,live_enabled:false,independent_production_admission:false,receipts:hashes}),receipts};
 }
 const raw=x=>Buffer.from(JSON.stringify(x));
 async function validate(x){const b=raw(x);return api.validate(b,digest(b),source,now);}
@@ -40,16 +40,23 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  api.render(model,el,now);assert.match(el('freshness').textContent,/HISTORICAL \/ STALE/);assert.match(el('INDIA').textContent,/799.75996/);assert.match(el('USA').textContent,/USD/);assert.match(el('INDIA').textContent,/Positions: "UNAVAILABLE/);
  const b=raw(x),control=api.controller(el,source,digest(b));await control.accept(b,now);const before=el('INDIA').textContent;control.failed(now+60000);assert.equal(el('INDIA').textContent,before);assert.match(el('transport').textContent,/retained last verified/);
  await assert.rejects(control.accept(Buffer.from('tampered'),now),/HASH_MISMATCH/);
+ const unknownEnvelope=fixture();unknownEnvelope.deployment_authorized=true;await assert.rejects(validate(unknownEnvelope),/EVIDENCE_SCHEMA_INVALID/);
+ const unknownManifest=fixture(),manifest=JSON.parse(unknownManifest.manifest);manifest.deployment_authorized=true;unknownManifest.manifest=JSON.stringify(manifest);await assert.rejects(validate(unknownManifest),/MANIFEST_SCHEMA_INVALID/);
+ const wrongManifest=fixture(),versioned=JSON.parse(wrongManifest.manifest);versioned.schema_version=999;wrongManifest.manifest=JSON.stringify(versioned);await assert.rejects(validate(wrongManifest),/MANIFEST_VERSION_INVALID/);
  for(const [change,reason] of [
   [d=>d.deployment_authorized=true,'RECEIPT_SCHEMA_INVALID'],
   [d=>d.synthetic_provider.credentials_hint='x','PROVIDER_SCHEMA_INVALID'],
   [d=>d.snapshot.provenance.operational_paper=true,'PROVENANCE_SCHEMA_INVALID'],
   [d=>d.dashboard_refresh.authorized=true,'REFRESH_SCHEMA_INVALID'],
   [d=>d.simulated_execution.live_order_id='x','EXECUTION_SCHEMA_INVALID'],
+  [d=>d.snapshot.operational_paper=true,'ROOT_SNAPSHOT_SCHEMA_INVALID'],
+  [d=>d.snapshot.paper.activation=true,'ROOT_PAPER_SCHEMA_INVALID'],
+  [d=>d.snapshot.projections.release_authorized=true,'ROOT_PROJECTION_SCHEMA_INVALID'],
+  [d=>d.dashboard_refresh.before_research.deployment_authorized=true,'REFRESH_SNAPSHOT_SCHEMA_INVALID'],
   [d=>d.snapshot.provenance.execution_authorized=true,'UNSAFE_PROVENANCE'],
   [d=>d.source_commit='3'.repeat(40),'SOURCE_MISMATCH'],
   [d=>d.snapshot.projections.execution_ledger.fills=2,'LEDGER_CONTRADICTION'],
-  [d=>delete d.snapshot.projections,'LEDGER_CONTRADICTION'],
+  [d=>delete d.snapshot.projections,'ROOT_SNAPSHOT_SCHEMA_INVALID'],
   [d=>d.snapshot.generated_at='2027-01-01T00:00:00Z','FUTURE_EVIDENCE'],
   [d=>d.walk_forward[0].train_end='2026-01-01T00:00:00Z','FOLD_LOOKAHEAD'],
   [d=>d.currency='USD','MARKET_MISMATCH'],
