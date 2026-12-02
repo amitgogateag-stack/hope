@@ -1,4 +1,5 @@
 import hashlib
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -14,9 +15,13 @@ from hope.application.market_data.export_qualification_receipt import (
     market_data_export_qualification_sha256,
 )
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
     market_data_storage_authorization_sha256,
+)
+from hope.infrastructure.repositories.market_data_manifest import (
+    build_market_data_manifest,
 )
 
 
@@ -82,7 +87,7 @@ def bound_context():
         "payload_sha256": evidence.payload_sha256,
         "provider_contract_sha256": evidence.provider_contract_sha256,
         "manifest_sha256": "a" * 64,
-        "bar_count": 6500,
+        "bar_count": 1,
         "window_count": 1,
         "windows": [
             {
@@ -93,8 +98,36 @@ def bound_context():
         ],
         "observed_at": observed.isoformat(),
     }
+    instrument = UUID("33333333-3333-3333-3333-333333333333")
+    request = MarketDataRequest(
+        source=evidence.source,
+        source_symbols=("ABC",),
+        start=observed - timedelta(minutes=2),
+        end=observed - timedelta(minutes=1),
+        interval=timedelta(seconds=60),
+    )
+    manifest = build_market_data_manifest(
+        universe,
+        (request,),
+        identity_map={(evidence.source, "ABC"): instrument},
+        provider_evidence=evidence,
+        storage_authorization=authorization,
+    )
+    qualification_manifest = dict(manifest)
+    qualification_manifest.pop("storage_authorization")
+    qualification["manifest_sha256"] = hashlib.sha256(
+        json.dumps(
+            qualification_manifest, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
     value = receipt()
     value.update(
+        bar_count=1,
+        manifest_sha256=hashlib.sha256(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest(),
         storage_authorization_sha256=(
             market_data_storage_authorization_sha256(authorization)
         ),
@@ -105,7 +138,7 @@ def bound_context():
     value["import_binding_sha256"] = hashlib.sha256(
         _canonical_lab_import_binding(value)
     ).hexdigest()
-    return value, evidence, authorization, qualification
+    return value, evidence, authorization, qualification, manifest
 
 
 def test_receipt_binds_exact_payload_contract_and_authority_boundary():
@@ -153,7 +186,7 @@ def test_receipt_rejects_retention_expiry_and_unknown_fields():
 
 
 def test_bound_receipt_matches_exact_external_authority_context():
-    value, evidence, authorization, qualification = bound_context()
+    value, evidence, authorization, qualification, manifest = bound_context()
 
     assert validate_bound_lab_import_receipt(
         value,
@@ -163,6 +196,7 @@ def test_bound_receipt_matches_exact_external_authority_context():
         evidence=evidence,
         storage_authorization=authorization,
         qualification_receipt=qualification,
+        persisted_manifest=manifest,
     ) == value
 
 
@@ -182,7 +216,7 @@ def test_bound_receipt_matches_exact_external_authority_context():
 def test_recomputed_self_binding_cannot_replace_external_authority(
     field, replacement
 ):
-    value, evidence, authorization, qualification = bound_context()
+    value, evidence, authorization, qualification, manifest = bound_context()
     value[field] = replacement
     value["import_binding_sha256"] = hashlib.sha256(
         _canonical_lab_import_binding(value)
@@ -202,4 +236,59 @@ def test_recomputed_self_binding_cannot_replace_external_authority(
             evidence=evidence,
             storage_authorization=authorization,
             qualification_receipt=qualification,
+            persisted_manifest=manifest,
+        )
+
+
+def test_recomputed_manifest_digest_cannot_replace_persisted_manifest():
+    value, evidence, authorization, qualification, manifest = bound_context()
+    value["manifest_sha256"] = "0" * 64
+    value["import_binding_sha256"] = hashlib.sha256(
+        _canonical_lab_import_binding(value)
+    ).hexdigest()
+    assert validate_lab_import_receipt(value) == value
+
+    with pytest.raises(ValueError, match="IMPORT_CONTEXT_MISMATCH"):
+        validate_bound_lab_import_receipt(
+            value,
+            expected_database_name="hope_market_lab",
+            expected_dataset_version_id=UUID(
+                "11111111-1111-1111-1111-111111111111"
+            ),
+            expected_universe_version_id=UUID(
+                "22222222-2222-2222-2222-222222222222"
+            ),
+            evidence=evidence,
+            storage_authorization=authorization,
+            qualification_receipt=qualification,
+            persisted_manifest=manifest,
+        )
+
+
+def test_recomputed_unknown_manifest_semantics_are_rejected():
+    value, evidence, authorization, qualification, manifest = bound_context()
+    manifest["display_override"] = True
+    value["manifest_sha256"] = hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    value["import_binding_sha256"] = hashlib.sha256(
+        _canonical_lab_import_binding(value)
+    ).hexdigest()
+
+    with pytest.raises(ValueError, match="MANIFEST_CONTEXT_MISMATCH"):
+        validate_bound_lab_import_receipt(
+            value,
+            expected_database_name="hope_market_lab",
+            expected_dataset_version_id=UUID(
+                "11111111-1111-1111-1111-111111111111"
+            ),
+            expected_universe_version_id=UUID(
+                "22222222-2222-2222-2222-222222222222"
+            ),
+            evidence=evidence,
+            storage_authorization=authorization,
+            qualification_receipt=qualification,
+            persisted_manifest=manifest,
         )

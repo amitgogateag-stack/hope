@@ -36,6 +36,10 @@ from hope.infrastructure.repositories.market_data_finalizer import (
 from hope.infrastructure.repositories.market_data_manifest import (
     SqlAlchemyMarketDataCoverageManifestRepository,
     build_market_data_manifest,
+    manifest_evidence,
+    manifest_universe_version_id,
+    validate_manifest_file_evidence,
+    validate_manifest_storage_authorization,
 )
 
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
@@ -62,6 +66,21 @@ _IMPORT_RECEIPT_FIELDS = frozenset(
         "live_enabled",
     }
 )
+_BOUND_MANIFEST_FIELDS = {
+    "version",
+    "universe_version_id",
+    "windows",
+    "provider_evidence",
+    "storage_authorization",
+}
+_BOUND_WINDOW_FIELDS = {
+    "source",
+    "start",
+    "end",
+    "interval_seconds",
+    "instruments",
+}
+_BOUND_INSTRUMENT_FIELDS = {"source_symbol", "instrument_id"}
 
 
 def _authorization_now() -> datetime:
@@ -164,6 +183,7 @@ def validate_bound_lab_import_receipt(
     evidence: MarketDataFileEvidence,
     storage_authorization: MarketDataStorageAuthorization,
     qualification_receipt: Mapping[str, object],
+    persisted_manifest: Mapping[str, object],
 ) -> dict[str, object]:
     """Bind an import receipt to the exact separately reviewed authority.
 
@@ -186,6 +206,54 @@ def validate_bound_lab_import_receipt(
     qualification = validate_market_data_export_qualification_receipt(
         qualification_receipt
     )
+    if type(persisted_manifest) is not dict or set(persisted_manifest) != (
+        _BOUND_MANIFEST_FIELDS
+    ):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    windows = persisted_manifest.get("windows")
+    if type(windows) is not list or not windows:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    for window in windows:
+        if type(window) is not dict or set(window) != _BOUND_WINDOW_FIELDS:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+        instruments = window.get("instruments")
+        if type(instruments) is not list or not instruments or any(
+            type(instrument) is not dict
+            or set(instrument) != _BOUND_INSTRUMENT_FIELDS
+            for instrument in instruments
+        ):
+            raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    try:
+        manifest_keys, _ = manifest_evidence(
+            persisted_manifest, expected_source=evidence.source
+        )
+        if manifest_universe_version_id(persisted_manifest) != (
+            expected_universe_version_id
+        ):
+            raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+        validate_manifest_file_evidence(persisted_manifest, evidence)
+        validate_manifest_storage_authorization(
+            persisted_manifest, storage_authorization
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH"
+        ) from error
+    if len(manifest_keys) != qualification["bar_count"]:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    canonical_manifest = json.dumps(
+        persisted_manifest, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    persisted_manifest_sha256 = hashlib.sha256(canonical_manifest).hexdigest()
+    qualification_manifest = dict(persisted_manifest)
+    qualification_manifest.pop("storage_authorization")
+    qualification_manifest_sha256 = hashlib.sha256(
+        json.dumps(
+            qualification_manifest, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+    if qualification["manifest_sha256"] != qualification_manifest_sha256:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
 
     expected = {
         "database_name": expected_database_name,
@@ -202,6 +270,7 @@ def validate_bound_lab_import_receipt(
         "retain_until": storage_authorization.retain_until.isoformat(),
         "display_permitted": storage_authorization.display_permitted,
         "bar_count": qualification["bar_count"],
+        "manifest_sha256": persisted_manifest_sha256,
     }
     if any(
         receipt[field] != expected_value
@@ -343,6 +412,7 @@ def ingest_verified_export_to_lab(
             connection.execute(
                 text(
                     "SELECT dv.immutable, dv.vintage_label, m.manifest_hash, "
+                    "m.manifest, "
                     "(SELECT count(*) FROM market_bars b "
                     " WHERE b.dataset_version_id=dv.dataset_version_id) AS bar_count "
                     "FROM dataset_versions dv "
@@ -404,5 +474,6 @@ def ingest_verified_export_to_lab(
             evidence=evidence,
             storage_authorization=storage_authorization,
             qualification_receipt=qualification,
+            persisted_manifest=result["manifest"],
         )
     return receipt
