@@ -144,6 +144,8 @@ def _receipt(market: str, scenario: str) -> dict:
         "pit_bars": 40,
         "reconciliation_receipts": 1,
         "max_volume_participation": "0.1",
+        "manifest_sha256": "e" * 64,
+        "cost_assumptions": "0.1% commission and 2bps slippage; synthetic fixture",
         "inputs_sha256": "b" * 64,
         "technical_indicators": {
             "instrument_id": "33333333-4444-4444-8888-444444444444",
@@ -265,6 +267,28 @@ def test_verifier_binds_complete_bundle_and_is_deterministic(tmp_path):
     ("mutation", "reason"),
     [
         (lambda value: value.update(live_enabled=True), "LIVE_UNSAFE"),
+        (
+            lambda value: value.update(deployment_authorized=True),
+            "RECEIPT_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["synthetic_provider"].update(credentials_hint="x"),
+            "PROVIDER_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["snapshot"]["provenance"].update(
+                operational_paper=True
+            ),
+            "PROVENANCE_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["dashboard_refresh"].update(authorized=True),
+            "REFRESH_SCHEMA_INVALID",
+        ),
+        (
+            lambda value: value["simulated_execution"].update(live_order_id="x"),
+            "EXECUTION_SCHEMA_INVALID",
+        ),
         (lambda value: value.update(source_commit="3" * 40), "SOURCE_COMMIT_MISMATCH"),
         (
             lambda value: value.update(max_volume_participation="1"),
