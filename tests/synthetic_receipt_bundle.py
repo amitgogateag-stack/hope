@@ -12,9 +12,20 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-
 MARKETS = {"INDIA": "INR", "USA": "USD"}
 SCENARIOS = {"FILLED", "NO_TRADE", "RISK_BLOCKED"}
+RISK_REASONS = {
+    "CONCENTRATION_CONTEXT_REQUIRED",
+    "INTELLIGENCE_ENTRY_REVIEW_REQUIRED",
+    "MAX_CONCENTRATION_EXPOSURE_EXCEEDED",
+    "MAX_DAILY_LOSS_REACHED",
+    "MAX_DRAWDOWN_REACHED",
+    "MAX_GROSS_EXPOSURE_EXCEEDED",
+    "MAX_OPEN_POSITIONS_EXCEEDED",
+    "MAX_POSITION_NOTIONAL_EXCEEDED",
+    "MAX_STRATEGY_EXPOSURE_EXCEEDED",
+    "OTHER",
+}
 EXPECTED_RECEIPTS = {
     f"SYNTHETIC_LAB_{market}_{scenario}.json"
     for market in MARKETS
@@ -70,11 +81,125 @@ def _canonical_receipt(path: Path) -> tuple[dict[str, Any], bytes]:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ReceiptBundleError(f"{path.name}:JSON_INVALID") from exc
     _require(type(receipt) is dict, f"{path.name}:ROOT_INVALID")
-    canonical = json.dumps(
-        receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    ).encode() + b"\n"
+    canonical = (
+        json.dumps(
+            receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode()
+        + b"\n"
+    )
     _require(raw == canonical, f"{path.name}:NON_CANONICAL")
     return receipt, raw
+
+
+def _verify_scenario_projection(
+    path: Path,
+    *,
+    scenario: str,
+    market: str,
+    snapshot: dict[str, Any],
+    expected_fills: int,
+) -> None:
+    """Bind the labelled synthetic scenario to what PostgreSQL actually projected."""
+    projections = snapshot.get("projections")
+    _require(type(projections) is dict, f"{path.name}:PROJECTIONS_INVALID")
+
+    outcomes = projections.get("certified_outcomes")
+    expected_outcomes = {name: int(name == scenario) for name in SCENARIOS}
+    _require(
+        type(outcomes) is dict
+        and outcomes.get("status") == "AVAILABLE"
+        and outcomes.get("total") == 1
+        and outcomes.get("claimed_records") == 0
+        and outcomes.get("by_outcome") == expected_outcomes,
+        f"{path.name}:SCENARIO_OUTCOME_CONTRADICTION",
+    )
+    _instant(
+        outcomes.get("latest_decision_at"),
+        f"{path.name}:SCENARIO_DECISION_TIME_INVALID",
+    )
+    expected_reasons = {name: 0 for name in RISK_REASONS}
+    if scenario == "RISK_BLOCKED":
+        expected_reasons["MAX_POSITION_NOTIONAL_EXCEEDED"] = 1
+    _require(
+        outcomes.get("risk_blocked_reasons") == expected_reasons,
+        f"{path.name}:RISK_REASON_CONTRADICTION",
+    )
+
+    activity = projections.get("decision_activity")
+    expected_no_trade = int(scenario != "FILLED")
+    _require(
+        type(activity) is dict
+        and activity.get("status") == "AVAILABLE"
+        and activity.get("claimed_no_trade") == 0
+        and activity.get("no_trade_records") == expected_no_trade,
+        f"{path.name}:DECISION_ACTIVITY_CONTRADICTION",
+    )
+    if expected_no_trade:
+        _instant(
+            activity.get("latest_decision_at"),
+            f"{path.name}:DECISION_ACTIVITY_TIME_INVALID",
+        )
+    else:
+        _require(
+            activity.get("latest_decision_at") is None,
+            f"{path.name}:DECISION_ACTIVITY_CONTRADICTION",
+        )
+
+    paper_activity = projections.get("paper_activity")
+    _require(
+        type(paper_activity) is dict
+        and paper_activity.get("status") == "AVAILABLE"
+        and paper_activity.get("succeeded_no_trade") == expected_no_trade,
+        f"{path.name}:PAPER_ACTIVITY_CONTRADICTION",
+    )
+    _instant(
+        paper_activity.get("last_completed_at"),
+        f"{path.name}:PAPER_ACTIVITY_TIME_INVALID",
+    )
+
+    paper = snapshot.get("paper")
+    _require(
+        type(paper) is dict
+        and paper.get("environment_state") == "RUNNING"
+        and paper.get("job_runs")
+        == {"claimed": 0, "failed": 0, "succeeded": 1, "total": 1}
+        and paper.get("recovery")
+        == {
+            "claimed_with_effects": 0,
+            "claimed_without_effects": 0,
+            "claims_older_than_one_hour": 0,
+            "reconciliation_receipts": 1,
+        },
+        f"{path.name}:ISOLATED_PAPER_OBSERVATION_CONTRADICTION",
+    )
+
+    catalog = projections.get("strategy_catalog")
+    rows = catalog.get("rows") if type(catalog) is dict else None
+    _require(
+        type(catalog) is dict
+        and catalog.get("status") == "AVAILABLE"
+        and catalog.get("total") == 1
+        and catalog.get("truncated") is False
+        and type(rows) is list
+        and len(rows) == 1
+        and rows[0].get("candidate_state") == "OPERATIONAL_CANDIDATE"
+        and rows[0].get("family_code") == "TIME_SERIES_TREND"
+        and rows[0].get("markets") == [market],
+        f"{path.name}:STRATEGY_MARKET_CONTRADICTION",
+    )
+
+    ledger = projections.get("execution_ledger")
+    expected_market_fills = {"INDIA": 0, "OTHER": 0, "USA": 0}
+    expected_market_fills[market] = expected_fills
+    _require(
+        type(ledger) is dict
+        and ledger.get("fills_by_market") == expected_market_fills
+        and ledger.get("unapplied_fills_by_market")
+        == {"INDIA": 0, "OTHER": 0, "USA": 0}
+        and ledger.get("reconciliation_state")
+        == ("OBSERVED_COMPLETE" if expected_fills else "NO_FILLS"),
+        f"{path.name}:LEDGER_MARKET_CONTRADICTION",
+    )
 
 
 def _verify_receipt(
@@ -88,10 +213,14 @@ def _verify_receipt(
     _require(scenario in SCENARIOS, f"{path.name}:SCENARIO_INVALID")
     _require(receipt.get("market") == market, f"{path.name}:MARKET_MISMATCH")
     _require(receipt.get("scenario") == scenario, f"{path.name}:SCENARIO_MISMATCH")
-    _require(receipt.get("currency") == MARKETS[market], f"{path.name}:CURRENCY_MISMATCH")
+    _require(
+        receipt.get("currency") == MARKETS[market], f"{path.name}:CURRENCY_MISMATCH"
+    )
 
     for field in ("release_commit", "source_commit"):
-        _require(receipt.get(field) == source_commit, f"{path.name}:{field.upper()}_MISMATCH")
+        _require(
+            receipt.get(field) == source_commit, f"{path.name}:{field.upper()}_MISMATCH"
+        )
     _require(
         receipt.get("tested_commit") == tested_commit,
         f"{path.name}:TESTED_COMMIT_MISMATCH",
@@ -150,7 +279,9 @@ def _verify_receipt(
 
     indicators = receipt.get("technical_indicators")
     _require(type(indicators) is dict, f"{path.name}:INDICATORS_INVALID")
-    _require(indicators.get("input_count") == 40, f"{path.name}:INDICATOR_COUNT_INVALID")
+    _require(
+        indicators.get("input_count") == 40, f"{path.name}:INDICATOR_COUNT_INVALID"
+    )
     indicator_digest = _digest(
         indicators.get("inputs_sha256"), f"{path.name}:INDICATOR_DIGEST_INVALID"
     )
@@ -170,9 +301,7 @@ def _verify_receipt(
     }
     for field, expected_value in expected_indicators.items():
         _require(
-            _decimal(
-                indicators.get(field), f"{path.name}:{field.upper()}_INVALID"
-            )
+            _decimal(indicators.get(field), f"{path.name}:{field.upper()}_INVALID")
             == expected_value,
             f"{path.name}:{field.upper()}_CONTRADICTION",
         )
@@ -223,6 +352,33 @@ def _verify_receipt(
         and len(orders) == expected,
         f"{path.name}:EXECUTION_EVIDENCE_INVALID",
     )
+    if expected:
+        signal = signals[0]
+        order = orders[0]
+        _require(
+            type(signal) is dict
+            and signal.get("state") == "SIGNAL"
+            and type(order) is dict
+            and order.get("side") == "BUY"
+            and order.get("quantity") == "2"
+            and order.get("filled_quantity") == "2"
+            and _decimal(order.get("fill_price"), f"{path.name}:FILL_PRICE_INVALID")
+            == Decimal("100.02")
+            and _decimal(
+                order.get("transaction_cost"),
+                f"{path.name}:TRANSACTION_COST_INVALID",
+            )
+            == Decimal("0.20004")
+            and _instant(
+                signal.get("decision_time"),
+                f"{path.name}:SIGNAL_TIME_INVALID",
+            )
+            <= _instant(
+                order.get("filled_at"),
+                f"{path.name}:FILL_TIME_INVALID",
+            ),
+            f"{path.name}:EXECUTION_SCENARIO_CONTRADICTION",
+        )
     _require(
         receipt.get("reviewer_authority") == "EXPLICIT_TEST_MODEL"
         and receipt.get("other_stage_scope")
@@ -234,6 +390,13 @@ def _verify_receipt(
 
     projections = snapshot.get("projections")
     _require(type(projections) is dict, f"{path.name}:PROJECTIONS_INVALID")
+    _verify_scenario_projection(
+        path,
+        scenario=scenario,
+        market=market,
+        snapshot=snapshot,
+        expected_fills=expected,
+    )
     ledger = projections.get("execution_ledger")
     _require(type(ledger) is dict, f"{path.name}:LEDGER_INVALID")
     for field in ("fills", "applied_fills", "fill_applications", "accounting_receipts"):
@@ -307,7 +470,9 @@ def _verify_receipt(
     _require(type(refresh) is dict, f"{path.name}:REFRESH_INVALID")
     before = refresh.get("before_research")
     after = refresh.get("after_research")
-    _require(type(before) is dict and type(after) is dict, f"{path.name}:REFRESH_INVALID")
+    _require(
+        type(before) is dict and type(after) is dict, f"{path.name}:REFRESH_INVALID"
+    )
     for observed in (before, after):
         observed_provenance = observed.get("provenance")
         _require(
@@ -318,6 +483,11 @@ def _verify_receipt(
             and observed_provenance.get("execution_authorized") is False
             and observed_provenance.get("live_enabled") is False,
             f"{path.name}:REFRESH_PROVENANCE_INVALID",
+        )
+        _require(
+            observed.get("schema_version") == snapshot.get("schema_version")
+            and observed.get("source") == snapshot.get("source"),
+            f"{path.name}:REFRESH_SCHEMA_MISMATCH",
         )
     _require(
         before["provenance"].get("database_identity_sha256")
@@ -332,8 +502,25 @@ def _verify_receipt(
         f"{path.name}:REFRESH_COUNT_MISMATCH",
     )
     _require(
+        after.get("paper") == snapshot.get("paper")
+        and after.get("projections") == snapshot.get("projections"),
+        f"{path.name}:REFRESH_GENERATION_CONTRADICTION",
+    )
+    before_projections = before.get("projections")
+    _require(
+        type(before_projections) is dict
+        and before_projections.get("market_data", {}).get("bar_count") == 0
+        and before_projections.get("execution_ledger", {}).get("fills") == 0
+        and before_projections.get("certified_outcomes", {}).get("total") == 0,
+        f"{path.name}:REFRESH_BASELINE_CONTRADICTION",
+    )
+    snapshot_generation = _instant(
+        snapshot.get("generated_at"), f"{path.name}:SNAPSHOT_TIME_INVALID"
+    )
+    _require(
         _instant(before.get("generated_at"), f"{path.name}:REFRESH_TIME_INVALID")
-        < _instant(after.get("generated_at"), f"{path.name}:REFRESH_TIME_INVALID"),
+        < snapshot_generation
+        <= _instant(after.get("generated_at"), f"{path.name}:REFRESH_TIME_INVALID"),
         f"{path.name}:REFRESH_TIME_INVALID",
     )
 
@@ -364,7 +551,9 @@ def verify_and_manifest(
         "independent_production_admission": False,
         "receipts": digests,
     }
-    payload = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    payload = (
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    )
     temporary = directory / ".SYNTHETIC_LAB_MANIFEST.json.tmp"
     target = directory / "SYNTHETIC_LAB_MANIFEST.json"
     temporary.write_bytes(payload)

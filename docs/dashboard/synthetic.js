@@ -7,6 +7,8 @@ const SyntheticPreview = (() => {
   const stamp = s => {require(typeof s==='string' && /(?:Z|[+-]\d\d:\d\d)$/.test(s) && Number.isFinite(Date.parse(s)), 'INVALID_TIMESTAMP');return Date.parse(s);};
   const digest = (s,reason) => {require(typeof s==='string' && /^[0-9a-f]{64}$/.test(s),reason);return s;};
   const number = (s,reason) => {require(typeof s==='string' && /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(s) && Number.isFinite(Number(s)),reason);return Number(s);};
+  const stable = value => Array.isArray(value)?value.map(stable):(value && typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value);
+  const equal = (left,right) => JSON.stringify(stable(left))===JSON.stringify(stable(right));
   async function validate(raw, expectedHash, source, now=Date.now()) {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
@@ -52,10 +54,32 @@ const SyntheticPreview = (() => {
       require(d.snapshot.projections.market_data?.status==='AVAILABLE' && d.snapshot.projections.market_data.bar_count===41 && stamp(d.snapshot.projections.market_data.latest_event_at)>=stamp(indicators.event_time), 'MARKET_DATA_CONTRADICTION');
       const execution=d.simulated_execution;
       require(Array.isArray(execution?.signals) && Array.isArray(execution?.orders) && execution.signals.length===count && execution.orders.length===count, 'EXECUTION_EVIDENCE_INVALID');
+      if(count) {
+        const signal=execution.signals[0],order=execution.orders[0];
+        require(signal?.state==='SIGNAL' && order?.side==='BUY' && order.quantity==='2' && order.filled_quantity==='2' && number(order.fill_price,'FILL_PRICE_INVALID')===100.02 && number(order.transaction_cost,'TRANSACTION_COST_INVALID')===0.20004 && stamp(signal.decision_time)<=stamp(order.filled_at), 'EXECUTION_SCENARIO_CONTRADICTION');
+      }
+      const projections=d.snapshot.projections,outcomes=projections.certified_outcomes;
+      const expectedOutcomes={FILLED:0,NO_TRADE:0,RISK_BLOCKED:0};expectedOutcomes[d.scenario]=1;
+      require(outcomes?.status==='AVAILABLE' && outcomes.total===1 && outcomes.claimed_records===0 && equal(outcomes.by_outcome,expectedOutcomes), 'SCENARIO_OUTCOME_CONTRADICTION');
+      stamp(outcomes.latest_decision_at);
+      const reasonNames=['CONCENTRATION_CONTEXT_REQUIRED','INTELLIGENCE_ENTRY_REVIEW_REQUIRED','MAX_CONCENTRATION_EXPOSURE_EXCEEDED','MAX_DAILY_LOSS_REACHED','MAX_DRAWDOWN_REACHED','MAX_GROSS_EXPOSURE_EXCEEDED','MAX_OPEN_POSITIONS_EXCEEDED','MAX_POSITION_NOTIONAL_EXCEEDED','MAX_STRATEGY_EXPOSURE_EXCEEDED','OTHER'];
+      const expectedReasons=Object.fromEntries(reasonNames.map(reason=>[reason,0]));if(d.scenario==='RISK_BLOCKED')expectedReasons.MAX_POSITION_NOTIONAL_EXCEEDED=1;
+      require(equal(outcomes.risk_blocked_reasons,expectedReasons), 'RISK_REASON_CONTRADICTION');
+      const noTrade=Number(d.scenario!=='FILLED'),activity=projections.decision_activity,paperActivity=projections.paper_activity;
+      require(activity?.status==='AVAILABLE' && activity.claimed_no_trade===0 && activity.no_trade_records===noTrade && (noTrade?Number.isFinite(stamp(activity.latest_decision_at)):activity.latest_decision_at===null), 'DECISION_ACTIVITY_CONTRADICTION');
+      require(paperActivity?.status==='AVAILABLE' && paperActivity.succeeded_no_trade===noTrade && Number.isFinite(stamp(paperActivity.last_completed_at)), 'PAPER_ACTIVITY_CONTRADICTION');
+      require(d.snapshot.paper?.environment_state==='RUNNING' && equal(d.snapshot.paper.job_runs,{claimed:0,failed:0,succeeded:1,total:1}) && equal(d.snapshot.paper.recovery,{claimed_with_effects:0,claimed_without_effects:0,claims_older_than_one_hour:0,reconciliation_receipts:1}), 'ISOLATED_PAPER_OBSERVATION_CONTRADICTION');
+      const catalog=projections.strategy_catalog,row=catalog?.rows?.[0];
+      require(catalog?.status==='AVAILABLE' && catalog.total===1 && catalog.truncated===false && catalog.rows.length===1 && row.candidate_state==='OPERATIONAL_CANDIDATE' && row.family_code==='TIME_SERIES_TREND' && equal(row.markets,[d.market]), 'STRATEGY_MARKET_CONTRADICTION');
+      const expectedMarketFills={INDIA:0,OTHER:0,USA:0};expectedMarketFills[d.market]=count;
+      require(equal(l.fills_by_market,expectedMarketFills) && equal(l.unapplied_fills_by_market,{INDIA:0,OTHER:0,USA:0}) && l.reconciliation_state===(count?'OBSERVED_COMPLETE':'NO_FILLS'), 'LEDGER_MARKET_CONTRADICTION');
       const {before_research:before, after_research:after}=d.dashboard_refresh??{};
       require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count===2, 'REFRESH_COUNT_MISMATCH');
       require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.data_classification==='DISPOSABLE_LAB' && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false && s.provenance?.live_enabled===false), 'REFRESH_IDENTITY_MISMATCH');
-      require(stamp(before.generated_at)<stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
+      require([before,after].every(s=>s.schema_version===d.snapshot.schema_version && s.source===d.snapshot.source), 'REFRESH_SCHEMA_MISMATCH');
+      require(equal(after.paper,d.snapshot.paper) && equal(after.projections,d.snapshot.projections), 'REFRESH_GENERATION_CONTRADICTION');
+      require(before.projections?.market_data?.bar_count===0 && before.projections?.execution_ledger?.fills===0 && before.projections?.certified_outcomes?.total===0, 'REFRESH_BASELINE_CONTRADICTION');
+      require(stamp(before.generated_at)<generation && generation<=stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
       cases.push(d);
     }
     return {source, tested:m.tested_commit, cases, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};

@@ -7,18 +7,24 @@ const digest=raw=>crypto.createHash('sha256').update(raw).digest('hex');
 function fixture(){
  const receipts={},hashes={};
  for(const market of ['INDIA','USA'])for(const scenario of ['FILLED','NO_TRADE','RISK_BLOCKED']){
-  const count=Number(scenario==='FILLED'),decision=Number(scenario!=='NO_TRADE'),currency=market==='INDIA'?'INR':'USD',db='a'.repeat(64),inputs='b'.repeat(64);
+  const count=Number(scenario==='FILLED'),decision=Number(scenario!=='NO_TRADE'),noTrade=Number(scenario!=='FILLED'),currency=market==='INDIA'?'INR':'USD',db='a'.repeat(64),inputs='b'.repeat(64);
   const provenance={data_classification:'DISPOSABLE_LAB',database_identity_sha256:db,synthetic_activity:true,execution_authorized:false,live_enabled:false};
+  const outcomes={FILLED:0,NO_TRADE:0,RISK_BLOCKED:0};outcomes[scenario]=1;
+  const riskReasons=Object.fromEntries(['CONCENTRATION_CONTEXT_REQUIRED','INTELLIGENCE_ENTRY_REVIEW_REQUIRED','MAX_CONCENTRATION_EXPOSURE_EXCEEDED','MAX_DAILY_LOSS_REACHED','MAX_DRAWDOWN_REACHED','MAX_GROSS_EXPOSURE_EXCEEDED','MAX_OPEN_POSITIONS_EXCEEDED','MAX_POSITION_NOTIONAL_EXCEEDED','MAX_STRATEGY_EXPOSURE_EXCEEDED','OTHER'].map(reason=>[reason,0]));if(scenario==='RISK_BLOCKED')riskReasons.MAX_POSITION_NOTIONAL_EXCEEDED=1;
+  const marketFills={INDIA:0,OTHER:0,USA:0};marketFills[market]=count;
+  const ledger={status:'AVAILABLE',fills:count,applied_fills:count,fill_applications:count,accounting_receipts:count,fills_without_application:0,applications_without_pnl:0,fills_by_market:marketFills,unapplied_fills_by_market:{INDIA:0,OTHER:0,USA:0},reconciliation_state:count?'OBSERVED_COMPLETE':'NO_FILLS'};
+  const projections={market_data:{status:'AVAILABLE',bar_count:41,latest_event_at:'2025-01-01T10:02:00Z'},execution_ledger:ledger,certified_outcomes:{status:'AVAILABLE',total:1,claimed_records:0,latest_decision_at:'2025-01-01T10:00:00Z',by_outcome:outcomes,risk_blocked_reasons:riskReasons},decision_activity:{status:'AVAILABLE',claimed_no_trade:0,no_trade_records:noTrade,latest_decision_at:noTrade?'2025-01-01T10:00:00Z':null},paper_activity:{status:'AVAILABLE',succeeded_no_trade:noTrade,last_completed_at:'2025-01-01T10:01:00Z'},strategy_catalog:{status:'AVAILABLE',total:1,truncated:false,rows:[{candidate_state:'OPERATIONAL_CANDIDATE',family_code:'TIME_SERIES_TREND',markets:[market]}]}};
+  const paper={environment_state:'RUNNING',job_runs:{claimed:0,failed:0,succeeded:1,total:1},recovery:{claimed_with_effects:0,claimed_without_effects:0,claims_older_than_one_hour:0,reconciliation_receipts:1}};
   const d={scope:'SYNTHETIC_LAB',source_commit:source,release_commit:source,tested_commit:tested,operational_paper:false,live_enabled:false,independent_production_admission:false,market,scenario,currency,persisted_bars:41,pit_bars:40,max_volume_participation:'0.1',reconciliation_receipts:1,
    inputs_sha256:inputs,
    technical_indicators:{instrument_id:'3'.repeat(8)+'-'+['4'.repeat(4),'4'.repeat(4),'8'.repeat(4),'4'.repeat(12)].join('-'),event_time:'2025-01-01T10:00:00Z',available_time:'2025-01-01T10:00:00Z',close:'100',ema:'100.000',rsi:'50',macd:'0E-31',macd_signal:'0E-37',macd_histogram:'0',atr:'2',momentum_return:'0',input_count:40,inputs_sha256:inputs},
    synthetic_provider:{display_authorized:true,qualification_receipt_sha256:'c'.repeat(64),import_binding_sha256:'d'.repeat(64)},
    research_summary:{decisions:decision,fills:count,total_return:count?'-0.00024004':'0'},
-   simulated_execution:{signals:Array.from({length:count},()=>({state:'SIGNAL'})),orders:Array.from({length:count},()=>({side:'BUY'}))},
+   simulated_execution:{signals:Array.from({length:count},()=>({state:'SIGNAL',decision_time:'2025-01-01T10:00:00Z'})),orders:Array.from({length:count},()=>({side:'BUY',quantity:'2',filled_quantity:'2',fill_price:'100.02',transaction_cost:'0.20004',filled_at:'2025-01-01T10:01:00Z'}))},
    portfolio:count?{status:'AVAILABLE',currency,cash:'799.75996',equity:'999.75996',commissions:'0.20004',pnl:'-0.24004',positions:{instrument:'2'}}:{status:'UNAVAILABLE'},
    walk_forward:[0,1].map(i=>({train_end:`2025-01-01T10:0${i*3}:00Z`,test_start:`2025-01-01T10:0${i*3+1}:00Z`,test_end:`2025-01-01T10:0${i*3+2}:00Z`,fill_count:count,total_return:count?'-0.00024004':'0'})),
-   dashboard_refresh:{before_research:{deployed_commit:source,generated_at:'2026-12-01T07:00:00Z',provenance,research:{run_count:0}},after_research:{deployed_commit:source,generated_at:'2026-12-01T08:00:00Z',provenance,research:{run_count:2}}},
-   snapshot:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T08:00:00Z',provenance,research:{run_count:2},projections:{market_data:{status:'AVAILABLE',bar_count:41,latest_event_at:'2025-01-01T10:02:00Z'},execution_ledger:{status:'AVAILABLE',fills:count,applied_fills:count,fill_applications:count,accounting_receipts:count,fills_without_application:0,applications_without_pnl:0}}}};
+   dashboard_refresh:{before_research:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T07:00:00Z',provenance,research:{run_count:0},projections:{market_data:{bar_count:0},execution_ledger:{fills:0},certified_outcomes:{total:0}}},after_research:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T08:00:01Z',provenance,research:{run_count:2},paper:JSON.parse(JSON.stringify(paper)),projections:JSON.parse(JSON.stringify(projections))}},
+   snapshot:{schema_version:2,source:'hope_postgresql',deployed_commit:source,generated_at:'2026-12-01T08:00:00Z',provenance,research:{run_count:2},paper,projections}};
   const name=`SYNTHETIC_LAB_${market}_${scenario}.json`;receipts[name]=JSON.stringify(d);hashes[name]=digest(receipts[name]);
  }
  return {schema:'hope.synthetic-preview.v1',manifest:JSON.stringify({scope:'SYNTHETIC_LAB_RECEIPT_BUNDLE',source_commit:source,tested_commit:tested,operational_paper:false,live_enabled:false,independent_production_admission:false,receipts:hashes}),receipts};
@@ -49,6 +55,14 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
   [d=>d.snapshot.projections.market_data.bar_count=40,'MARKET_DATA_CONTRADICTION'],
   [d=>d.dashboard_refresh.after_research.research.run_count=1,'REFRESH_COUNT_MISMATCH'],
   [d=>d.simulated_execution.orders=[],'EXECUTION_EVIDENCE_INVALID'],
+  [d=>d.snapshot.projections.certified_outcomes.by_outcome={FILLED:0,NO_TRADE:1,RISK_BLOCKED:0},'SCENARIO_OUTCOME_CONTRADICTION'],
+  [d=>d.snapshot.projections.certified_outcomes.risk_blocked_reasons.MAX_POSITION_NOTIONAL_EXCEEDED=1,'RISK_REASON_CONTRADICTION'],
+  [d=>d.snapshot.projections.strategy_catalog.rows[0].markets=['USA'],'STRATEGY_MARKET_CONTRADICTION'],
+  [d=>d.snapshot.projections.execution_ledger.fills_by_market={INDIA:0,OTHER:1,USA:0},'LEDGER_MARKET_CONTRADICTION'],
+  [d=>d.simulated_execution.orders[0].quantity='3','EXECUTION_SCENARIO_CONTRADICTION'],
+  [d=>d.dashboard_refresh.after_research.projections.market_data.bar_count=40,'REFRESH_GENERATION_CONTRADICTION'],
+  [d=>d.dashboard_refresh.before_research.projections.certified_outcomes.total=1,'REFRESH_BASELINE_CONTRADICTION'],
+  [d=>d.dashboard_refresh.after_research.schema_version=1,'REFRESH_SCHEMA_MISMATCH'],
   [d=>d.walk_forward[0].fill_count=2,'FOLD_RESULT_INVALID'],
  ])await assert.rejects(validate(mutate(change)),new RegExp(reason));
  const missing=fixture();delete missing.receipts['SYNTHETIC_LAB_USA_NO_TRADE.json'];await assert.rejects(validate(missing),/SET_MISMATCH/);
