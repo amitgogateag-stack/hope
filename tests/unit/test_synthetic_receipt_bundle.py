@@ -3,13 +3,11 @@ import json
 from pathlib import Path
 
 import pytest
-
 from synthetic_receipt_bundle import (
     EXPECTED_RECEIPTS,
     ReceiptBundleError,
     verify_and_manifest,
 )
-
 
 SOURCE = "1" * 40
 TESTED = "2" * 40
@@ -42,6 +40,95 @@ def _receipt(market: str, scenario: str) -> dict:
         "live_enabled": False,
     }
     research = {"run_count": 2}
+    outcomes = {
+        name: int(name == scenario) for name in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
+    }
+    risk_reasons = {
+        name: 0
+        for name in (
+            "CONCENTRATION_CONTEXT_REQUIRED",
+            "INTELLIGENCE_ENTRY_REVIEW_REQUIRED",
+            "MAX_CONCENTRATION_EXPOSURE_EXCEEDED",
+            "MAX_DAILY_LOSS_REACHED",
+            "MAX_DRAWDOWN_REACHED",
+            "MAX_GROSS_EXPOSURE_EXCEEDED",
+            "MAX_OPEN_POSITIONS_EXCEEDED",
+            "MAX_POSITION_NOTIONAL_EXCEEDED",
+            "MAX_STRATEGY_EXPOSURE_EXCEEDED",
+            "OTHER",
+        )
+    }
+    if scenario == "RISK_BLOCKED":
+        risk_reasons["MAX_POSITION_NOTIONAL_EXCEEDED"] = 1
+    market_fills = {"INDIA": 0, "OTHER": 0, "USA": 0}
+    market_fills[market] = count
+    no_trade = int(not filled)
+    ledger = {
+        "status": "AVAILABLE",
+        "fills": count,
+        "applied_fills": count,
+        "fill_applications": count,
+        "accounting_receipts": count,
+        "fills_without_application": 0,
+        "applications_without_pnl": 0,
+        "fills_by_market": market_fills,
+        "unapplied_fills_by_market": {"INDIA": 0, "OTHER": 0, "USA": 0},
+        "reconciliation_state": "OBSERVED_COMPLETE" if filled else "NO_FILLS",
+    }
+    projections = {
+        "market_data": {
+            "status": "AVAILABLE",
+            "bar_count": 41,
+            "latest_event_at": "2025-01-01T10:02:00+00:00",
+        },
+        "execution_ledger": ledger,
+        "certified_outcomes": {
+            "status": "AVAILABLE",
+            "total": 1,
+            "claimed_records": 0,
+            "latest_decision_at": "2025-01-01T10:00:00+00:00",
+            "by_outcome": outcomes,
+            "risk_blocked_reasons": risk_reasons,
+        },
+        "decision_activity": {
+            "status": "AVAILABLE",
+            "claimed_no_trade": 0,
+            "no_trade_records": no_trade,
+            "latest_decision_at": ("2025-01-01T10:00:00+00:00" if no_trade else None),
+        },
+        "paper_activity": {
+            "status": "AVAILABLE",
+            "succeeded_no_trade": no_trade,
+            "last_completed_at": "2025-01-01T10:01:00+00:00",
+        },
+        "strategy_catalog": {
+            "status": "AVAILABLE",
+            "total": 1,
+            "truncated": False,
+            "rows": [
+                {
+                    "candidate_state": "OPERATIONAL_CANDIDATE",
+                    "family_code": "TIME_SERIES_TREND",
+                    "markets": [market],
+                }
+            ],
+        },
+    }
+    baseline_projections = {
+        "market_data": {"bar_count": 0},
+        "execution_ledger": {"fills": 0},
+        "certified_outcomes": {"total": 0},
+    }
+    paper = {
+        "environment_state": "RUNNING",
+        "job_runs": {"claimed": 0, "failed": 0, "succeeded": 1, "total": 1},
+        "recovery": {
+            "claimed_with_effects": 0,
+            "claimed_without_effects": 0,
+            "claims_older_than_one_hour": 0,
+            "reconciliation_receipts": 1,
+        },
+    }
     return {
         "scope": "SYNTHETIC_LAB",
         "operational_paper": False,
@@ -84,8 +171,21 @@ def _receipt(market: str, scenario: str) -> dict:
             "total_return": "-0.00024004" if filled else "0",
         },
         "simulated_execution": {
-            "signals": [{"state": "SIGNAL"}] * count,
-            "orders": [{"side": "BUY"}] * count,
+            "signals": [
+                {"state": "SIGNAL", "decision_time": "2025-01-01T10:00:00+00:00"}
+            ]
+            * count,
+            "orders": [
+                {
+                    "side": "BUY",
+                    "quantity": "2",
+                    "filled_quantity": "2",
+                    "fill_price": "100.02",
+                    "transaction_cost": "0.20004",
+                    "filled_at": "2025-01-01T10:01:00+00:00",
+                }
+            ]
+            * count,
         },
         "reviewer_authority": "EXPLICIT_TEST_MODEL",
         "other_stage_scope": "EXPLICIT_TEST_REVIEW_MODEL_NOT_STAGE_QUALIFICATION",
@@ -103,16 +203,23 @@ def _receipt(market: str, scenario: str) -> dict:
         "portfolio": portfolio,
         "dashboard_refresh": {
             "before_research": {
+                "schema_version": 2,
+                "source": "hope_postgresql",
                 "deployed_commit": SOURCE,
                 "generated_at": "2026-12-01T07:00:00+00:00",
                 "provenance": provenance,
                 "research": {"run_count": 0},
+                "projections": baseline_projections,
             },
             "after_research": {
+                "schema_version": 2,
+                "source": "hope_postgresql",
                 "deployed_commit": SOURCE,
                 "generated_at": "2026-12-01T08:00:00+00:00",
                 "provenance": provenance,
                 "research": research,
+                "paper": copy.deepcopy(paper),
+                "projections": copy.deepcopy(projections),
             },
         },
         "snapshot": {
@@ -122,22 +229,8 @@ def _receipt(market: str, scenario: str) -> dict:
             "generated_at": "2026-12-01T08:00:00+00:00",
             "provenance": provenance,
             "research": research,
-            "projections": {
-                "market_data": {
-                    "status": "AVAILABLE",
-                    "bar_count": 41,
-                    "latest_event_at": "2025-01-01T10:02:00+00:00",
-                },
-                "execution_ledger": {
-                    "status": "AVAILABLE",
-                    "fills": count,
-                    "applied_fills": count,
-                    "fill_applications": count,
-                    "accounting_receipts": count,
-                    "fills_without_application": 0,
-                    "applications_without_pnl": 0,
-                }
-            },
+            "paper": copy.deepcopy(paper),
+            "projections": copy.deepcopy(projections),
         },
     }
 
@@ -194,9 +287,7 @@ def test_verifier_binds_complete_bundle_and_is_deterministic(tmp_path):
             "RSI_CONTRADICTION",
         ),
         (
-            lambda value: value["synthetic_provider"].update(
-                display_authorized=False
-            ),
+            lambda value: value["synthetic_provider"].update(display_authorized=False),
             "DISPLAY_AUTHORIZATION_MISSING",
         ),
         (
@@ -208,6 +299,54 @@ def test_verifier_binds_complete_bundle_and_is_deterministic(tmp_path):
                 "research"
             ].update(run_count=1),
             "REFRESH_COUNT_MISMATCH",
+        ),
+        (
+            lambda value: value["snapshot"]["projections"]["certified_outcomes"][
+                "by_outcome"
+            ].update(FILLED=0, NO_TRADE=1),
+            "SCENARIO_OUTCOME_CONTRADICTION",
+        ),
+        (
+            lambda value: value["snapshot"]["projections"]["certified_outcomes"][
+                "risk_blocked_reasons"
+            ].update(MAX_POSITION_NOTIONAL_EXCEEDED=1),
+            "RISK_REASON_CONTRADICTION",
+        ),
+        (
+            lambda value: value["snapshot"]["projections"]["strategy_catalog"]["rows"][
+                0
+            ].update(markets=["USA"]),
+            "STRATEGY_MARKET_CONTRADICTION",
+        ),
+        (
+            lambda value: value["snapshot"]["projections"]["execution_ledger"][
+                "fills_by_market"
+            ].update(INDIA=0, OTHER=1),
+            "LEDGER_MARKET_CONTRADICTION",
+        ),
+        (
+            lambda value: value["simulated_execution"]["orders"][0].update(
+                quantity="3"
+            ),
+            "EXECUTION_SCENARIO_CONTRADICTION",
+        ),
+        (
+            lambda value: value["dashboard_refresh"]["after_research"]["projections"][
+                "market_data"
+            ].update(bar_count=40),
+            "REFRESH_GENERATION_CONTRADICTION",
+        ),
+        (
+            lambda value: value["dashboard_refresh"]["before_research"]["projections"][
+                "certified_outcomes"
+            ].update(total=1),
+            "REFRESH_BASELINE_CONTRADICTION",
+        ),
+        (
+            lambda value: value["dashboard_refresh"]["after_research"].update(
+                schema_version=1
+            ),
+            "REFRESH_SCHEMA_MISMATCH",
         ),
         (
             lambda value: value["portfolio"]["positions"].update(instrument="3"),
@@ -244,4 +383,6 @@ def test_verifier_rejects_noncanonical_or_invalid_commit(tmp_path):
     with pytest.raises(ReceiptBundleError, match="NON_CANONICAL"):
         verify_and_manifest(tmp_path, source_commit=SOURCE, tested_commit=TESTED)
     with pytest.raises(ReceiptBundleError, match="SOURCE_COMMIT_INVALID"):
-        verify_and_manifest(tmp_path, source_commit="not-a-commit", tested_commit=TESTED)
+        verify_and_manifest(
+            tmp_path, source_commit="not-a-commit", tested_commit=TESTED
+        )
