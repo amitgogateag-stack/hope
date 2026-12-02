@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Mapping
 from uuid import UUID
 
+from hope.application.market_data.export_qualification_receipt import (
+    validate_market_data_export_qualification_receipt,
+)
 from hope.infrastructure.durable_file import authenticated_bounded_regular_read
 from hope.infrastructure.market_data.file_provider import (
     MarketDataFileEvidence,
@@ -181,7 +184,7 @@ def qualify_provider_export(
         }
         for request in plan.requests
     ]
-    return {
+    receipt = {
         "schema": "hope.market-data-export-qualification.v2",
         "export_preflight_status": "PASS",
         "persistence_performed": False,
@@ -199,6 +202,7 @@ def qualify_provider_export(
         "windows": windows,
         "observed_at": evidence.observed_at.isoformat(),
     }
+    return validate_market_data_export_qualification_receipt(receipt)
 
 
 def main(argv: list[str] | None = None) -> int:

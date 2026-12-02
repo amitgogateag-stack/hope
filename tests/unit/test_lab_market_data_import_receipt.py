@@ -15,7 +15,7 @@ def receipt() -> dict[str, object]:
 
     started = datetime(2026, 12, 1, 12, tzinfo=UTC)
     value: dict[str, object] = {
-        "schema": "hope.lab-market-data-import.v3",
+        "schema": "hope.lab-market-data-import.v4",
         "database_name": "hope_market_lab",
         "dataset_version_id": str(UUID("11111111-1111-1111-1111-111111111111")),
         "universe_version_id": str(UUID("22222222-2222-2222-2222-222222222222")),
@@ -23,6 +23,7 @@ def receipt() -> dict[str, object]:
         "provider_payload_sha256": "b" * 64,
         "provider_contract_sha256": "c" * 64,
         "storage_authorization_sha256": "d" * 64,
+        "qualification_receipt_sha256": "e" * 64,
         "retain_until": (started + timedelta(days=10)).isoformat(),
         "display_permitted": False,
         "authorization_started_at": started.isoformat(),
@@ -54,6 +55,7 @@ def test_receipt_binds_exact_payload_contract_and_authority_boundary():
         ("provider_contract_sha256", "e" * 64, "BINDING_INVALID"),
         ("manifest_sha256", "e" * 64, "BINDING_INVALID"),
         ("storage_authorization_sha256", "e" * 64, "BINDING_INVALID"),
+        ("qualification_receipt_sha256", "f" * 64, "BINDING_INVALID"),
         ("bar_count", 6499, "BINDING_INVALID"),
         ("display_permitted", True, "BINDING_INVALID"),
         ("database_name", "hope", "PRODUCTION_DATABASE_FORBIDDEN"),

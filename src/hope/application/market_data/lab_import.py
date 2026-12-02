@@ -13,6 +13,10 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
+from hope.application.market_data.export_qualification_receipt import (
+    market_data_export_qualification_sha256,
+    validate_market_data_export_qualification_receipt,
+)
 from hope.infrastructure.market_data.file_provider import (
     MarketDataFileEvidence,
     VerifiedCsvMarketDataProvider,
@@ -31,6 +35,7 @@ from hope.infrastructure.repositories.market_data_finalizer import (
 )
 from hope.infrastructure.repositories.market_data_manifest import (
     SqlAlchemyMarketDataCoverageManifestRepository,
+    build_market_data_manifest,
 )
 
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
@@ -45,6 +50,7 @@ _IMPORT_RECEIPT_FIELDS = frozenset(
         "provider_payload_sha256",
         "provider_contract_sha256",
         "storage_authorization_sha256",
+        "qualification_receipt_sha256",
         "retain_until",
         "display_permitted",
         "authorization_started_at",
@@ -93,7 +99,7 @@ def validate_lab_import_receipt(value: object) -> dict[str, object]:
     if type(value) is not dict or set(value) != expected:
         raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
     receipt = dict(value)
-    if receipt["schema"] != "hope.lab-market-data-import.v3":
+    if receipt["schema"] != "hope.lab-market-data-import.v4":
         raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
     validate_lab_database_name(receipt["database_name"])
     for field in ("dataset_version_id", "universe_version_id"):
@@ -105,6 +111,7 @@ def validate_lab_import_receipt(value: object) -> dict[str, object]:
         "provider_payload_sha256",
         "provider_contract_sha256",
         "storage_authorization_sha256",
+        "qualification_receipt_sha256",
         "import_binding_sha256",
     ):
         if type(receipt[field]) is not str or _DIGEST.fullmatch(receipt[field]) is None:
@@ -159,6 +166,7 @@ def ingest_verified_export_to_lab(
     export_path: str | Path,
     evidence: MarketDataFileEvidence,
     storage_authorization: MarketDataStorageAuthorization,
+    qualification_receipt: Mapping[str, object],
     authorization_clock: Callable[[], datetime] = _authorization_now,
 ) -> dict[str, object]:
     """Commit one verified export in an existing LAB staging version.
@@ -181,6 +189,9 @@ def ingest_verified_export_to_lab(
         raise TypeError("MARKET_DATA_LAB_EVIDENCE_REQUIRED")
     if type(storage_authorization) is not MarketDataStorageAuthorization:
         raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
+    qualification = validate_market_data_export_qualification_receipt(
+        qualification_receipt
+    )
     if not callable(authorization_clock):
         raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REQUIRED")
     if connection.in_transaction():
@@ -190,6 +201,39 @@ def ingest_verified_export_to_lab(
         evidence,
         evaluated_at=authorization_started_at,
     )
+    expected_windows = [
+        {
+            "start": request.start.astimezone(UTC).isoformat(),
+            "end": request.end.astimezone(UTC).isoformat(),
+            "interval_seconds": int(request.interval.total_seconds()),
+        }
+        for request in requests
+    ]
+    expected_manifest = build_market_data_manifest(
+        universe_version_id,
+        requests,
+        identity_map=identity_map,
+        provider_evidence=evidence,
+    )
+    expected_manifest_sha256 = hashlib.sha256(
+        json.dumps(expected_manifest, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    expected_bar_count = sum(request.expected_count for request in requests)
+    if (
+        qualification["source"] != evidence.source
+        or qualification["universe_version_id"] != str(universe_version_id)
+        or qualification["payload_sha256"] != evidence.payload_sha256
+        or qualification["provider_contract_sha256"]
+        != evidence.provider_contract_sha256
+        or qualification["manifest_sha256"] != expected_manifest_sha256
+        or qualification["bar_count"] != expected_bar_count
+        or qualification["window_count"] != len(requests)
+        or qualification["windows"] != expected_windows
+        or qualification["observed_at"] != evidence.observed_at.isoformat()
+    ):
+        raise ValueError("MARKET_DATA_QUALIFICATION_RECEIPT_MISMATCH")
 
     provider = VerifiedCsvMarketDataProvider(
         export_path,
@@ -254,7 +298,7 @@ def ingest_verified_export_to_lab(
             evaluated_at=authorization_committed_at,
         )
         receipt = {
-            "schema": "hope.lab-market-data-import.v3",
+            "schema": "hope.lab-market-data-import.v4",
             "database_name": actual_database_name,
             "dataset_version_id": str(dataset_version_id),
             "universe_version_id": str(universe_version_id),
@@ -263,6 +307,9 @@ def ingest_verified_export_to_lab(
             "provider_contract_sha256": evidence.provider_contract_sha256,
             "storage_authorization_sha256": market_data_storage_authorization_sha256(
                 storage_authorization
+            ),
+            "qualification_receipt_sha256": (
+                market_data_export_qualification_sha256(qualification)
             ),
             "retain_until": storage_authorization.retain_until.isoformat(),
             "display_permitted": storage_authorization.display_permitted,

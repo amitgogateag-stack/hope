@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -8,6 +10,10 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import create_engine, text
 
+from hope.api.market_data_export_qualification import qualify_provider_export
+from hope.application.market_data.export_qualification_receipt import (
+    market_data_export_qualification_sha256,
+)
 from hope.application.market_data.lab_import import (
     ingest_verified_export_to_lab,
     validate_lab_import_receipt,
@@ -51,6 +57,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             failed_version_id = uuid4()
             source_failed_version_id = uuid4()
             expired_version_id = uuid4()
+            qualification_failed_version_id = uuid4()
             universe_id = uuid4()
             universe_version_id = uuid4()
             t0 = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
@@ -69,12 +76,14 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 "VALUES (:good,:dataset,'good','staging',FALSE),"
                 "(:failed,:dataset,'failed','staging',FALSE),"
                 "(:source_failed,:dataset,'source-failed','staging',FALSE),"
-                "(:expired,:dataset,'expired','staging',FALSE)"
+                "(:expired,:dataset,'expired','staging',FALSE),"
+                "(:qualification_failed,:dataset,'qualification-failed','staging',FALSE)"
             ), {
                 "good": good_version_id,
                 "failed": failed_version_id,
                 "source_failed": source_failed_version_id,
                 "expired": expired_version_id,
+                "qualification_failed": qualification_failed_version_id,
                 "dataset": dataset_id,
             })
             connection.execute(text(
@@ -117,6 +126,35 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 retain_until=t2 + timedelta(days=30),
                 display_permitted=False,
             )
+            plan = {
+                "schema": "hope.market-data-export-plan.v1",
+                "universe_version_id": str(universe_version_id),
+                "source": "TEST_EXPORT",
+                "window": {
+                    "start": t0.isoformat(),
+                    "end": t2.isoformat(),
+                    "interval_seconds": 60,
+                },
+                "instruments": [
+                    {
+                        "source_symbol": "ABC",
+                        "instrument_id": str(instrument_id),
+                    }
+                ],
+            }
+            plan_payload = json.dumps(
+                plan, sort_keys=True, separators=(",", ":")
+            ).encode()
+            plan_path = tmp_path / "lab-plan.json"
+            plan_path.write_bytes(plan_payload)
+            qualification = qualify_provider_export(
+                plan_path=plan_path,
+                plan_sha256=hashlib.sha256(plan_payload).hexdigest(),
+                export_path=export,
+                export_sha256=evidence.payload_sha256,
+                provider_contract_sha256=evidence.provider_contract_sha256,
+                observed_at=evidence.observed_at,
+            )
             with pytest.raises(ValueError, match="TRANSACTION_MUST_BE_OWNED"):
                 ingest_verified_export_to_lab(
                     connection,
@@ -128,9 +166,31 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     export_path=export,
                     evidence=evidence,
                     storage_authorization=authorization,
+                    qualification_receipt=qualification,
                     authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             transaction.commit()
+            mismatched_qualification = deepcopy(qualification)
+            mismatched_qualification["payload_sha256"] = "0" * 64
+            with pytest.raises(ValueError, match="QUALIFICATION_RECEIPT_MISMATCH"):
+                ingest_verified_export_to_lab(
+                    connection,
+                    expected_database_name=database_name,
+                    dataset_version_id=qualification_failed_version_id,
+                    universe_version_id=universe_version_id,
+                    requests=(market_request,),
+                    identity_map={("TEST_EXPORT", "ABC"): instrument_id},
+                    export_path=tmp_path / "must-not-be-opened.csv",
+                    evidence=evidence,
+                    storage_authorization=authorization,
+                    qualification_receipt=mismatched_qualification,
+                    authorization_clock=lambda: t2 + timedelta(minutes=3),
+                )
+            assert connection.execute(text(
+                "SELECT count(*) FROM market_data_coverage_manifests "
+                "WHERE dataset_version_id=:id"
+            ), {"id": qualification_failed_version_id}).scalar_one() == 0
+            connection.rollback()
             receipt = ingest_verified_export_to_lab(
                 connection,
                 expected_database_name=database_name,
@@ -141,6 +201,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 export_path=export,
                 evidence=evidence,
                 storage_authorization=authorization,
+                qualification_receipt=qualification,
                 authorization_clock=lambda: t2 + timedelta(minutes=3),
             )
             assert receipt["bar_count"] == 2 and receipt["sealed"] is True
@@ -151,6 +212,9 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert receipt["provider_payload_sha256"] == evidence.payload_sha256
             assert receipt["provider_contract_sha256"] == (
                 evidence.provider_contract_sha256
+            )
+            assert receipt["qualification_receipt_sha256"] == (
+                market_data_export_qualification_sha256(qualification)
             )
             assert validate_lab_import_receipt(receipt) == receipt
             manifest = connection.execute(
@@ -194,6 +258,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     export_path=export,
                     evidence=evidence,
                     storage_authorization=wrong_source_authorization,
+                    qualification_receipt=qualification,
                     authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
@@ -220,6 +285,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     export_path=export,
                     evidence=evidence,
                     storage_authorization=authorization,
+                    qualification_receipt=qualification,
                     authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
@@ -251,6 +317,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     export_path=export,
                     evidence=evidence,
                     storage_authorization=authorization,
+                    qualification_receipt=qualification,
                     authorization_clock=lambda: next(authorization_times),
                 )
             assert connection.execute(text(

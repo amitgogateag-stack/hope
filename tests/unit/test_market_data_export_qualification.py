@@ -13,6 +13,10 @@ from hope.api.market_data_export_qualification import (
     parse_export_plan,
     qualify_provider_export,
 )
+from hope.application.market_data.export_qualification_receipt import (
+    market_data_export_qualification_sha256,
+    validate_market_data_export_qualification_receipt,
+)
 
 
 PLAN = {
@@ -93,6 +97,42 @@ def test_exact_export_emits_non_persisting_manifest_bound_receipt(tmp_path):
     assert str(tmp_path) not in encoded
     assert "101" not in encoded and "201" not in encoded
     assert len(receipt["manifest_sha256"]) == 64
+    assert validate_market_data_export_qualification_receipt(receipt) == receipt
+    assert len(market_data_export_qualification_sha256(receipt)) == 64
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement", "error"),
+    [
+        ("payload_sha256", "0" * 64, None),
+        ("persistence_performed", True, "AUTHORITY_INVALID"),
+        ("paper_authority", True, "AUTHORITY_INVALID"),
+        ("database_acceptance", True, "AUTHORITY_INVALID"),
+        ("release_admission", True, "AUTHORITY_INVALID"),
+        ("bar_count", 0, "RECEIPT_INVALID"),
+    ],
+)
+def test_qualification_receipt_exact_validation(field, replacement, error, tmp_path):
+    receipt = _qualify(tmp_path)
+    original = market_data_export_qualification_sha256(receipt)
+    receipt[field] = replacement
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            validate_market_data_export_qualification_receipt(receipt)
+    else:
+        assert market_data_export_qualification_sha256(receipt) != original
+
+
+def test_qualification_receipt_rejects_window_or_unknown_field_tampering(tmp_path):
+    receipt = _qualify(tmp_path)
+    receipt["windows"][0]["end"] = receipt["windows"][0]["start"]
+    with pytest.raises(ValueError, match="WINDOW_INVALID"):
+        validate_market_data_export_qualification_receipt(receipt)
+
+    receipt = _qualify(tmp_path)
+    receipt["provider_private_note"] = "must not escape"
+    with pytest.raises(ValueError, match="RECEIPT_INVALID"):
+        validate_market_data_export_qualification_receipt(receipt)
 
 
 def test_multi_window_plan_qualifies_complete_export_as_one_manifest(tmp_path):
