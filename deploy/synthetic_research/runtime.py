@@ -69,6 +69,7 @@ def atomic_publish(path, value):
             os.close(directory)
     finally:
         Path(temporary).unlink(missing_ok=True)
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def read_publication(path):
@@ -219,12 +220,15 @@ def refresh(args):
             "metrics": metrics, "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
         }
         try:
-            atomic_publish(path, result)
+            publication_sha256 = atomic_publish(path, result)
         except OSError as error:
             print(json.dumps({"state": "FAILED", "slot": slot, "code": "PUBLICATION_IO_ERROR",
                               "stage": "publication", "exception": type(error).__name__}))
             return 1
-        print(json.dumps({"state": "CURRENT", "slot": slot, "sha256": result["sha256"]}))
+        print(json.dumps({
+            "state": "CURRENT", "slot": slot, "sha256": result["sha256"],
+            "publication_sha256": publication_sha256,
+        }))
         return 0
 
 

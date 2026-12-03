@@ -33,6 +33,7 @@ def command(*args):
 
 def summarize(entries, first, last):
     published = Counter()
+    publication_digests = {}
     latest = None
     lifecycle = Counter()
     lifecycle_by_database = {}
@@ -64,6 +65,9 @@ def summarize(entries, first, last):
             state = event.get("state")
             if state == "CURRENT" and type(slot) is int and first <= slot <= last:
                 published[slot] += 1
+                digest = event.get("publication_sha256")
+                if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
+                    publication_digests.setdefault(slot, []).append(digest)
                 latest = max(latest or at, at)
             if state == "FAILED" and type(slot) is int:
                 attempt.update(slot=slot, reason=event.get("code"), stage=event.get("stage"))
@@ -104,6 +108,9 @@ def summarize(entries, first, last):
         "slots_without_success": sorted(missing),
         "unaccounted_slots": sorted(missing - failures_by_slot),
         "duplicate_publications": sum(count - 1 for count in published.values()),
+        "publication_sha256_by_slot": {
+            str(slot): digests for slot, digests in sorted(publication_digests.items())
+        },
         "overlap_refusals": overlap, "failures": failed,
         "lifecycle_events_observed": dict(lifecycle),
         "tracked_interrupted_databases": sorted(
@@ -121,10 +128,14 @@ def summarize(entries, first, last):
     }
 
 
-def publication_status(publication, now):
+def publication_status(publication, now, publication_bytes=None):
     """Authenticate the complete browser publication without trusting its fields."""
     if type(publication) is not dict:
         publication = {}
+    publication_sha256 = (
+        hashlib.sha256(publication_bytes).hexdigest()
+        if type(publication_bytes) is bytes and publication_bytes else None
+    )
     result = {
         key: publication.get(key) for key in ("state", "slot", "source", "tested")
     }
@@ -203,6 +214,7 @@ def publication_status(publication, now):
         identity_valid=identity_valid,
         time_valid=time_valid,
         slot_time_valid=slot_time_valid,
+        publication_sha256=publication_sha256,
         integrity_valid=integrity_valid,
         # Retain the original field name, but make it represent the complete
         # publication rather than an evidence-only false positive.
@@ -327,6 +339,9 @@ def runtime_acceptance(report):
         timer = {}
     first_slot = report.get("first_slot")
     last_slot = report.get("last_due_slot")
+    publication_digests = report.get("publication_sha256_by_slot")
+    if type(publication_digests) is not dict:
+        publication_digests = {}
     exact_window = (
         type(first_slot) is int and first_slot >= 0
         and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
@@ -342,6 +357,19 @@ def runtime_acceptance(report):
         "no_failed_invocations": report.get("failed_invocations") == 0,
         "no_unaccounted_slots": report.get("unaccounted_slots") == [],
         "no_duplicate_publications": report.get("duplicate_publications") == 0,
+        "every_slot_has_publication_digest": (
+            exact_window
+            and set(publication_digests) == {
+                str(slot) for slot in range(first_slot, last_slot + 1)
+            }
+            and all(
+                type(digests) is list
+                and len(digests) == 1
+                and type(digests[0]) is str
+                and re.fullmatch(r"[0-9a-f]{64}", digests[0]) is not None
+                for digests in publication_digests.values()
+            )
+        ),
         "no_overlap_refusals": report.get("overlap_refusals") == 0,
         "no_unsettled_failures": report.get("failures_in_unsettled_slots") == {},
         "current_authenticated_publication": (
@@ -350,6 +378,12 @@ def runtime_acceptance(report):
             and exact_window
             and type(publication.get("slot")) is int
             and publication["slot"] == last_slot
+        ),
+        "final_publication_journal_bound": (
+            exact_window
+            and type(publication.get("publication_sha256")) is str
+            and publication_digests.get(str(last_slot))
+            == [publication["publication_sha256"]]
         ),
         "fresh_publication": (
             type(publication.get("age_seconds")) is int
@@ -417,12 +451,14 @@ def main():
     else:
         report["failures_in_unsettled_slots"] = {}
     try:
-        publication = json.loads(trusted_file(
+        publication_bytes = trusted_file(
             Path("/var/lib/hope-synth-runtime/current.json"), LIMIT
-        ))
+        )
+        publication = json.loads(publication_bytes)
     except (OSError, ValueError):
+        publication_bytes = None
         publication = {}
-    report["publication"] = publication_status(publication, now)
+    report["publication"] = publication_status(publication, now, publication_bytes)
     sql = """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
       SELECT coalesce(json_agg(row_to_json(i)), '[]') FROM
         (SELECT oid::bigint AS oid, datname AS name, pg_get_userbyid(datdba) AS owner,

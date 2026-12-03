@@ -52,8 +52,13 @@ def publication():
     }
 
 
+def publication_bytes(value):
+    return (json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n").encode()
+
+
 def test_complete_publication_integrity_is_reported():
-    result = publication_status(publication(), NOW)
+    value = publication()
+    result = publication_status(value, NOW, publication_bytes(value))
 
     assert result["integrity_valid"] is result["digest_valid"] is True
     assert result["evidence_digest_valid"] is True
@@ -61,6 +66,7 @@ def test_complete_publication_integrity_is_reported():
     assert result["metrics_bound"] is True
     assert result["identity_valid"] is result["time_valid"] is True
     assert result["slot_time_valid"] is True
+    assert result["publication_sha256"] == hashlib.sha256(publication_bytes(value)).hexdigest()
     assert result["age_seconds"] == 30
 
 
@@ -136,7 +142,7 @@ def test_any_untrusted_publication_component_fails_closed(mutate, failed_field):
     if failed_field == "metrics_bound":
         value["metrics_sha256"] = hashlib.sha256(value["metrics"].encode()).hexdigest()
 
-    result = publication_status(value, NOW)
+    result = publication_status(value, NOW, publication_bytes(value))
 
     assert result[failed_field] is False
     assert result["integrity_valid"] is result["digest_valid"] is False
@@ -149,7 +155,9 @@ def test_malformed_publication_never_crashes_operator_report():
     assert result["age_seconds"] is None
 
 
-def test_refresh_binds_slot_and_start_to_one_clock_sample(tmp_path, monkeypatch):
+def test_refresh_binds_slot_and_start_to_one_clock_sample(
+    tmp_path, monkeypatch, capsys
+):
     sampled = NOW + 299.75
 
     class Lifecycle:
@@ -168,8 +176,12 @@ def test_refresh_binds_slot_and_start_to_one_clock_sample(tmp_path, monkeypatch)
     assert runtime.refresh(args) == 0
 
     result = json.loads((tmp_path / "current.json").read_text())
+    event = json.loads(capsys.readouterr().out)
     assert result["slot"] == int(sampled) // runtime.SLOT_SECONDS
     assert datetime.fromisoformat(result["research_started_at"]).timestamp() == sampled
+    assert event["publication_sha256"] == hashlib.sha256(
+        (tmp_path / "current.json").read_bytes()
+    ).hexdigest()
 
 
 def database(name, owner="hope_synth_runner", oid=10, size=8192, connections=0):
@@ -299,6 +311,7 @@ def test_inventory_baseline_requires_exact_canonical_identity_digest():
 
 
 def acceptable_runtime():
+    publication_sha256 = "a" * 64
     return {
         "first_slot": 100,
         "last_due_slot": 387,
@@ -310,7 +323,13 @@ def acceptable_runtime():
         "duplicate_publications": 0,
         "overlap_refusals": 0,
         "failures_in_unsettled_slots": {},
-        "publication": {"state": "CURRENT", "slot": 387, "integrity_valid": True, "age_seconds": 30},
+        "publication": {
+            "state": "CURRENT", "slot": 387, "integrity_valid": True,
+            "age_seconds": 30, "publication_sha256": publication_sha256,
+        },
+        "publication_sha256_by_slot": {
+            str(slot): [publication_sha256] for slot in range(100, 388)
+        },
         "database_growth_bytes": 0,
         "disk_growth_kib": 0,
         "inventory_topology_valid": True,
@@ -373,6 +392,30 @@ def test_runtime_acceptance_rejects_missing_or_malformed_evidence():
 
     assert result["status"] == "FAIL_CLOSED"
     assert not any(result["checks"].values())
+
+
+@pytest.mark.parametrize("journal", [None, [], {}, {"387": []}, {"387": ["b" * 64]}])
+def test_acceptance_requires_one_digest_for_every_scheduled_publication(journal):
+    report = acceptable_runtime()
+    if journal is None:
+        del report["publication_sha256_by_slot"]
+    else:
+        report["publication_sha256_by_slot"] = journal
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_slot_has_publication_digest" in result["failed_checks"]
+
+
+def test_acceptance_binds_final_publication_bytes_to_final_journal_event():
+    report = acceptable_runtime()
+    report["publication_sha256_by_slot"]["387"] = ["b" * 64]
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "final_publication_journal_bound" in result["failed_checks"]
 
 @pytest.mark.parametrize("field,check", [
     ("database_growth_bytes", "no_database_growth"),
