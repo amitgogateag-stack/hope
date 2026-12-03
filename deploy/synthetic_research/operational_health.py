@@ -10,6 +10,8 @@ import re
 import subprocess
 import time
 
+from runtime import LIMIT, SOURCE, TESTED, trusted_file
+
 UNIT = "hope-synthetic-research-refresh.service"
 CONTROL = "hope_research_fixture_control"
 DROP_ERROR = re.compile(r'^E\s+\[SQL: DROP DATABASE "(hope_lab_chain_[0-9a-f]{32})" WITH \(FORCE\)\]$')
@@ -91,6 +93,69 @@ def summarize(entries, first, last):
     }
 
 
+def publication_status(publication, now):
+    """Authenticate the complete browser publication without trusting its fields."""
+    if type(publication) is not dict:
+        publication = {}
+    result = {
+        key: publication.get(key) for key in ("state", "slot", "source", "tested")
+    }
+    evidence = publication.get("evidence")
+    evidence_sha = publication.get("sha256")
+    metrics = publication.get("metrics")
+    metrics_sha = publication.get("metrics_sha256")
+    evidence_valid = (
+        type(evidence) is str
+        and type(evidence_sha) is str
+        and re.fullmatch(r"[0-9a-f]{64}", evidence_sha) is not None
+        and hashlib.sha256(evidence.encode()).hexdigest() == evidence_sha
+    )
+    metrics_valid = (
+        type(metrics) is str
+        and type(metrics_sha) is str
+        and re.fullmatch(r"[0-9a-f]{64}", metrics_sha) is not None
+        and hashlib.sha256(metrics.encode()).hexdigest() == metrics_sha
+    )
+    try:
+        metrics_document = json.loads(metrics) if type(metrics) is str else None
+    except ValueError:
+        metrics_document = None
+    metrics_bound = (
+        type(metrics_document) is dict
+        and metrics_document.get("evidence_sha256") == evidence_sha
+        and type(metrics_document.get("cases")) is dict
+    )
+    finished = publication.get("research_finished_at")
+    try:
+        finished_epoch = datetime.fromisoformat(finished).timestamp()
+    except (TypeError, ValueError):
+        finished_epoch = None
+    time_valid = finished_epoch is not None and finished_epoch <= now
+    identity_valid = (
+        publication.get("source") == SOURCE
+        and publication.get("tested") == TESTED
+        and publication.get("state") in {"CURRENT", "FAILED"}
+        and type(publication.get("slot")) is int
+        and publication["slot"] >= 0
+    )
+    integrity_valid = all(
+        (evidence_valid, metrics_valid, metrics_bound, time_valid, identity_valid)
+    )
+    result.update(
+        age_seconds=round(now - finished_epoch) if time_valid else None,
+        evidence_digest_valid=evidence_valid,
+        metrics_digest_valid=metrics_valid,
+        metrics_bound=metrics_bound,
+        identity_valid=identity_valid,
+        time_valid=time_valid,
+        integrity_valid=integrity_valid,
+        # Retain the original field name, but make it represent the complete
+        # publication rather than an evidence-only false positive.
+        digest_valid=integrity_valid,
+    )
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--first-slot", type=int, required=True)
@@ -111,17 +176,12 @@ def main():
     else:
         report["failures_in_unsettled_slots"] = {}
     try:
-        publication = json.loads(Path("/var/lib/hope-synth-runtime/current.json").read_bytes())
-    except FileNotFoundError:
+        publication = json.loads(trusted_file(
+            Path("/var/lib/hope-synth-runtime/current.json"), LIMIT
+        ))
+    except (OSError, ValueError):
         publication = {}
-    finished = publication.get("research_finished_at")
-    evidence = publication.get("evidence")
-    report["publication"] = {key: publication.get(key) for key in ("state", "slot", "source")}
-    report["publication"].update(
-        age_seconds=round(now - datetime.fromisoformat(finished).timestamp()) if finished else None,
-        digest_valid=(hashlib.sha256(evidence.encode()).hexdigest() == publication.get("sha256"))
-        if isinstance(evidence, str) else None,
-    )
+    report["publication"] = publication_status(publication, now)
     sql = """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
       SELECT coalesce(json_agg(row_to_json(i)), '[]') FROM
         (SELECT datname AS name, pg_get_userbyid(datdba) AS owner, pg_database_size(oid) AS bytes,
