@@ -1,0 +1,4 @@
+CREATE ROLE hope_synth_next_runner LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE DATABASE hope_research_fixture_control OWNER hope_synth_next_dbo;
+REVOKE ALL ON DATABASE hope_research_fixture_control FROM PUBLIC;
+GRANT CONNECT ON DATABASE hope_research_fixture_control TO hope_synth_next_runner;

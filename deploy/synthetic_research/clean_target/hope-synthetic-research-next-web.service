@@ -1,0 +1,28 @@
+[Unit]
+Description=HOPE synthetic research loopback dashboard
+
+[Service]
+Type=simple
+User=hope-synth-next-web
+Group=hope-synth-next-preview
+ExecStart=/opt/hope-synth-runtime-next/current/venv/bin/python -I -B /opt/hope-synth-runtime-next/current/overlay/runtime.py serve --state /var/lib/hope-synth-runtime-next
+ExecStartPost=/opt/hope-synth-runtime-next/current/venv/bin/python -I -B /opt/hope-synth-runtime-next/current/overlay/wait_for_web.py
+TimeoutStartSec=40
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/opt/hope -/opt/hope-dashboard-preview-20261122 -/opt/hope-operations -/opt/hope-synth-runtime -/run/hope-synthetic-postgres -/run/hope-synthetic-postgres-next -/run/postgresql -/var/lib/hope-synth-postgres -/var/lib/hope-synth-postgres-next -/var/lib/hope-synth-runtime -/var/lib/pgsql
+MemoryMax=96M
+TasksMax=12

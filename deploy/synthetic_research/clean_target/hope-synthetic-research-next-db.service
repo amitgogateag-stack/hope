@@ -1,0 +1,31 @@
+[Unit]
+Description=HOPE dedicated synthetic research PostgreSQL cluster
+
+[Service]
+Type=simple
+User=hope-synth-next-db
+Group=hope-synth-next-socket
+RuntimeDirectory=hope-synthetic-postgres-next
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/postgres -D /var/lib/hope-synth-postgres-next -c config_file=/opt/hope-synth-runtime-next/current/overlay/postgresql.conf
+ExecStartPost=/usr/bin/python3.13 -I -B /opt/hope-synth-runtime-next/current/overlay/wait_for_database.py
+TimeoutStartSec=40
+ExecStop=/usr/bin/pg_ctl -D /var/lib/hope-synth-postgres-next -m fast -w stop
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/hope-synth-postgres-next /run/hope-synthetic-postgres-next
+InaccessiblePaths=-/opt/hope -/opt/hope-dashboard-preview-20261122 -/opt/hope-operations -/opt/hope-synth-runtime -/run/hope-synthetic-postgres -/run/postgresql -/var/lib/hope-synth-postgres -/var/lib/hope-synth-runtime -/var/lib/hope-synth-runtime-next -/var/lib/pgsql
+MemoryMax=768M
+TasksMax=40
+CPUQuota=100%
