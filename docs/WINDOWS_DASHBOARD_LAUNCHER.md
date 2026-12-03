@@ -1,0 +1,47 @@
+# Windows dashboard launcher
+
+`tools/windows/Start-HopeDashboard.ps1` opens a loopback-only AWS Systems
+Manager port-forwarding session. It performs read-only identity checks before
+starting the session and does not install, deploy, restart or modify anything
+on the instance.
+
+First verify the current AWS login and exact online managed node without
+opening a tunnel:
+
+```powershell
+PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
+  -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
+  -CheckOnly
+```
+
+Then open the dashboard after independently confirming the deployed service's
+loopback port from the current release evidence:
+
+```powershell
+PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
+  -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
+  -ExpectedPageSha256 <approved-lowercase-index-sha256> `
+  -ExpectedSourceCommit <approved-source-commit> `
+  -ExpectedTestedCommit <approved-tested-commit>
+```
+
+Use `-Profile <aws-profile>` when the approved AWS session is profile-scoped,
+`-LocalPort <port>` when 18795 is already occupied, or `-NoBrowser` to print
+the local URL without opening it. Keep the PowerShell window open while using
+the dashboard. Closing it terminates the local SSM process.
+
+Tunnel mode requires the exact lowercase SHA-256 of the approved served index
+bytes. Before opening a browser the launcher requires HTTP 200, refuses
+redirects, requires `text/html`, hashes the response bytes and compares them to
+that value. A reachable unrelated or stale page therefore does not pass.
+
+The launcher also authenticates `/current.json` before opening the browser. It
+requires the approved source and tested commit identities, a `CURRENT`
+publication no older than 390 seconds, matching evidence and metrics digests,
+an evidence-bound metrics document, and the exact six India/USA synthetic LAB
+receipt names. The maximum age can be reduced with
+`-MaximumPublicationAgeSeconds`; it cannot be raised above 900 seconds.
+
+The launcher never treats a reachable page as release qualification. Snapshot
+provenance, synthetic-runtime acceptance, independent admission, PAPER and
+LIVE gates remain separate.
