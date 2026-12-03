@@ -122,6 +122,16 @@ _CANONICAL_COLUMN_TYPES: dict[str, dict[str, str]] = {
     },
 }
 
+_CANONICAL_NULLABLE_COLUMNS = frozenset(
+    {
+        ("identity_mappings", "canonical_instrument_id"),
+        ("universe_members", "valid_from"),
+        ("universe_members", "valid_to"),
+        ("market_bars", "effective_time"),
+        ("market_data_coverage_manifests", "universe_version_id"),
+    }
+)
+
 _EXPLORATORY_TABLES = frozenset({"source_batches", "daily_bars"})
 
 
@@ -187,6 +197,33 @@ def _invalid_column_types(
     return invalid
 
 
+def _invalid_column_nullability(
+    rows: Iterable[tuple[object, object, object]],
+) -> dict[str, dict[str, dict[str, str]]]:
+    invalid: dict[str, dict[str, dict[str, str]]] = {}
+    for table, column, actual_nullable in rows:
+        if (
+            type(table) is not str
+            or type(column) is not str
+            or table not in _CANONICAL_COLUMNS
+            or column not in _CANONICAL_COLUMNS[table]
+        ):
+            continue
+        expected_nullable = (
+            "YES" if (table, column) in _CANONICAL_NULLABLE_COLUMNS else "NO"
+        )
+        if actual_nullable != expected_nullable:
+            invalid.setdefault(table, {})[column] = {
+                "expected": expected_nullable,
+                "actual": (
+                    actual_nullable
+                    if type(actual_nullable) is str
+                    else "INVALID"
+                ),
+            }
+    return invalid
+
+
 def inspect_market_lab_compatibility(
     connection: Connection,
     *,
@@ -234,16 +271,26 @@ def inspect_market_lab_compatibility(
     names = tuple(_CANONICAL_COLUMNS) + tuple(sorted(_EXPLORATORY_TABLES))
     column_rows = connection.execute(
         text(
-            "SELECT table_name, column_name, udt_name FROM information_schema.columns "
+            "SELECT table_name, column_name, udt_name, is_nullable "
+            "FROM information_schema.columns "
             "WHERE table_schema='public' AND table_name = ANY(:table_names) "
             "ORDER BY table_name,column_name"
         ),
         {"table_names": list(names)},
     ).all()
-    missing = _missing_columns((table, column) for table, column, _ in column_rows)
-    invalid_types = _invalid_column_types(column_rows)
+    missing = _missing_columns(
+        (table, column) for table, column, _, _ in column_rows
+    )
+    invalid_types = _invalid_column_types(
+        (table, column, udt_name)
+        for table, column, udt_name, _ in column_rows
+    )
+    invalid_nullability = _invalid_column_nullability(
+        (table, column, nullable)
+        for table, column, _, nullable in column_rows
+    )
     observed_tables = {
-        table for table, _, _ in column_rows if type(table) is str
+        table for table, _, _, _ in column_rows if type(table) is str
     }
 
     migration_state = "ABSENT"
@@ -271,7 +318,12 @@ def inspect_market_lab_compatibility(
             migration_state = "INVALID"
             migration_error = str(error)
 
-    compatible = not missing and not invalid_types and migration_state == "EXACT"
+    compatible = (
+        not missing
+        and not invalid_types
+        and not invalid_nullability
+        and migration_state == "EXACT"
+    )
     (
         permission_evaluated,
         permission_granted,
@@ -292,6 +344,8 @@ def inspect_market_lab_compatibility(
         reasons.append("CANONICAL_COLUMNS_MISSING")
     if invalid_types:
         reasons.append("CANONICAL_COLUMN_TYPES_INVALID")
+    if invalid_nullability:
+        reasons.append("CANONICAL_COLUMN_NULLABILITY_INVALID")
     if migration_state != "EXACT":
         reasons.append("CANONICAL_MIGRATION_HISTORY_NOT_EXACT")
     if observed_tables & _EXPLORATORY_TABLES:
@@ -302,7 +356,7 @@ def inspect_market_lab_compatibility(
         reasons.append("PROVIDER_PERMISSION_NOT_GRANTED")
 
     return {
-        "schema": "hope.market-lab-compatibility.v3",
+        "schema": "hope.market-lab-compatibility.v4",
         "generated_at": generated_at.astimezone(UTC).isoformat(),
         "database_name": actual_database_name,
         "database_principal": database_principal,
@@ -312,6 +366,7 @@ def inspect_market_lab_compatibility(
         "ingestion_ready": ingestion_ready,
         "missing_columns": missing,
         "invalid_column_types": invalid_types,
+        "invalid_column_nullability": invalid_nullability,
         "migration_history": {
             "state": migration_state,
             "applied_count": applied_count,

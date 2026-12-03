@@ -152,7 +152,10 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
 
     with lab_engine.begin() as connection:
         connection.execute(
-            text("ALTER TABLE datasets ALTER COLUMN source TYPE varchar(32)")
+            text(
+                "ALTER TABLE datasets ALTER COLUMN source TYPE varchar(32), "
+                "ALTER COLUMN source DROP NOT NULL"
+            )
         )
 
     with lab_engine.connect() as connection:
@@ -171,7 +174,13 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 "source": {"expected": "text", "actual": "varchar"},
             }
         }
+        assert wrong_type["invalid_column_nullability"] == {
+            "datasets": {
+                "source": {"expected": "NO", "actual": "YES"},
+            }
+        }
         assert "CANONICAL_COLUMN_TYPES_INVALID" in wrong_type["reasons"]
+        assert "CANONICAL_COLUMN_NULLABILITY_INVALID" in wrong_type["reasons"]
 
     with lab_engine.connect() as connection:
         with connection.begin(), pytest.raises(

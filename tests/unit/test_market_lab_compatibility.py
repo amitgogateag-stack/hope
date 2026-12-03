@@ -3,6 +3,8 @@ from __future__ import annotations
 from hope.application.market_data.lab_compatibility import (
     _CANONICAL_COLUMNS,
     _CANONICAL_COLUMN_TYPES,
+    _CANONICAL_NULLABLE_COLUMNS,
+    _invalid_column_nullability,
     _invalid_column_types,
     _missing_columns,
 )
@@ -13,6 +15,10 @@ def test_type_contract_covers_every_required_canonical_column():
         table: frozenset(columns)
         for table, columns in _CANONICAL_COLUMN_TYPES.items()
     } == _CANONICAL_COLUMNS
+    assert all(
+        table in _CANONICAL_COLUMNS and column in _CANONICAL_COLUMNS[table]
+        for table, column in _CANONICAL_NULLABLE_COLUMNS
+    )
 
 
 def test_missing_columns_requires_every_canonical_ingestion_relation():
@@ -88,5 +94,23 @@ def test_wrong_canonical_column_types_are_bounded_and_fail_closed():
         },
         "market_bars": {
             "close": {"expected": "numeric", "actual": "float8"},
+        },
+    }
+
+
+def test_wrong_canonical_nullability_is_bounded_and_fail_closed():
+    assert _invalid_column_nullability(
+        [
+            ("datasets", "source", "YES"),
+            ("market_bars", "effective_time", "NO"),
+            ("market_bars", "close", "NO"),
+            ("daily_bars", "close", "YES"),
+        ]
+    ) == {
+        "datasets": {
+            "source": {"expected": "NO", "actual": "YES"},
+        },
+        "market_bars": {
+            "effective_time": {"expected": "YES", "actual": "NO"},
         },
     }
