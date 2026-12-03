@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import inspect
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from hope.application.market_data.lab_compatibility import (
     _evaluate_provider_permission,
+    inspect_market_lab_compatibility,
 )
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.storage_authorization import (
@@ -13,6 +15,12 @@ from hope.infrastructure.market_data.storage_authorization import (
 )
 
 T0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+def test_compatibility_probe_exposes_no_caller_controlled_permission_clock():
+    assert "permission_evaluated_at" not in inspect.signature(
+        inspect_market_lab_compatibility
+    ).parameters
 
 
 def _evidence(source: str) -> MarketDataFileEvidence:

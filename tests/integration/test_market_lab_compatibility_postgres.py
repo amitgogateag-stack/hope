@@ -116,7 +116,6 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 migrations_dir=migrations_dir,
                 storage_authorization=authorization,
                 provider_evidence=evidence,
-                permission_evaluated_at=evaluated_at,
             )
         assert authorized["schema_ready"] is True
         assert authorized["provider_permission_evaluated"] is True
@@ -124,6 +123,32 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
         assert authorized["provider_permission_reason"] is None
         assert authorized["ingestion_ready"] is True
         assert authorized["provider_payload_read"] is False
+
+        expired = MarketDataStorageAuthorization(
+            source=source,
+            provider_contract_sha256="b" * 64,
+            decision_receipt_sha256="d" * 64,
+            permission_state="GRANTED",
+            usage_scope="RESEARCH_STORAGE",
+            valid_from=evaluated_at - timedelta(days=2),
+            valid_until=evaluated_at - timedelta(microseconds=1),
+            retain_until=evaluated_at - timedelta(microseconds=1),
+            display_permitted=False,
+        )
+        with connection.begin():
+            expired_report = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+                storage_authorization=expired,
+                provider_evidence=evidence,
+            )
+        assert expired_report["schema_ready"] is True
+        assert expired_report["provider_permission_state"] == "DENIED"
+        assert expired_report["provider_permission_reason"] == (
+            "MARKET_DATA_STORAGE_AUTHORIZATION_NOT_CURRENT"
+        )
+        assert expired_report["ingestion_ready"] is False
 
     with lab_engine.connect() as connection:
         with connection.begin(), pytest.raises(
