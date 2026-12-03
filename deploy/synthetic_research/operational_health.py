@@ -33,6 +33,7 @@ def summarize(entries, first, last):
     latest = None
     lifecycle = Counter()
     lifecycle_by_database = {}
+    created_oids = {}
     invocations = {}
     overlap = 0
     for row in entries:
@@ -64,6 +65,9 @@ def summarize(entries, first, last):
             database = event.get("database")
             if action and isinstance(database, str):
                 lifecycle_by_database[database] = {"event": action, "invocation": invocation}
+                oid = event.get("oid")
+                if action == "CREATED" and type(oid) is int and oid > 0:
+                    created_oids[(invocation, database)] = oid
         db = DROP_ERROR.fullmatch(message)
         if db:
             attempt["failed_drop"] = db.group(1)
@@ -97,6 +101,13 @@ def summarize(entries, first, last):
             if last_event["invocation"] in failed
             and last_event["event"] in {"RESERVED", "CREATED", "CLEANUP_FAILED"}
         ),
+        "tracked_interrupted_database_oids": {
+            name: created_oids[(last_event["invocation"], name)]
+            for name, last_event in sorted(lifecycle_by_database.items())
+            if last_event["invocation"] in failed
+            and last_event["event"] in {"CREATED", "CLEANUP_FAILED"}
+            and (last_event["invocation"], name) in created_oids
+        },
     }
 
 
@@ -173,6 +184,9 @@ def inventory_status(catalog, proven):
             type(row) is dict
             and type(row.get("name")) is str
             and type(row.get("owner")) is str
+            and type(row.get("oid")) is int
+            and not isinstance(row.get("oid"), bool)
+            and row["oid"] > 0
             and type(row.get("bytes")) is int
             and not isinstance(row.get("bytes"), bool)
             and row["bytes"] >= 0
@@ -184,7 +198,7 @@ def inventory_status(catalog, proven):
             invalid_rows.append(index)
             continue
         normalized.append({
-            "name": row["name"], "owner": row["owner"],
+            "name": row["name"], "owner": row["owner"], "oid": row["oid"],
             "bytes": row["bytes"], "connections": row["connections"],
         })
     normalized.sort(key=lambda row: row["name"])
@@ -199,12 +213,27 @@ def inventory_status(catalog, proven):
         if row["name"] in expected_names and row["owner"] != RUNNER
     ]
     connected = [row["name"] for row in temporary if row["connections"]]
-    confirmed = [
+    correlated = [
         row["name"] for row in temporary
         if row["name"] in proven and row["owner"] == RUNNER and row["connections"] == 0
     ]
+    confirmed = [
+        row["name"] for row in temporary
+        if row["name"] in correlated and type(proven[row["name"]]) is int
+        and row["oid"] == proven[row["name"]]
+    ]
+    name_only = [
+        row["name"] for row in temporary
+        if row["name"] in correlated and proven[row["name"]] is None
+    ]
+    oid_mismatches = [
+        row["name"] for row in temporary
+        if row["name"] in correlated and type(proven[row["name"]]) is int
+        and row["oid"] != proven[row["name"]]
+    ]
     identity = json.dumps(
-        [{"name": row["name"], "owner": row["owner"]} for row in normalized],
+        [{"name": row["name"], "owner": row["owner"], "oid": row["oid"]}
+         for row in normalized],
         sort_keys=True, separators=(",", ":"),
     )
     state = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
@@ -224,6 +253,8 @@ def inventory_status(catalog, proven):
         "temporary_name_count": len(temporary),
         "confirmed_orphan_count": len(confirmed),
         "confirmed_orphans": confirmed,
+        "name_correlated_orphan_candidates": name_only,
+        "orphan_oid_mismatches": oid_mismatches,
         "unclassified_temporary_names": [
             row["name"] for row in temporary if row["name"] not in confirmed
         ],
@@ -262,7 +293,8 @@ def main():
     report["publication"] = publication_status(publication, now)
     sql = """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
       SELECT coalesce(json_agg(row_to_json(i)), '[]') FROM
-        (SELECT datname AS name, pg_get_userbyid(datdba) AS owner, pg_database_size(oid) AS bytes,
+        (SELECT oid::bigint AS oid, datname AS name, pg_get_userbyid(datdba) AS owner,
+          pg_database_size(oid) AS bytes,
           (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()) AS connections
          FROM pg_database d WHERE left(datname,5)='hope_') i;
       ROLLBACK;"""
@@ -271,9 +303,13 @@ def main():
         "-h", "/run/hope-synthetic-postgres", "-p", "55438", "-U", "hope_synth_runner", "-d", CONTROL,
         "-c", sql,
     ))
-    proven = {entry.get("failed_drop") for entry in
-              (*report["failures"].values(), *report["failures_in_unsettled_slots"].values())}
-    proven.update(report["tracked_interrupted_databases"])
+    proven = {
+        entry["failed_drop"]: None for entry in
+        (*report["failures"].values(), *report["failures_in_unsettled_slots"].values())
+        if type(entry.get("failed_drop")) is str
+    }
+    proven.update({name: None for name in report["tracked_interrupted_databases"]})
+    proven.update(report["tracked_interrupted_database_oids"])
     inventory = inventory_status(catalog, proven)
     disk = int(command("du", "-sk", "/var/lib/hope-synth-postgres").split()[0])
     report.update(

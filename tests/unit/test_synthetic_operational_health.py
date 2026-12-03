@@ -12,7 +12,12 @@ import pytest
 OVERLAY = Path(__file__).parents[2] / "deploy" / "synthetic_research"
 sys.path.insert(0, str(OVERLAY))
 
-from operational_health import RECEIPTS, inventory_status, publication_status  # noqa: E402
+from operational_health import (  # noqa: E402
+    RECEIPTS,
+    inventory_status,
+    publication_status,
+    summarize,
+)
 from runtime import SOURCE, TESTED  # noqa: E402
 
 
@@ -101,30 +106,58 @@ def test_malformed_publication_never_crashes_operator_report():
     assert result["age_seconds"] is None
 
 
-def database(name, owner="hope_synth_runner", size=8192, connections=0):
-    return {"name": name, "owner": owner, "bytes": size, "connections": connections}
+def database(name, owner="hope_synth_runner", oid=10, size=8192, connections=0):
+    return {
+        "name": name, "owner": owner, "oid": oid,
+        "bytes": size, "connections": connections,
+    }
 
 
 def test_inventory_correlates_only_proven_idle_owned_orphans():
     proven = "hope_lab_chain_" + "1" * 32
     active = "hope_lab_chain_" + "2" * 32
     unknown = "hope_lab_chain_" + "3" * 32
+    legacy = "hope_lab_chain_" + "4" * 32
+    replaced = "hope_lab_chain_" + "5" * 32
     result = inventory_status([
-        database("hope_research_fixture_control", size=16384),
-        database(proven),
-        database(active, connections=1),
-        database(unknown),
-    ], {proven, active})
+        database("hope_research_fixture_control", oid=1, size=16384),
+        database(proven, oid=41),
+        database(active, oid=42, connections=1),
+        database(unknown, oid=43),
+        database(legacy, oid=44),
+        database(replaced, oid=55),
+    ], {proven: 41, active: 42, legacy: None, replaced: 54})
 
     assert result["inventory_topology_valid"] is True
     assert result["control_database_count"] == 1
-    assert result["temporary_name_count"] == 3
+    assert result["temporary_name_count"] == 5
     assert result["confirmed_orphans"] == [proven]
     assert result["connected_temporary_names"] == [active]
-    assert result["unclassified_temporary_names"] == [active, unknown]
-    assert result["database_bytes"] == 40960
+    assert result["name_correlated_orphan_candidates"] == [legacy]
+    assert result["orphan_oid_mismatches"] == [replaced]
+    assert result["unclassified_temporary_names"] == [active, unknown, legacy, replaced]
+    assert result["database_bytes"] == 57344
     assert len(result["inventory_identity_sha256"]) == 64
     assert len(result["inventory_state_sha256"]) == 64
+
+
+def test_failed_lifecycle_preserves_created_database_oid_evidence():
+    name = "hope_lab_chain_" + "6" * 32
+    invocation = "invocation-1"
+    timestamp = str(10 * 300 * 1_000_000)
+    entries = [
+        {"MESSAGE": json.dumps({"lifecycle": "CREATED", "database": name, "oid": 77}),
+         "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({"lifecycle": "CLEANUP_FAILED", "database": name}),
+         "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({"state": "FAILED", "slot": 10, "code": "TEST"}),
+         "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["tracked_interrupted_databases"] == [name]
+    assert result["tracked_interrupted_database_oids"] == {name: 77}
 
 
 @pytest.mark.parametrize(
@@ -144,7 +177,7 @@ def test_inventory_correlates_only_proven_idle_owned_orphans():
     ],
 )
 def test_inventory_topology_anomalies_fail_closed(catalog, field, value):
-    result = inventory_status(catalog, set())
+    result = inventory_status(catalog, {})
 
     assert result["inventory_topology_valid"] is False
     assert result[field] == value
@@ -153,11 +186,13 @@ def test_inventory_topology_anomalies_fail_closed(catalog, field, value):
 def test_inventory_digests_are_order_independent_but_state_sensitive():
     control = database("hope_research_fixture_control")
     temporary = database("hope_lab_chain_" + "a" * 32)
-    forward = inventory_status([control, temporary], set())
-    reverse = inventory_status([temporary, control], set())
-    changed = inventory_status([control, {**temporary, "bytes": 16384}], set())
+    forward = inventory_status([control, temporary], {})
+    reverse = inventory_status([temporary, control], {})
+    changed = inventory_status([control, {**temporary, "bytes": 16384}], {})
+    replaced = inventory_status([control, {**temporary, "oid": 11}], {})
 
     assert forward["inventory_identity_sha256"] == reverse["inventory_identity_sha256"]
     assert forward["inventory_state_sha256"] == reverse["inventory_state_sha256"]
     assert forward["inventory_identity_sha256"] == changed["inventory_identity_sha256"]
     assert forward["inventory_state_sha256"] != changed["inventory_state_sha256"]
+    assert forward["inventory_identity_sha256"] != replaced["inventory_identity_sha256"]
