@@ -150,6 +150,29 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
         )
         assert expired_report["ingestion_ready"] is False
 
+    with lab_engine.begin() as connection:
+        connection.execute(
+            text("ALTER TABLE datasets ALTER COLUMN source TYPE varchar(32)")
+        )
+
+    with lab_engine.connect() as connection:
+        with connection.begin():
+            wrong_type = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+            )
+        assert wrong_type["migration_history"]["state"] == "EXACT"
+        assert wrong_type["canonical_schema_compatible"] is False
+        assert wrong_type["schema_ready"] is False
+        assert wrong_type["ingestion_ready"] is False
+        assert wrong_type["invalid_column_types"] == {
+            "datasets": {
+                "source": {"expected": "text", "actual": "varchar"},
+            }
+        }
+        assert "CANONICAL_COLUMN_TYPES_INVALID" in wrong_type["reasons"]
+
     with lab_engine.connect() as connection:
         with connection.begin(), pytest.raises(
             ValueError, match="MARKET_DATA_LAB_DATABASE_IDENTITY_MISMATCH"

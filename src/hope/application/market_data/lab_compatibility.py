@@ -63,6 +63,65 @@ _CANONICAL_COLUMNS: dict[str, frozenset[str]] = {
     ),
 }
 
+_CANONICAL_COLUMN_TYPES: dict[str, dict[str, str]] = {
+    "instruments": {
+        "instrument_id": "uuid",
+        "canonical_symbol": "text",
+        "exchange": "text",
+        "status": "text",
+    },
+    "identity_mappings": {
+        "source_symbol": "text",
+        "canonical_instrument_id": "uuid",
+        "status": "text",
+    },
+    "datasets": {
+        "dataset_id": "uuid",
+        "name": "text",
+        "source": "text",
+        "pit_certified": "bool",
+    },
+    "dataset_versions": {
+        "dataset_version_id": "uuid",
+        "dataset_id": "uuid",
+        "version": "text",
+        "vintage_label": "text",
+        "immutable": "bool",
+    },
+    "universes": {"universe_id": "uuid", "name": "text"},
+    "universe_versions": {
+        "universe_version_id": "uuid",
+        "universe_id": "uuid",
+        "version": "text",
+        "pit_certified": "bool",
+    },
+    "universe_members": {
+        "universe_version_id": "uuid",
+        "instrument_id": "uuid",
+        "valid_from": "timestamptz",
+        "valid_to": "timestamptz",
+    },
+    "market_bars": {
+        "dataset_version_id": "uuid",
+        "instrument_id": "uuid",
+        "event_time": "timestamptz",
+        "available_time": "timestamptz",
+        "ingestion_time": "timestamptz",
+        "effective_time": "timestamptz",
+        "open": "numeric",
+        "high": "numeric",
+        "low": "numeric",
+        "close": "numeric",
+        "volume": "numeric",
+    },
+    "market_data_coverage_manifests": {
+        "dataset_version_id": "uuid",
+        "universe_version_id": "uuid",
+        "manifest": "jsonb",
+        "manifest_hash": "bpchar",
+    },
+}
+
 _EXPLORATORY_TABLES = frozenset({"source_batches", "daily_bars"})
 
 
@@ -105,6 +164,27 @@ def _missing_columns(rows: Iterable[tuple[object, object]]) -> dict[str, list[st
         for table, required in _CANONICAL_COLUMNS.items()
         if required - present[table]
     }
+
+
+def _invalid_column_types(
+    rows: Iterable[tuple[object, object, object]],
+) -> dict[str, dict[str, dict[str, str]]]:
+    invalid: dict[str, dict[str, dict[str, str]]] = {}
+    for table, column, actual_type in rows:
+        if (
+            type(table) is not str
+            or type(column) is not str
+            or table not in _CANONICAL_COLUMN_TYPES
+            or column not in _CANONICAL_COLUMN_TYPES[table]
+        ):
+            continue
+        expected_type = _CANONICAL_COLUMN_TYPES[table][column]
+        if actual_type != expected_type:
+            invalid.setdefault(table, {})[column] = {
+                "expected": expected_type,
+                "actual": actual_type if type(actual_type) is str else "INVALID",
+            }
+    return invalid
 
 
 def inspect_market_lab_compatibility(
@@ -154,15 +234,16 @@ def inspect_market_lab_compatibility(
     names = tuple(_CANONICAL_COLUMNS) + tuple(sorted(_EXPLORATORY_TABLES))
     column_rows = connection.execute(
         text(
-            "SELECT table_name, column_name FROM information_schema.columns "
+            "SELECT table_name, column_name, udt_name FROM information_schema.columns "
             "WHERE table_schema='public' AND table_name = ANY(:table_names) "
             "ORDER BY table_name,column_name"
         ),
         {"table_names": list(names)},
     ).all()
-    missing = _missing_columns(column_rows)
+    missing = _missing_columns((table, column) for table, column, _ in column_rows)
+    invalid_types = _invalid_column_types(column_rows)
     observed_tables = {
-        table for table, _ in column_rows if type(table) is str
+        table for table, _, _ in column_rows if type(table) is str
     }
 
     migration_state = "ABSENT"
@@ -190,7 +271,7 @@ def inspect_market_lab_compatibility(
             migration_state = "INVALID"
             migration_error = str(error)
 
-    compatible = not missing and migration_state == "EXACT"
+    compatible = not missing and not invalid_types and migration_state == "EXACT"
     (
         permission_evaluated,
         permission_granted,
@@ -209,6 +290,8 @@ def inspect_market_lab_compatibility(
     reasons: list[str] = []
     if missing:
         reasons.append("CANONICAL_COLUMNS_MISSING")
+    if invalid_types:
+        reasons.append("CANONICAL_COLUMN_TYPES_INVALID")
     if migration_state != "EXACT":
         reasons.append("CANONICAL_MIGRATION_HISTORY_NOT_EXACT")
     if observed_tables & _EXPLORATORY_TABLES:
@@ -219,7 +302,7 @@ def inspect_market_lab_compatibility(
         reasons.append("PROVIDER_PERMISSION_NOT_GRANTED")
 
     return {
-        "schema": "hope.market-lab-compatibility.v2",
+        "schema": "hope.market-lab-compatibility.v3",
         "generated_at": generated_at.astimezone(UTC).isoformat(),
         "database_name": actual_database_name,
         "database_principal": database_principal,
@@ -228,6 +311,7 @@ def inspect_market_lab_compatibility(
         "schema_ready": compatible,
         "ingestion_ready": ingestion_ready,
         "missing_columns": missing,
+        "invalid_column_types": invalid_types,
         "migration_history": {
             "state": migration_state,
             "applied_count": applied_count,

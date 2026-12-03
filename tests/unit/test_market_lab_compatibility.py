@@ -1,6 +1,18 @@
 from __future__ import annotations
 
-from hope.application.market_data.lab_compatibility import _missing_columns
+from hope.application.market_data.lab_compatibility import (
+    _CANONICAL_COLUMNS,
+    _CANONICAL_COLUMN_TYPES,
+    _invalid_column_types,
+    _missing_columns,
+)
+
+
+def test_type_contract_covers_every_required_canonical_column():
+    assert {
+        table: frozenset(columns)
+        for table, columns in _CANONICAL_COLUMN_TYPES.items()
+    } == _CANONICAL_COLUMNS
 
 
 def test_missing_columns_requires_every_canonical_ingestion_relation():
@@ -60,3 +72,21 @@ def test_exploratory_names_never_satisfy_canonical_contract():
     assert "datasets" in missing
     assert "market_bars" in missing
     assert "close" not in missing["market_bars"]
+
+
+def test_wrong_canonical_column_types_are_bounded_and_fail_closed():
+    assert _invalid_column_types(
+        [
+            ("datasets", "dataset_id", "uuid"),
+            ("datasets", "source", "varchar"),
+            ("market_bars", "close", "float8"),
+            ("daily_bars", "close", "numeric"),
+        ]
+    ) == {
+        "datasets": {
+            "source": {"expected": "text", "actual": "varchar"},
+        },
+        "market_bars": {
+            "close": {"expected": "numeric", "actual": "float8"},
+        },
+    }
