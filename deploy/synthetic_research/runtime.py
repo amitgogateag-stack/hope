@@ -182,11 +182,14 @@ def refresh(args):
             return 0
         path = state / "current.json"
         previous = read_publication(path) or {}
-        slot = int(time.time()) // SLOT_SECONDS
+        started_epoch = time.time()
+        slot = int(started_epoch) // SLOT_SECONDS
         if previous.get("slot", -1) >= slot:
             print('{"state":"ALREADY_CURRENT"}')
             return 0
-        started = timestamp()
+        # Derive the slot and its authenticated start timestamp from the same
+        # clock sample. This avoids a boundary race at each five-minute rollover.
+        started = datetime.fromtimestamp(started_epoch, UTC).isoformat()
         stage = "database_identity"
         try:
             url, postgres = probe_socket(args)

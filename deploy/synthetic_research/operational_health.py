@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import Path
@@ -154,21 +154,46 @@ def publication_status(publication, now):
         and type(metrics_document.get("cases")) is dict
         and set(metrics_document["cases"]) == RECEIPTS
     )
-    finished = publication.get("research_finished_at")
-    try:
-        finished_epoch = datetime.fromisoformat(finished).timestamp()
-    except (TypeError, ValueError):
-        finished_epoch = None
-    time_valid = finished_epoch is not None and finished_epoch <= now
+    def canonical_utc_epoch(value):
+        if type(value) is not str:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        # The runtime emits one canonical wire format. Reject naive timestamps,
+        # alternate offsets and equivalent-but-different encodings (for example
+        # ``Z``) so a publication cannot exploit local-time interpretation.
+        if parsed.tzinfo is not UTC or parsed.isoformat() != value:
+            return None
+        return parsed.timestamp()
+
+    started_epoch = canonical_utc_epoch(publication.get("research_started_at"))
+    finished_epoch = canonical_utc_epoch(publication.get("research_finished_at"))
+    time_valid = (
+        started_epoch is not None
+        and finished_epoch is not None
+        and 0 <= started_epoch <= finished_epoch <= now
+    )
+    slot = publication.get("slot")
+    slot_time_valid = (
+        time_valid
+        and type(slot) is int
+        and slot >= 0
+        and int(started_epoch) // 300 == slot
+    )
     identity_valid = (
         publication.get("source") == SOURCE
         and publication.get("tested") == TESTED
         and publication.get("state") in {"CURRENT", "FAILED"}
-        and type(publication.get("slot")) is int
-        and publication["slot"] >= 0
+        and type(slot) is int
+        and slot >= 0
     )
     integrity_valid = all(
-        (evidence_valid, metrics_valid, metrics_bound, time_valid, identity_valid)
+        (
+            evidence_valid, metrics_valid, metrics_bound, time_valid,
+            slot_time_valid, identity_valid,
+        )
     )
     result.update(
         age_seconds=round(now - finished_epoch) if time_valid else None,
@@ -177,6 +202,7 @@ def publication_status(publication, now):
         metrics_bound=metrics_bound,
         identity_valid=identity_valid,
         time_valid=time_valid,
+        slot_time_valid=slot_time_valid,
         integrity_valid=integrity_valid,
         # Retain the original field name, but make it represent the complete
         # publication rather than an evidence-only false positive.

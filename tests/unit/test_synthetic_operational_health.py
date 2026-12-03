@@ -3,8 +3,9 @@
 import hashlib
 import json
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,8 @@ import pytest
 OVERLAY = Path(__file__).parents[2] / "deploy" / "synthetic_research"
 sys.path.insert(0, str(OVERLAY))
 
+import database_lifecycle  # noqa: E402
+import runtime  # noqa: E402
 from operational_health import (  # noqa: E402
     RECEIPTS,
     inventory_baseline_status,
@@ -34,11 +37,13 @@ def publication():
         separators=(",", ":"),
         sort_keys=True,
     )
+    started = NOW - 60
     return {
         "state": "CURRENT",
-        "slot": 1,
+        "slot": started // 300,
         "source": SOURCE,
         "tested": TESTED,
+        "research_started_at": datetime.fromtimestamp(started, UTC).isoformat(),
         "research_finished_at": datetime.fromtimestamp(NOW - 30, UTC).isoformat(),
         "evidence": evidence,
         "sha256": evidence_sha,
@@ -55,6 +60,7 @@ def test_complete_publication_integrity_is_reported():
     assert result["metrics_digest_valid"] is True
     assert result["metrics_bound"] is True
     assert result["identity_valid"] is result["time_valid"] is True
+    assert result["slot_time_valid"] is True
     assert result["age_seconds"] == 30
 
 
@@ -87,6 +93,41 @@ def test_complete_publication_integrity_is_reported():
         ),
         (lambda value: value.update(source="0" * 40), "identity_valid"),
         (lambda value: value.update(research_finished_at="not-a-time"), "time_valid"),
+        (lambda value: value.update(research_started_at="not-a-time"), "time_valid"),
+        (
+            lambda value: value.update(
+                research_started_at=value["research_started_at"].replace("+00:00", "Z")
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_started_at=datetime.fromtimestamp(NOW - 60).isoformat()
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_started_at=datetime.fromtimestamp(NOW - 60, UTC)
+                .astimezone(timezone(timedelta(hours=1)))
+                .isoformat()
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_started_at=datetime.fromtimestamp(NOW - 10, UTC).isoformat(),
+                research_finished_at=datetime.fromtimestamp(NOW - 30, UTC).isoformat(),
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_finished_at=datetime.fromtimestamp(NOW + 1, UTC).isoformat()
+            ),
+            "time_valid",
+        ),
+        (lambda value: value.update(slot=value["slot"] - 1), "slot_time_valid"),
     ],
 )
 def test_any_untrusted_publication_component_fails_closed(mutate, failed_field):
@@ -106,6 +147,29 @@ def test_malformed_publication_never_crashes_operator_report():
 
     assert result["integrity_valid"] is False
     assert result["age_seconds"] is None
+
+
+def test_refresh_binds_slot_and_start_to_one_clock_sample(tmp_path, monkeypatch):
+    sampled = NOW + 299.75
+
+    class Lifecycle:
+        def __init__(self, *_):
+            pass
+
+        def cleanup(self, **_):
+            pass
+
+    monkeypatch.setattr(runtime.time, "time", lambda: sampled)
+    monkeypatch.setattr(runtime, "probe_socket", lambda _: ("postgresql://fixture", "16"))
+    monkeypatch.setattr(runtime, "run_research", lambda *_: ("{}", "16", "{}"))
+    monkeypatch.setattr(database_lifecycle, "DatabaseLifecycle", Lifecycle)
+    args = SimpleNamespace(state=tmp_path, repo=tmp_path)
+
+    assert runtime.refresh(args) == 0
+
+    result = json.loads((tmp_path / "current.json").read_text())
+    assert result["slot"] == int(sampled) // runtime.SLOT_SECONDS
+    assert datetime.fromisoformat(result["research_started_at"]).timestamp() == sampled
 
 
 def database(name, owner="hope_synth_runner", oid=10, size=8192, connections=0):
