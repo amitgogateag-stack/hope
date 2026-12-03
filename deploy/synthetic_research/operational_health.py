@@ -1,0 +1,412 @@
+"""Operator-side read-only report for the dedicated synthetic service."""
+
+import argparse
+from collections import Counter
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from runtime import LIMIT, SOURCE, TESTED, trusted_file
+
+UNIT = "hope-synthetic-research-refresh.service"
+CONTROL = "hope_research_fixture_control"
+DROP_ERROR = re.compile(r'^E\s+\[SQL: DROP DATABASE "(hope_lab_chain_[0-9a-f]{32})" WITH \(FORCE\)\]$')
+RECEIPTS = {
+    f"SYNTHETIC_LAB_{market}_{scenario}.json"
+    for market in ("INDIA", "USA")
+    for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
+}
+TEMPORARY_DATABASE = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
+RUNNER = "hope_synth_runner"
+ACCEPTANCE_SLOTS = 288
+MAX_PUBLICATION_AGE_SECONDS = 390
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True, timeout=30)
+
+
+def summarize(entries, first, last):
+    published = Counter()
+    latest = None
+    lifecycle = Counter()
+    lifecycle_by_database = {}
+    created_oids = {}
+    invocations = {}
+    overlap = 0
+    for row in entries:
+        message = row.get("MESSAGE")
+        invocation = row.get("_SYSTEMD_INVOCATION_ID") or row.get("INVOCATION_ID")
+        if not isinstance(message, str) or not invocation:
+            continue
+        at = int(row["__REALTIME_TIMESTAMP"]) // 1_000_000
+        if not first <= at // 300 <= last:
+            continue
+        attempt = invocations.setdefault(invocation, {})
+        try:
+            event = json.loads(message)
+        except ValueError:
+            event = None
+        if isinstance(event, dict):
+            slot = event.get("slot", at // 300)
+            state = event.get("state")
+            if state == "CURRENT" and type(slot) is int and first <= slot <= last:
+                published[slot] += 1
+                latest = max(latest or at, at)
+            if state == "FAILED" and type(slot) is int:
+                attempt.update(slot=slot, reason=event.get("code"), stage=event.get("stage"))
+            if state == "BUSY":
+                overlap += 1
+            action = event.get("lifecycle")
+            if action in {"CLEANED", "CLEANUP_FAILED", "RECOVERED"}:
+                lifecycle[action] += 1
+            database = event.get("database")
+            if action and isinstance(database, str):
+                lifecycle_by_database[database] = {"event": action, "invocation": invocation}
+                oid = event.get("oid")
+                if action == "CREATED" and type(oid) is int and oid > 0:
+                    created_oids[(invocation, database)] = oid
+        db = DROP_ERROR.fullmatch(message)
+        if db:
+            attempt["failed_drop"] = db.group(1)
+        if "permission denied to terminate process" in message:
+            attempt["database_error"] = "permission_denied_to_terminate_process"
+        if "Failed with result '" in message:
+            attempt.setdefault("slot", at // 300)
+            attempt.setdefault("reason", message.split("Failed with result '", 1)[1].split("'", 1)[0])
+    failed = {key: value for key, value in invocations.items() if value.get("reason")}
+    for attempt in failed.values():
+        if attempt.get("failed_drop"):
+            attempt["stage"] = "database_teardown"
+    missing = set(range(first, last + 1)) - published.keys()
+    failures_by_slot = {attempt["slot"] for attempt in failed.values()}
+    streak = 0
+    for slot in range(last, first - 1, -1):
+        if slot not in missing or slot not in failures_by_slot:
+            break
+        streak += 1
+    return {
+        "first_slot": first, "last_due_slot": last, "scheduled_slots": max(last - first + 1, 0),
+        "successful_slots": len(published), "failed_invocations": len(failed),
+        "consecutive_failed_due_slots": streak, "last_success_epoch": latest,
+        "slots_without_success": sorted(missing),
+        "unaccounted_slots": sorted(missing - failures_by_slot),
+        "duplicate_publications": sum(count - 1 for count in published.values()),
+        "overlap_refusals": overlap, "failures": failed,
+        "lifecycle_events_observed": dict(lifecycle),
+        "tracked_interrupted_databases": sorted(
+            name for name, last_event in lifecycle_by_database.items()
+            if last_event["invocation"] in failed
+            and last_event["event"] in {"RESERVED", "CREATED", "CLEANUP_FAILED"}
+        ),
+        "tracked_interrupted_database_oids": {
+            name: created_oids[(last_event["invocation"], name)]
+            for name, last_event in sorted(lifecycle_by_database.items())
+            if last_event["invocation"] in failed
+            and last_event["event"] in {"CREATED", "CLEANUP_FAILED"}
+            and (last_event["invocation"], name) in created_oids
+        },
+    }
+
+
+def publication_status(publication, now):
+    """Authenticate the complete browser publication without trusting its fields."""
+    if type(publication) is not dict:
+        publication = {}
+    result = {
+        key: publication.get(key) for key in ("state", "slot", "source", "tested")
+    }
+    evidence = publication.get("evidence")
+    evidence_sha = publication.get("sha256")
+    metrics = publication.get("metrics")
+    metrics_sha = publication.get("metrics_sha256")
+    evidence_valid = (
+        type(evidence) is str
+        and type(evidence_sha) is str
+        and re.fullmatch(r"[0-9a-f]{64}", evidence_sha) is not None
+        and hashlib.sha256(evidence.encode()).hexdigest() == evidence_sha
+    )
+    metrics_valid = (
+        type(metrics) is str
+        and type(metrics_sha) is str
+        and re.fullmatch(r"[0-9a-f]{64}", metrics_sha) is not None
+        and hashlib.sha256(metrics.encode()).hexdigest() == metrics_sha
+    )
+    try:
+        metrics_document = json.loads(metrics) if type(metrics) is str else None
+    except ValueError:
+        metrics_document = None
+    metrics_bound = (
+        type(metrics_document) is dict
+        and metrics_document.get("evidence_sha256") == evidence_sha
+        and type(metrics_document.get("cases")) is dict
+        and set(metrics_document["cases"]) == RECEIPTS
+    )
+    finished = publication.get("research_finished_at")
+    try:
+        finished_epoch = datetime.fromisoformat(finished).timestamp()
+    except (TypeError, ValueError):
+        finished_epoch = None
+    time_valid = finished_epoch is not None and finished_epoch <= now
+    identity_valid = (
+        publication.get("source") == SOURCE
+        and publication.get("tested") == TESTED
+        and publication.get("state") in {"CURRENT", "FAILED"}
+        and type(publication.get("slot")) is int
+        and publication["slot"] >= 0
+    )
+    integrity_valid = all(
+        (evidence_valid, metrics_valid, metrics_bound, time_valid, identity_valid)
+    )
+    result.update(
+        age_seconds=round(now - finished_epoch) if time_valid else None,
+        evidence_digest_valid=evidence_valid,
+        metrics_digest_valid=metrics_valid,
+        metrics_bound=metrics_bound,
+        identity_valid=identity_valid,
+        time_valid=time_valid,
+        integrity_valid=integrity_valid,
+        # Retain the original field name, but make it represent the complete
+        # publication rather than an evidence-only false positive.
+        digest_valid=integrity_valid,
+    )
+    return result
+
+
+def inventory_status(catalog, proven):
+    """Classify the dedicated cluster inventory without authorizing mutation."""
+    normalized = []
+    invalid_rows = []
+    for index, row in enumerate(catalog if type(catalog) is list else []):
+        valid = (
+            type(row) is dict
+            and type(row.get("name")) is str
+            and type(row.get("owner")) is str
+            and type(row.get("oid")) is int
+            and not isinstance(row.get("oid"), bool)
+            and row["oid"] > 0
+            and type(row.get("bytes")) is int
+            and not isinstance(row.get("bytes"), bool)
+            and row["bytes"] >= 0
+            and type(row.get("connections")) is int
+            and not isinstance(row.get("connections"), bool)
+            and row["connections"] >= 0
+        )
+        if not valid:
+            invalid_rows.append(index)
+            continue
+        normalized.append({
+            "name": row["name"], "owner": row["owner"], "oid": row["oid"],
+            "bytes": row["bytes"], "connections": row["connections"],
+        })
+    normalized.sort(key=lambda row: row["name"])
+    name_counts = Counter(row["name"] for row in normalized)
+    duplicate_names = sorted(name for name, count in name_counts.items() if count > 1)
+    controls = [row for row in normalized if row["name"] == CONTROL]
+    temporary = [row for row in normalized if TEMPORARY_DATABASE.fullmatch(row["name"])]
+    expected_names = {CONTROL, *(row["name"] for row in temporary)}
+    unexpected = [row["name"] for row in normalized if row["name"] not in expected_names]
+    wrong_owner = [
+        row["name"] for row in normalized
+        if row["name"] in expected_names and row["owner"] != RUNNER
+    ]
+    connected = [row["name"] for row in temporary if row["connections"]]
+    correlated = [
+        row["name"] for row in temporary
+        if row["name"] in proven and row["owner"] == RUNNER and row["connections"] == 0
+    ]
+    confirmed = [
+        row["name"] for row in temporary
+        if row["name"] in correlated and type(proven[row["name"]]) is int
+        and row["oid"] == proven[row["name"]]
+    ]
+    name_only = [
+        row["name"] for row in temporary
+        if row["name"] in correlated and proven[row["name"]] is None
+    ]
+    oid_mismatches = [
+        row["name"] for row in temporary
+        if row["name"] in correlated and type(proven[row["name"]]) is int
+        and row["oid"] != proven[row["name"]]
+    ]
+    identity = json.dumps(
+        [{"name": row["name"], "owner": row["owner"], "oid": row["oid"]}
+         for row in normalized],
+        sort_keys=True, separators=(",", ":"),
+    )
+    state = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+    return {
+        "inventory": normalized,
+        "inventory_row_count": len(normalized),
+        "inventory_identity_sha256": hashlib.sha256(identity.encode()).hexdigest(),
+        "inventory_state_sha256": hashlib.sha256(state.encode()).hexdigest(),
+        "inventory_topology_valid": (
+            type(catalog) is list and not invalid_rows and len(controls) == 1
+            and controls[0]["owner"] == RUNNER and not duplicate_names
+            and not unexpected and not wrong_owner
+        ),
+        "invalid_inventory_rows": invalid_rows,
+        "duplicate_database_names": duplicate_names,
+        "control_database_count": len(controls),
+        "temporary_name_count": len(temporary),
+        "confirmed_orphan_count": len(confirmed),
+        "confirmed_orphans": confirmed,
+        "name_correlated_orphan_candidates": name_only,
+        "orphan_oid_mismatches": oid_mismatches,
+        "unclassified_temporary_names": [
+            row["name"] for row in temporary if row["name"] not in confirmed
+        ],
+        "connected_temporary_names": connected,
+        "unexpected_database_names": unexpected,
+        "wrong_owner_database_names": wrong_owner,
+        "database_bytes": sum(row["bytes"] for row in normalized),
+    }
+
+
+def inventory_baseline_status(inventory, baseline):
+    """Bind acceptance to the exact database identities seen at window start."""
+    current = inventory.get("inventory_identity_sha256") if type(inventory) is dict else None
+    baseline_valid = (
+        type(baseline) is str
+        and re.fullmatch(r"[0-9a-f]{64}", baseline) is not None
+    )
+    return {
+        "baseline_inventory_identity_sha256": baseline if baseline_valid else None,
+        "inventory_identity_matches_baseline": (
+            baseline_valid and type(current) is str and current == baseline
+        ),
+    }
+
+
+def runtime_acceptance(report):
+    """Fail-closed 24-hour acceptance for the isolated synthetic runtime only."""
+    publication = report.get("publication")
+    if type(publication) is not dict:
+        publication = {}
+    timer = report.get("timer")
+    if type(timer) is not dict:
+        timer = {}
+    checks = {
+        "full_24_hour_window": report.get("scheduled_slots") == ACCEPTANCE_SLOTS,
+        "every_slot_published_once": (
+            report.get("successful_slots") == ACCEPTANCE_SLOTS
+            and report.get("slots_without_success") == []
+        ),
+        "no_failed_invocations": report.get("failed_invocations") == 0,
+        "no_unaccounted_slots": report.get("unaccounted_slots") == [],
+        "no_duplicate_publications": report.get("duplicate_publications") == 0,
+        "no_overlap_refusals": report.get("overlap_refusals") == 0,
+        "no_unsettled_failures": report.get("failures_in_unsettled_slots") == {},
+        "current_authenticated_publication": (
+            publication.get("state") == "CURRENT"
+            and publication.get("integrity_valid") is True
+        ),
+        "fresh_publication": (
+            type(publication.get("age_seconds")) is int
+            and not isinstance(publication.get("age_seconds"), bool)
+            and 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS
+        ),
+        "valid_inventory_topology": report.get("inventory_topology_valid") is True,
+        "inventory_identity_unchanged": (
+            report.get("inventory_identity_matches_baseline") is True
+        ),
+        "clean_single_control_database": (
+            report.get("inventory_row_count") == 1
+            and report.get("control_database_count") == 1
+            and report.get("temporary_name_count") == 0
+        ),
+        "no_orphan_candidates": all(
+            report.get(field) == [] for field in (
+                "confirmed_orphans", "name_correlated_orphan_candidates",
+                "orphan_oid_mismatches", "unclassified_temporary_names",
+                "connected_temporary_names", "unexpected_database_names",
+                "wrong_owner_database_names", "duplicate_database_names",
+            )
+        ),
+        "timer_active_waiting_enabled": (
+            timer.get("ActiveState") == "active"
+            and timer.get("SubState") == "waiting"
+            and timer.get("UnitFileState") == "enabled"
+        ),
+    }
+    failed = sorted(name for name, passed in checks.items() if not passed)
+    return {
+        "scope": "SYNTHETIC_RUNTIME_ONLY",
+        "status": "PASS" if not failed else "FAIL_CLOSED",
+        "checks": checks,
+        "failed_checks": failed,
+        "authorizes_paper": False,
+        "authorizes_live": False,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--first-slot", type=int, required=True)
+    parser.add_argument("--slots", type=int, default=288, choices=range(1, 289), metavar="1..288")
+    parser.add_argument("--baseline-db-bytes", type=int)
+    parser.add_argument("--baseline-disk-kib", type=int)
+    parser.add_argument("--baseline-inventory-identity-sha256")
+    args = parser.parse_args()
+    now = int(time.time())
+    end = min((now - 90) // 300, args.first_slot + args.slots - 1)
+    rows = command("journalctl", "-u", UNIT, "--since", f"@{args.first_slot * 300}",
+                   "--until", f"@{min(now, (args.first_slot + args.slots) * 300)}",
+                   "-o", "json", "--no-pager", "--output-fields=MESSAGE,INVOCATION_ID,_SYSTEMD_INVOCATION_ID")
+    entries = [json.loads(row) for row in rows.splitlines()]
+    report = summarize(entries, args.first_slot, end)
+    if end < min(now // 300, args.first_slot + args.slots - 1):
+        open_slots = summarize(entries, end + 1, now // 300)
+        report["failures_in_unsettled_slots"] = open_slots["failures"]
+    else:
+        report["failures_in_unsettled_slots"] = {}
+    try:
+        publication = json.loads(trusted_file(
+            Path("/var/lib/hope-synth-runtime/current.json"), LIMIT
+        ))
+    except (OSError, ValueError):
+        publication = {}
+    report["publication"] = publication_status(publication, now)
+    sql = """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+      SELECT coalesce(json_agg(row_to_json(i)), '[]') FROM
+        (SELECT oid::bigint AS oid, datname AS name, pg_get_userbyid(datdba) AS owner,
+          pg_database_size(oid) AS bytes,
+          (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()) AS connections
+         FROM pg_database d WHERE left(datname,5)='hope_') i;
+      ROLLBACK;"""
+    catalog = json.loads(command(
+        "runuser", "-u", "hope-synth-run", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+        "-h", "/run/hope-synthetic-postgres", "-p", "55438", "-U", "hope_synth_runner", "-d", CONTROL,
+        "-c", sql,
+    ))
+    proven = {
+        entry["failed_drop"]: None for entry in
+        (*report["failures"].values(), *report["failures_in_unsettled_slots"].values())
+        if type(entry.get("failed_drop")) is str
+    }
+    proven.update({name: None for name in report["tracked_interrupted_databases"]})
+    proven.update(report["tracked_interrupted_database_oids"])
+    inventory = inventory_status(catalog, proven)
+    inventory.update(inventory_baseline_status(
+        inventory, args.baseline_inventory_identity_sha256
+    ))
+    disk = int(command("du", "-sk", "/var/lib/hope-synth-postgres").split()[0])
+    report.update(
+        observed_epoch=now, **inventory, cluster_disk_kib=disk,
+        database_growth_bytes=None if args.baseline_db_bytes is None else inventory["database_bytes"] - args.baseline_db_bytes,
+        disk_growth_kib=None if args.baseline_disk_kib is None else disk - args.baseline_disk_kib,
+    )
+    report["timer"] = dict(line.split("=", 1) for line in command(
+        "systemctl", "show", "hope-synthetic-research-refresh.timer", "-p", "ActiveState",
+        "-p", "SubState", "-p", "UnitFileState", "-p", "LastTriggerUSec", "-p", "NextElapseUSecRealtime",
+    ).splitlines())
+    report["runtime_acceptance"] = runtime_acceptance(report)
+    print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
