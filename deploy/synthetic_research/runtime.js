@@ -3,11 +3,12 @@
   const element = id => document.getElementById(id);
   const source = document.querySelector('meta[name=source]').content;
   const tested = document.querySelector('meta[name=tested]').content;
+  const maxAgeMs = 390000;
   let busy = false;
   let accepted = null;
   let lastModel = null;
 
-  function show(model, status, now) {
+  function show(model, status, now, transportFailed = false) {
     SyntheticPreview.render(model, element, now);
     for (const market of ['INDIA', 'USA']) {
       const details = model.cases.filter(row => row.market === market).map(row => {
@@ -17,13 +18,15 @@
       });
       element(market).textContent += '\nSTORED RESEARCH METRICS\n' + details.join('\n\n');
     }
-    const stale = now - Date.parse(status.research_finished_at) > 660000;
+    const stale = now - Date.parse(status.research_finished_at) > maxAgeMs;
     element('freshness').textContent =
       `Research execution ${status.research_started_at} to ${status.research_finished_at}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nBrowser refresh ${new Date(now).toISOString()}`;
-    element('transport').textContent = status.state === 'FAILED'
-      ? 'REFRESH FAILED · retained last verified synthetic result'
-      : stale ? 'STALE · retained last verified synthetic result'
-        : 'CURRENT · verified synthetic PostgreSQL results · operational PAPER OFF · LIVE OFF';
+    const freshness = stale ? 'STALE' : 'FRESH';
+    element('transport').textContent = transportFailed
+      ? `VERIFICATION FAILED · ${freshness} retained synthetic result`
+      : status.state === 'FAILED' ? `REFRESH FAILED · ${freshness} retained synthetic result`
+        : stale ? 'STALE · retained last verified synthetic result'
+          : 'CURRENT · verified synthetic PostgreSQL results · operational PAPER OFF · LIVE OFF';
   }
 
   async function refresh() {
@@ -42,8 +45,14 @@
       const start = Date.parse(status.research_started_at);
       const finish = Date.parse(status.research_finished_at);
       if (!(start <= finish && finish <= now) ||
-          (accepted && (status.slot < accepted.slot ||
-           (status.slot === accepted.slot && finish < Date.parse(accepted.research_finished_at))))) throw Error('TIME');
+          status.slot < 1 || (accepted && (status.slot < accepted.slot ||
+           finish < Date.parse(accepted.research_finished_at)))) throw Error('TIME');
+      if (accepted && status.slot === accepted.slot &&
+          (status.research_started_at !== accepted.research_started_at ||
+           status.research_finished_at !== accepted.research_finished_at ||
+           status.sha256 !== accepted.sha256 || status.metrics_sha256 !== accepted.metrics_sha256)) {
+        throw Error('SLOT_REWRITE');
+      }
       const model = await SyntheticPreview.validate(new TextEncoder().encode(status.evidence), status.sha256, source, now);
       if (model.tested !== tested || model.latest < start || model.latest > finish) throw Error('IDENTITY');
       if (typeof status.metrics !== 'string' || status.metrics.length > 50000 ||
@@ -73,7 +82,7 @@
       accepted = status;
       lastModel = model;
     } catch {
-      if (lastModel) show(lastModel, {...accepted, state: 'FAILED'}, Date.now());
+      if (lastModel) show(lastModel, accepted, Date.now(), true);
       else element('transport').textContent = 'UNAVAILABLE · no verified synthetic result';
     } finally {
       busy = false;

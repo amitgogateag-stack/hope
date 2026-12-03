@@ -15,8 +15,10 @@ The Python harness starts the isolated refresh entry point, exercises all six ac
 For a 24-hour observation, run `operational_health.py` once after the clean
 preflight and record its `inventory_identity_sha256`. Do not start the window
 unless that report contains exactly the dedicated control database and no
-temporary or candidate identities. Pass the recorded lowercase digest back on
-every observation with `--baseline-inventory-identity-sha256`. Omitting it,
+temporary or candidate identities. Pass the recorded lowercase digest, database bytes and cluster disk KiB back
+on every observation with `--baseline-inventory-identity-sha256`,
+`--baseline-db-bytes` and `--baseline-disk-kib`. Missing or positive growth
+evidence means the clean-window acceptance check fails. Omitting it,
 changing it, or recreating the control database makes `runtime_acceptance`
 fail closed. A PASS is synthetic-runtime evidence only; it never authorizes
 operational PAPER or LIVE activity.

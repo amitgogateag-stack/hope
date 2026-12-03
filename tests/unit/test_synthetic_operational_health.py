@@ -122,7 +122,7 @@ def test_inventory_correlates_only_proven_idle_owned_orphans():
     legacy = "hope_lab_chain_" + "4" * 32
     replaced = "hope_lab_chain_" + "5" * 32
     result = inventory_status([
-        database("hope_research_fixture_control", oid=1, size=16384),
+        database("hope_research_fixture_control", owner="hope_synth_dbo", oid=1, size=16384),
         database(proven, oid=41),
         database(active, oid=42, connections=1),
         database(unknown, oid=43),
@@ -162,17 +162,35 @@ def test_failed_lifecycle_preserves_created_database_oid_evidence():
     assert result["tracked_interrupted_database_oids"] == {name: 77}
 
 
+def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publication():
+    name = "hope_lab_chain_" + "7" * 32
+    entries = [
+        {"MESSAGE": "." + json.dumps({"lifecycle": "RESERVED", "database": name}),
+         "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
+        {"MESSAGE": "." + json.dumps({"state": "CURRENT", "slot": 10}),
+         "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
+        {"MESSAGE": json.dumps({"state": "FAILED", "slot": 10, "code": "INTERRUPTED"}),
+         "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["tracked_interrupted_databases"] == [name]
+    assert result["tracked_interrupted_database_oids"] == {}
+    assert result["successful_slots"] == 0
+
+
 @pytest.mark.parametrize(
     "catalog,field,value",
     [
         ([], "control_database_count", 0),
-        ([database("hope_research_fixture_control", owner="wrong")],
+        ([database("hope_research_fixture_control", owner="hope_synth_runner")],
          "wrong_owner_database_names", ["hope_research_fixture_control"]),
-        ([database("hope_research_fixture_control"), database("hope_unexpected")],
+        ([database("hope_research_fixture_control", owner="hope_synth_dbo"), database("hope_unexpected")],
          "unexpected_database_names", ["hope_unexpected"]),
-        ([database("hope_research_fixture_control"), {"name": "hope_bad"}],
+        ([database("hope_research_fixture_control", owner="hope_synth_dbo"), {"name": "hope_bad"}],
          "invalid_inventory_rows", [1]),
-        ([database("hope_research_fixture_control"),
+        ([database("hope_research_fixture_control", owner="hope_synth_dbo"),
           database("hope_lab_chain_" + "f" * 32),
           database("hope_lab_chain_" + "f" * 32)],
          "duplicate_database_names", ["hope_lab_chain_" + "f" * 32]),
@@ -186,7 +204,7 @@ def test_inventory_topology_anomalies_fail_closed(catalog, field, value):
 
 
 def test_inventory_digests_are_order_independent_but_state_sensitive():
-    control = database("hope_research_fixture_control")
+    control = database("hope_research_fixture_control", owner="hope_synth_dbo")
     temporary = database("hope_lab_chain_" + "a" * 32)
     forward = inventory_status([control, temporary], {})
     reverse = inventory_status([temporary, control], {})
@@ -227,6 +245,8 @@ def acceptable_runtime():
         "overlap_refusals": 0,
         "failures_in_unsettled_slots": {},
         "publication": {"state": "CURRENT", "integrity_valid": True, "age_seconds": 30},
+        "database_growth_bytes": 0,
+        "disk_growth_kib": 0,
         "inventory_topology_valid": True,
         "inventory_identity_matches_baseline": True,
         "inventory_row_count": 1,
@@ -287,3 +307,20 @@ def test_runtime_acceptance_rejects_missing_or_malformed_evidence():
 
     assert result["status"] == "FAIL_CLOSED"
     assert not any(result["checks"].values())
+
+@pytest.mark.parametrize("field,check", [
+    ("database_growth_bytes", "no_database_growth"),
+    ("disk_growth_kib", "no_cluster_disk_growth"),
+])
+@pytest.mark.parametrize("value", [1, 1073741824, None, False, "0"])
+def test_acceptance_rejects_missing_or_positive_growth_evidence(field, check, value):
+    report = acceptable_runtime()
+    if value is None:
+        del report[field]
+    else:
+        report[field] = value
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert check in result["failed_checks"]

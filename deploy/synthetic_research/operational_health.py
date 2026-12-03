@@ -22,6 +22,7 @@ RECEIPTS = {
 }
 TEMPORARY_DATABASE = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
 RUNNER = "hope_synth_runner"
+CONTROL_OWNER = "hope_synth_dbo"
 ACCEPTANCE_SLOTS = 288
 MAX_PUBLICATION_AGE_SECONDS = 390
 
@@ -47,10 +48,17 @@ def summarize(entries, first, last):
         if not first <= at // 300 <= last:
             continue
         attempt = invocations.setdefault(invocation, {})
+        prefixed = message.startswith(".{")
         try:
-            event = json.loads(message)
+            event = json.loads(message[1:] if prefixed else message)
         except ValueError:
             event = None
+        if prefixed:
+            # pytest can concatenate a progress dot with a fixture lifecycle line.
+            if not isinstance(event, dict) or event.get("lifecycle") not in {
+                "RESERVED", "CREATED", "CLEANED", "CLEANUP_FAILED", "RECOVERED",
+            } or "state" in event:
+                event = None
         if isinstance(event, dict):
             slot = event.get("slot", at // 300)
             state = event.get("state")
@@ -212,7 +220,8 @@ def inventory_status(catalog, proven):
     unexpected = [row["name"] for row in normalized if row["name"] not in expected_names]
     wrong_owner = [
         row["name"] for row in normalized
-        if row["name"] in expected_names and row["owner"] != RUNNER
+        if row["name"] in expected_names
+        and row["owner"] != (CONTROL_OWNER if row["name"] == CONTROL else RUNNER)
     ]
     connected = [row["name"] for row in temporary if row["connections"]]
     correlated = [
@@ -246,7 +255,7 @@ def inventory_status(catalog, proven):
         "inventory_state_sha256": hashlib.sha256(state.encode()).hexdigest(),
         "inventory_topology_valid": (
             type(catalog) is list and not invalid_rows and len(controls) == 1
-            and controls[0]["owner"] == RUNNER and not duplicate_names
+            and controls[0]["owner"] == CONTROL_OWNER and not duplicate_names
             and not unexpected and not wrong_owner
         ),
         "invalid_inventory_rows": invalid_rows,
@@ -309,6 +318,12 @@ def runtime_acceptance(report):
             type(publication.get("age_seconds")) is int
             and not isinstance(publication.get("age_seconds"), bool)
             and 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS
+        ),
+        "no_database_growth": (
+            type(report.get("database_growth_bytes")) is int and report["database_growth_bytes"] <= 0
+        ),
+        "no_cluster_disk_growth": (
+            type(report.get("disk_growth_kib")) is int and report["disk_growth_kib"] <= 0
         ),
         "valid_inventory_topology": report.get("inventory_topology_valid") is True,
         "inventory_identity_unchanged": (
