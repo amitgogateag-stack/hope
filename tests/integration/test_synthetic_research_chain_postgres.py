@@ -120,17 +120,31 @@ def test_connected_synthetic_research_chain(
     source_commit = _required_commit("HOPE_SOURCE_COMMIT")
     tested_commit = _required_commit("HOPE_TESTED_COMMIT")
     database = "hope_lab_chain_" + uuid4().hex
-    admin = create_engine(postgres_engine.url, isolation_level="AUTOCOMMIT")
-    with admin.connect() as connection:
-        connection.exec_driver_sql(f'CREATE DATABASE "{database}"')
-    engine = create_engine(
-        postgres_engine.url.set(database=database),
-        connect_args={
-            "connect_timeout": 5,
-            "options": "-c statement_timeout=15000 -c lock_timeout=10000",
-        },
-    )
+    reservation = os.getenv("HOPE_SYNTHETIC_DATABASE_RESERVATION")
+    lifecycle = None
+    admin = None
+    engine = None
+    if reservation:
+        from database_lifecycle import DatabaseLifecycle
+
+        lifecycle = DatabaseLifecycle(reservation, postgres_engine.url)
+    else:
+        admin = create_engine(postgres_engine.url, isolation_level="AUTOCOMMIT")
+    created = False
     try:
+        if lifecycle is not None:
+            lifecycle.create(database)
+        else:
+            with admin.connect() as connection:
+                connection.exec_driver_sql(f'CREATE DATABASE "{database}"')
+            created = True
+        engine = create_engine(
+            postgres_engine.url.set(database=database),
+            connect_args={
+                "connect_timeout": 5,
+                "options": "-c statement_timeout=15000 -c lock_timeout=10000",
+            },
+        )
         with engine.begin() as connection:
             apply_migrations(connection, ROOT / "migrations")
         refresh_output = tmp_path / "snapshot.json"
@@ -467,11 +481,16 @@ def test_connected_synthetic_research_chain(
             )
         )
     finally:
-        engine.dispose(close=True)
-        assert (
-            database.startswith("hope_lab_chain_")
-            and len(database) == len("hope_lab_chain_") + 32
-        )
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f'DROP DATABASE "{database}" WITH (FORCE)')
-        admin.dispose(close=True)
+        try:
+            if engine is not None:
+                engine.dispose(close=True)
+        finally:
+            if lifecycle is not None:
+                lifecycle.cleanup(expected=database)
+            else:
+                try:
+                    if created:
+                        with admin.connect() as connection:
+                            connection.exec_driver_sql(f'DROP DATABASE "{database}" WITH (FORCE)')
+                finally:
+                    admin.dispose(close=True)
