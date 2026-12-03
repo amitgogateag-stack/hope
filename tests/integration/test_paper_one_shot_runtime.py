@@ -9,10 +9,12 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from hope.application.jobs import JobRunStatus, create_scheduled_job_run
+from hope.application.jobs import JobRunStatus, create_job_run_completion, create_scheduled_job_run
 from hope.application.paper import PaperCycleOutcome
+from hope.application.paper.context import PaperCycleContext
 from hope.application.paper.jobs import PaperStrategyDecisionJob
 from hope.application.paper.provenance import paper_decision_inputs_hash
+from hope.application.paper.signals import PaperSignalWriter
 from hope.domain.signal.models import Signal, SignalType
 from hope.domain.strategy.models import ParameterSnapshot, Strategy
 from hope.infrastructure.paper_runtime import (
@@ -27,6 +29,7 @@ from hope.infrastructure.postgres.migrations import apply_migrations
 from hope.infrastructure.repositories.jobs import SqlAlchemyJobRunRepository
 from hope.infrastructure.repositories.market_contexts import PITMarketContextRepository
 from hope.infrastructure.repositories.paper_control import SqlAlchemyPaperEnvironmentControlRepository
+from hope.infrastructure.repositories.paper_signals import SqlAlchemyPaperSignalRepository
 from hope.infrastructure.repositories.universe_snapshots import UniverseSnapshotRepository
 from hope.infrastructure.scheduling.paper import _preflight_due_paper_job_states
 from hope.infrastructure.repositories.market_data_finalizer import (
@@ -1486,6 +1489,63 @@ def test_terminal_one_shot_restart_does_not_rebind_unavailable_durable_inputs(
     with engine.connect() as connection:
         assert SqlAlchemyJobRunRepository(connection).get_record(job_run.job_run_id) == record_before
     engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("with_effect", (False, True))
+def test_terminal_claim_race_authenticates_the_winners_effects(with_effect: bool) -> None:
+    engine = _engine()
+    run = create_scheduled_job_run(
+        f"paper-one-shot-terminal-race-{uuid4()}",
+        datetime(2026, 10, 14, 5, 25, tzinfo=UTC),
+    )
+    clock = run.scheduled_for + timedelta(minutes=1)
+    instrument = uuid4()
+    _prepare_job(engine, run)
+
+    class BindingWithCompetingCompletion:
+        def bind(self, connection):
+            # The loser has already observed an absent run. A second real
+            # PostgreSQL transaction commits before the loser tries its claim.
+            with engine.begin() as competing:
+                repository = SqlAlchemyJobRunRepository(competing)
+                assert repository.claim(run)
+                if with_effect:
+                    competing.execute(text(
+                        "INSERT INTO instruments(instrument_id, canonical_symbol, exchange, status) "
+                        "VALUES (:id, :symbol, 'TEST', 'ACTIVE')"
+                    ), {"id": instrument, "symbol": f"RACE-{instrument}"})
+                    cycle = PaperCycleContext(run)
+                    fields = dict(
+                        instrument_id=instrument, strategy_version="race-v1",
+                        decision_time=run.scheduled_for, signal_type=SignalType.ENTRY,
+                        conviction=Decimal("0.75"), inputs_hash="e" * 64,
+                    )
+                    signal = Signal(signal_id=cycle.signal_id(**fields), **fields)
+                    assert PaperSignalWriter(
+                        SqlAlchemyPaperSignalRepository(competing)
+                    ).record(cycle, signal)
+                assert repository.complete(create_job_run_completion(
+                    run, JobRunStatus.FAILED, clock, failure_code="ControlledRace",
+                ))
+            return lambda runtime: pytest.fail("The losing claim re-executed work")
+
+    registry = PaperJobRegistry([PaperJobDefinition(run.job_key, BindingWithCompetingCompletion())])
+    try:
+        if with_effect:
+            with pytest.raises(RuntimeError, match="PAPER_JOB_TERMINAL_EFFECT_CONFLICT"):
+                run_paper_once(engine, run, registry, now=lambda: clock)
+        else:
+            assert run_paper_once(engine, run, registry, now=lambda: clock) is PaperCycleOutcome.SKIPPED_TERMINAL
+        with engine.connect() as connection:
+            stored = SqlAlchemyJobRunRepository(connection).get_record_for_run(run)
+            assert stored is not None and stored.status is JobRunStatus.FAILED
+            count = connection.execute(text(
+                "SELECT count(*) FROM paper_effects WHERE job_run_id=:id"
+            ), {"id": run.job_run_id}).scalar_one()
+            assert count == int(with_effect)
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.integration

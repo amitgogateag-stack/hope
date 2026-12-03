@@ -108,6 +108,7 @@ class WalkForwardEvidenceProducer:
             source_metrics = result.get("metrics") if isinstance(result, dict) else None
             if not isinstance(source_metrics, dict):
                 raise ValueError(f"WALK_FORWARD_CERTIFIED_METRICS_REQUIRED:{fold_id}")
+            self._assert_source_window(certified, result, fold_id, test_start, test_end)
 
             projected_metrics: dict[str, str] = {}
             for metric in metrics:
@@ -144,6 +145,41 @@ class WalkForwardEvidenceProducer:
         )
         self._repository.persist(record)
         return record
+
+    @classmethod
+    def _assert_source_window(
+        cls,
+        certified: Mapping[str, Any],
+        result: Mapping[str, Any],
+        fold_id: str,
+        test_start: datetime,
+        test_end: datetime,
+    ) -> None:
+        """Bind immutable scoring inputs to the fold's half-open test interval."""
+        provenance = certified.get("research_provenance")
+        try:
+            if not isinstance(provenance, dict):
+                raise TypeError
+            as_of = cls._time(provenance.get("as_of"))
+            if not test_start <= as_of <= test_end:
+                raise ValueError
+            valuations = result.get("valuations")
+            if not isinstance(valuations, list) or not valuations:
+                raise ValueError
+            for key, timestamp in (
+                ("valuations", "as_of"), ("decisions", "decision_time"), ("events", "event_time")
+            ):
+                entries = result.get(key)
+                if not isinstance(entries, list):
+                    raise TypeError
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        raise TypeError
+                    observed = cls._time(entry.get(timestamp))
+                    if not (test_start <= observed < test_end and observed <= as_of):
+                        raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"WALK_FORWARD_SOURCE_WINDOW_MISMATCH:{fold_id}") from exc
 
     @staticmethod
     def _time(value: Any) -> datetime:

@@ -86,9 +86,13 @@ def test_full_migrated_projection_distinguishes_verified_zero_and_recorded_metad
     assert recorded["strategies"]["versions"] == 1
     assert recorded["experiments"]["total"] == recorded["experiments"]["by_status"]["CREATED"] == 1
     assert recorded["paper_activity"] == {"status": "AVAILABLE", "last_completed_at": (scheduled + timedelta(minutes=1)).isoformat(), "succeeded_no_trade": 1}
-    assert recorded["market_data"]["bar_count"] == 1
-    assert recorded["market_data"]["latest_event_at"] == scheduled.isoformat()
-    assert recorded["market_data"]["freshness_policy"] == "UNKNOWN"
+    # Unsealed or manifest-free observations are not display-qualified. This
+    # prevents a provider export from becoming visible merely because rows were
+    # inserted before its separate display permission was reviewed.
+    assert recorded["market_data"] == {
+        "status": "UNAVAILABLE",
+        "reason": "DATASET_NOT_SEALED",
+    }
     assert "private hypothesis" not in str(recorded)
     # M2 intentionally permits only bounded strategy-version UUIDs; all family
     # text is constrained to its fixed vocabulary and arbitrary labels collapse.
@@ -102,44 +106,38 @@ def test_full_migrated_projection_distinguishes_verified_zero_and_recorded_metad
         future = datetime.now(timezone.utc) + timedelta(days=1)
         connection.execute(text("INSERT INTO market_bars(dataset_version_id,instrument_id,event_time,available_time,ingestion_time,open,high,low,close,volume) VALUES (:dataset,:instrument,:time,:time,:time,100,100,100,100,1)"), {"dataset": staging_version, "instrument": instrument, "time": future})
     uncertain = read_snapshot(postgres_engine, schema)
-    assert uncertain["projections"]["market_data"] == {"status": "UNAVAILABLE"}
+    assert uncertain["projections"]["market_data"] == {
+        "status": "UNAVAILABLE",
+        "reason": "DATASET_NOT_SEALED",
+    }
     assert uncertain["projections"]["datasets"]["registered"] == 1
     assert uncertain["paper"]["job_runs"]["succeeded"] == 1
 
 
 @pytest.mark.integration
 def test_missing_optional_select_permission_is_unavailable_without_poisoning_other_sections(postgres_engine, migrated_dashboard_schema):
+    from dashboard_reader_fixture import restricted_dashboard_reader
+    from sqlalchemy.exc import DBAPIError
     schema = migrated_dashboard_schema
-    role = "dashboard_reader_" + uuid4().hex
-    tables = ("research_runs", "job_runs", "paper_environment_control_events", "paper_effects", "audit_events",
-              "strategy_versions", "experiments", "research_decisions", "paper_no_trade_decisions", "market_bars")
-    with postgres_engine.begin() as connection:
-        connection.execute(text(f'CREATE ROLE "{role}" NOLOGIN'))
-        connection.execute(text(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role}"'))
-        names = ",".join(f'"{schema}"."{name}"' for name in tables)
-        connection.execute(text(f'GRANT SELECT ON TABLE {names} TO "{role}"'))
-    try:
-        with postgres_engine.connect() as connection:
-            try:
-                connection.execute(text(f'SET search_path TO "{schema}", public'))
-                connection.execute(text(f'SET ROLE "{role}"'))
-                connection.commit()
-                snapshot = build_dashboard_snapshot(connection)
-                assert snapshot["projections"]["datasets"] == {"status": "UNAVAILABLE"}
-                assert snapshot["projections"]["strategies"] == {"status": "AVAILABLE", "versions": 0}
-                assert snapshot["projections"]["decisions"]["total"] == 0
-                assert snapshot["projections"]["strategy_catalog"] == {"status": "UNAVAILABLE"}
-                assert snapshot["projections"]["certified_chain"] == {"status": "UNAVAILABLE"}
-                assert connection.execute(text("SHOW transaction_read_only")).scalar_one() == "on"
-            finally:
-                connection.rollback()
-                connection.execute(text("RESET ROLE"))
-                connection.execute(text("RESET search_path"))
-                connection.commit()
-    finally:
-        with postgres_engine.begin() as connection:
-            connection.execute(text(f'DROP OWNED BY "{role}"'))
-            connection.execute(text(f'DROP ROLE "{role}"'))
+    with restricted_dashboard_reader(postgres_engine, schema) as connection:
+        actor = connection.execute(text('SELECT current_user,session_user')).one()
+        assert actor[0] == actor[1]
+        connection.rollback()
+        # Prove a genuine backend permission denial, not an empty/missing table
+        # or a mocked projection error. The real reader has a separate LOGIN.
+        with pytest.raises(DBAPIError) as denied:
+            with connection.begin_nested():
+                connection.execute(text(f'SELECT count(*) FROM "{schema}".datasets'))
+        assert denied.value.orig.sqlstate == '42501'
+        connection.rollback()
+        snapshot = build_dashboard_snapshot(connection)
+        assert snapshot["projections"]["datasets"] == {"status": "UNAVAILABLE"}
+        assert snapshot["projections"]["strategies"] == {"status": "AVAILABLE", "versions": 0}
+        assert snapshot["projections"]["decisions"]["total"] == 0
+        assert snapshot["projections"]["strategy_catalog"] == {"status": "UNAVAILABLE"}
+        assert snapshot["projections"]["certified_chain"] == {"status": "UNAVAILABLE"}
+        assert connection.execute(text("SHOW transaction_read_only")).scalar_one() == "on"
+
 
 
 @pytest.mark.integration
@@ -224,5 +222,8 @@ def test_m2_dashboard_observes_real_certified_bridge_outcomes(postgres_engine, m
         assert observed["execution_ledger"]["fills"] == int(path == "FILLED")
         assert observed["execution_ledger"]["accounting_receipts"] == int(path == "FILLED")
         assert observed["execution_ledger"]["applications_without_pnl"] == 0
+        assert observed["execution_ledger"]["accounting_receipts_without_application"] == 0
+        assert observed["execution_ledger"]["reconciliation_state"] == ("OBSERVED_COMPLETE" if path == "FILLED" else "NO_FILLS")
     finally:
         engine.dispose()
+

@@ -11,9 +11,15 @@ from sqlalchemy.engine import Connection
 
 from hope.domain.market_data.context import PITMarketContext
 from hope.domain.market_data.models import MarketBar
+from hope.infrastructure.market_data.storage_authorization import (
+    MarketDataStorageAuthorization,
+)
 from hope.infrastructure.repositories.market_data_manifest import (
+    manifest_file_evidence,
     manifest_evidence,
+    manifest_storage_authorization,
     manifest_universe_version_id,
+    validate_manifest_storage_authorization,
     validate_manifest_membership,
 )
 
@@ -88,6 +94,39 @@ def _verify_read_side_coverage(
         raise ValueError("PIT_MARKET_CONTEXT_PERSISTED_COVERAGE_MISMATCH")
 
 
+def _verify_read_side_storage_authorization(
+    manifest: Mapping[str, object],
+    storage_authorization: MarketDataStorageAuthorization | None,
+    *,
+    evaluated_at: datetime | None,
+) -> None:
+    """Re-authorize provider-bound bytes before any market-bar read.
+
+    Historical synthetic manifests remain readable without a storage receipt.
+    Once a manifest declares provider evidence and a storage authorization,
+    however, the exact runtime receipt and a current evaluation instant are
+    mandatory. This makes revocation and retention expiry fail closed on the
+    read side instead of applying only during ingestion.
+    """
+    declared = manifest_storage_authorization(manifest)
+    if declared is None:
+        if storage_authorization is not None or evaluated_at is not None:
+            raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_MISMATCH")
+        return
+    if storage_authorization is None or evaluated_at is None:
+        raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_REQUIRED")
+    try:
+        validate_manifest_storage_authorization(manifest, storage_authorization)
+    except ValueError as error:
+        raise ValueError(
+            "PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_MISMATCH"
+        ) from error
+    evidence = manifest_file_evidence(manifest)
+    if evidence is None:
+        raise ValueError("PIT_MARKET_CONTEXT_PROVIDER_EVIDENCE_REQUIRED")
+    storage_authorization.authorize(evidence, evaluated_at=evaluated_at)
+
+
 class PITMarketContextRepository:
     """Authoritative PIT context loader from verified manifest-backed evidence."""
 
@@ -146,6 +185,8 @@ class PITMarketContextRepository:
         as_of: datetime,
         universe_version_id: UUID,
         instrument_ids: tuple[UUID, ...],
+        storage_authorization: MarketDataStorageAuthorization | None = None,
+        authorization_evaluated_at: datetime | None = None,
     ) -> PITMarketContext:
         if not isinstance(dataset_version_id, UUID):
             raise TypeError("PIT_MARKET_CONTEXT_REPOSITORY_REQUIRES_DATASET_VERSION_ID")
@@ -185,6 +226,11 @@ class PITMarketContextRepository:
             raise ValueError("PIT_MARKET_CONTEXT_REQUIRES_MANIFEST_BACKED_SEALED_VERSION")
 
         expected_keys = _verify_read_side_evidence(dataset)
+        _verify_read_side_storage_authorization(
+            dataset["manifest"],
+            storage_authorization,
+            evaluated_at=authorization_evaluated_at,
+        )
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
         member_rows = self._connection.execute(
             text(

@@ -12,6 +12,9 @@ jobs:
   test:
     name: test (PostgreSQL ${{ matrix.postgres.major }})
     runs-on: ubuntu-latest
+    env:
+      HOPE_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      HOPE_TESTED_COMMIT: ${{ github.sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,15 +47,100 @@ jobs:
           node-version: '22'
       - name: Install
         run: python -m pip install -c constraints/ci-test.txt -e '.[test]'
+      - name: Direct SQL admission and controlled financial security
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+        run: pytest -q tests/integration/test_startup_financial_boundary.py tests/integration/test_m3_controlled_acceptance.py
+      - name: Dashboard static type qualification
+        run: |
+          python -m pip install -r constraints/type-review.txt
+          python -m mypy --follow-imports=silent --check-untyped-defs src/hope/api/dashboard_snapshot_refresh.py src/hope/api/dashboard_projection.py src/hope/api/dashboard_m2_snapshot.py
+      - name: Dashboard publication crash and ledger invariants
+        run: pytest -q tests/unit/test_dashboard_refresh_recovery.py tests/unit/test_dashboard_ledger_consistency.py tests/unit/test_dashboard_snapshot_refresh.py
+      - name: Synthetic static evidence integrity and refresh behavior
+        run: |
+          pytest -q tests/unit/test_synthetic_preview.py tests/unit/test_synthetic_receipt_bundle.py
+          node tests/browser/synthetic_preview_behavior.cjs
+          node tests/browser/synthetic_runtime_freshness.cjs
+          node tests/browser/synthetic_runtime_publication_identity.cjs
+      - name: Dashboard receipt job lineage (read-only)
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+        run: pytest -q tests/integration/test_dashboard_job_attribution.py tests/integration/test_dashboard_m2_partial_receipts_pg.py
+      - name: Restricted dashboard LOGIN and database-owner acceptance
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+        run: pytest -q tests/integration/test_dashboard_reader_boundary.py tests/integration/test_dashboard_m1_authenticated_projections_pg.py
       - name: Validate operations deployment shell syntax
         run: |
           for script in deploy/operations/*.sh; do
             bash -n "$script"
           done
+      - name: Independent static high-severity security review
+        run: |
+          python -m venv /tmp/hope-security-review
+          /tmp/hope-security-review/bin/python -m pip install -r constraints/security-review.txt
+          /tmp/hope-security-review/bin/python -m bandit -q -r src/hope --severity-level high
       - name: M4 reproducibility and acceptance preflight
         run: pytest -q tests/unit/test_release_builder.py tests/unit/test_build_evidence.py tests/unit/test_operational_acceptance.py
       - name: M5 offline image and recovery acceptance
         run: pytest -q tests/unit/test_release_image.py tests/unit/test_paper_history.py tests/unit/test_paper_signal_stop.py tests/unit/test_deployment_contract.py
+      - name: Staged controller crash and concurrency acceptance
+        run: pytest -q tests/unit/test_paper_controller.py tests/unit/test_paper_preflight.py tests/unit/test_paper_stage.py
+      - name: First-cycle handoff signatures and PostgreSQL one-use audit
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+        run: pytest -q tests/unit/test_first_cycle_authorization.py tests/unit/test_paper_handoff_repository.py tests/integration/test_first_cycle_handoff.py
+      - name: M4 upgrade rehearsal and constrained certified cycle
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+        run: pytest -q tests/unit/test_migration_upgrade_safety.py tests/unit/test_paper_release_plan.py tests/unit/test_schema_verification.py tests/integration/test_migration_upgrade_rehearsal.py tests/integration/test_certified_paper_bridge.py tests/integration/test_dashboard_m1_authenticated_projections_pg.py
+      - name: Provider window integrity acceptance
+        run: pytest -q tests/unit/test_provider_window_integrity.py
+      - name: Integrated independent startup and certified first cycle
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+        run: pytest -q tests/unit/test_startup_authority.py tests/unit/test_startup_diagnostics.py tests/integration/test_startup_transition_postgres.py tests/integration/test_provider_window_integrity_postgres.py
+      - name: Connected synthetic India and USA research chain
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+          HOPE_SYNTHETIC_RECEIPT_DIR: artifacts/synthetic-chain
+        run: pytest -q -s tests/integration/test_synthetic_research_chain_postgres.py
+      - name: Bind complete synthetic receipt bundle
+        run: >-
+          python tests/synthetic_receipt_bundle.py
+          --directory artifacts/synthetic-chain
+          --source-commit "$HOPE_SOURCE_COMMIT"
+          --tested-commit "$HOPE_TESTED_COMMIT"
+      - name: Preserve synthetic research receipts (not admission)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-research-chain-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-chain/*.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Build verified synthetic static preview
+        run: >-
+          python -m hope.api.synthetic_preview
+          --directory artifacts/synthetic-chain
+          --output artifacts/synthetic-preview
+          --source "$HOPE_SOURCE_COMMIT"
+          --tested "$HOPE_TESTED_COMMIT"
+      - name: Preserve static preview (not continuously updating market data)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-static-preview-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-preview/*
+          if-no-files-found: error
+          retention-days: 7
       - name: Tests
         env:
           HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope

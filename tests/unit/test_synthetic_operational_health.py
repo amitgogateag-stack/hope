@@ -1,0 +1,502 @@
+"""Adversarial checks for the synthetic runtime operator report."""
+
+import hashlib
+import json
+import sys
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+OVERLAY = Path(__file__).parents[2] / "deploy" / "synthetic_research"
+sys.path.insert(0, str(OVERLAY))
+
+import database_lifecycle  # noqa: E402
+import runtime  # noqa: E402
+from operational_health import (  # noqa: E402
+    RECEIPTS,
+    inventory_baseline_status,
+    inventory_status,
+    publication_status,
+    runtime_acceptance,
+    summarize,
+)
+from runtime import SOURCE, TESTED  # noqa: E402
+
+
+NOW = 1_800_000_000
+
+
+def publication():
+    evidence = json.dumps({"scope": "SYNTHETIC_LAB"}, separators=(",", ":"))
+    evidence_sha = hashlib.sha256(evidence.encode()).hexdigest()
+    metrics = json.dumps(
+        {"evidence_sha256": evidence_sha, "cases": {name: {} for name in RECEIPTS}},
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    started = NOW - 60
+    return {
+        "state": "CURRENT",
+        "slot": started // 300,
+        "source": SOURCE,
+        "tested": TESTED,
+        "research_started_at": datetime.fromtimestamp(started, UTC).isoformat(),
+        "research_finished_at": datetime.fromtimestamp(NOW - 30, UTC).isoformat(),
+        "evidence": evidence,
+        "sha256": evidence_sha,
+        "metrics": metrics,
+        "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
+    }
+
+
+def publication_bytes(value):
+    return (json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n").encode()
+
+
+def journal_event(**value):
+    return {**value, "runtime_event": runtime.RUNTIME_EVENT}
+
+
+def test_complete_publication_integrity_is_reported():
+    value = publication()
+    result = publication_status(value, NOW, publication_bytes(value))
+
+    assert result["integrity_valid"] is result["digest_valid"] is True
+    assert result["evidence_digest_valid"] is True
+    assert result["metrics_digest_valid"] is True
+    assert result["metrics_bound"] is True
+    assert result["identity_valid"] is result["time_valid"] is True
+    assert result["slot_time_valid"] is True
+    assert result["publication_sha256"] == hashlib.sha256(publication_bytes(value)).hexdigest()
+    assert result["age_seconds"] == 30
+
+
+@pytest.mark.parametrize(
+    "mutate,failed_field",
+    [
+        (lambda value: value.update(evidence=value["evidence"] + " "), "evidence_digest_valid"),
+        (lambda value: value.update(metrics=value["metrics"] + " "), "metrics_digest_valid"),
+        (
+            lambda value: value.update(
+                metrics=json.dumps(
+                    {
+                        "evidence_sha256": "0" * 64,
+                        "cases": {name: {} for name in RECEIPTS},
+                    }
+                )
+            ),
+            "metrics_bound",
+        ),
+        (
+            lambda value: value.update(
+                metrics=json.dumps(
+                    {
+                        "evidence_sha256": value["sha256"],
+                        "cases": {name: {} for name in sorted(RECEIPTS)[1:]},
+                    }
+                )
+            ),
+            "metrics_bound",
+        ),
+        (lambda value: value.update(source="0" * 40), "identity_valid"),
+        (lambda value: value.update(research_finished_at="not-a-time"), "time_valid"),
+        (lambda value: value.update(research_started_at="not-a-time"), "time_valid"),
+        (
+            lambda value: value.update(
+                research_started_at=value["research_started_at"].replace("+00:00", "Z")
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_started_at=datetime.fromtimestamp(NOW - 60).isoformat()
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_started_at=datetime.fromtimestamp(NOW - 60, UTC)
+                .astimezone(timezone(timedelta(hours=1)))
+                .isoformat()
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_started_at=datetime.fromtimestamp(NOW - 10, UTC).isoformat(),
+                research_finished_at=datetime.fromtimestamp(NOW - 30, UTC).isoformat(),
+            ),
+            "time_valid",
+        ),
+        (
+            lambda value: value.update(
+                research_finished_at=datetime.fromtimestamp(NOW + 1, UTC).isoformat()
+            ),
+            "time_valid",
+        ),
+        (lambda value: value.update(slot=value["slot"] - 1), "slot_time_valid"),
+    ],
+)
+def test_any_untrusted_publication_component_fails_closed(mutate, failed_field):
+    value = publication()
+    mutate(value)
+    if failed_field == "metrics_bound":
+        value["metrics_sha256"] = hashlib.sha256(value["metrics"].encode()).hexdigest()
+
+    result = publication_status(value, NOW, publication_bytes(value))
+
+    assert result[failed_field] is False
+    assert result["integrity_valid"] is result["digest_valid"] is False
+
+
+def test_malformed_publication_never_crashes_operator_report():
+    result = publication_status({"state": "CURRENT", "slot": True}, NOW)
+
+    assert result["integrity_valid"] is False
+    assert result["age_seconds"] is None
+
+
+def test_refresh_binds_slot_and_start_to_one_clock_sample(
+    tmp_path, monkeypatch, capsys
+):
+    sampled = NOW + 299.75
+
+    class Lifecycle:
+        def __init__(self, *_):
+            pass
+
+        def cleanup(self, **_):
+            pass
+
+    monkeypatch.setattr(runtime.time, "time", lambda: sampled)
+    monkeypatch.setattr(runtime, "probe_socket", lambda _: ("postgresql://fixture", "16"))
+    monkeypatch.setattr(runtime, "run_research", lambda *_: ("{}", "16", "{}"))
+    monkeypatch.setattr(database_lifecycle, "DatabaseLifecycle", Lifecycle)
+    args = SimpleNamespace(state=tmp_path, repo=tmp_path)
+
+    assert runtime.refresh(args) == 0
+
+    result = json.loads((tmp_path / "current.json").read_text())
+    event = json.loads(capsys.readouterr().out)
+    assert result["slot"] == int(sampled) // runtime.SLOT_SECONDS
+    assert datetime.fromisoformat(result["research_started_at"]).timestamp() == sampled
+    assert event["publication_sha256"] == hashlib.sha256(
+        (tmp_path / "current.json").read_bytes()
+    ).hexdigest()
+    assert event["runtime_event"] == runtime.RUNTIME_EVENT
+
+
+def database(name, owner="hope_synth_runner", oid=10, size=8192, connections=0):
+    return {
+        "name": name, "owner": owner, "oid": oid,
+        "bytes": size, "connections": connections,
+    }
+
+
+def test_inventory_correlates_only_proven_idle_owned_orphans():
+    proven = "hope_lab_chain_" + "1" * 32
+    active = "hope_lab_chain_" + "2" * 32
+    unknown = "hope_lab_chain_" + "3" * 32
+    legacy = "hope_lab_chain_" + "4" * 32
+    replaced = "hope_lab_chain_" + "5" * 32
+    result = inventory_status([
+        database("hope_research_fixture_control", owner="hope_synth_dbo", oid=1, size=16384),
+        database(proven, oid=41),
+        database(active, oid=42, connections=1),
+        database(unknown, oid=43),
+        database(legacy, oid=44),
+        database(replaced, oid=55),
+    ], {proven: 41, active: 42, legacy: None, replaced: 54})
+
+    assert result["inventory_topology_valid"] is True
+    assert result["control_database_count"] == 1
+    assert result["temporary_name_count"] == 5
+    assert result["confirmed_orphans"] == [proven]
+    assert result["connected_temporary_names"] == [active]
+    assert result["name_correlated_orphan_candidates"] == [legacy]
+    assert result["orphan_oid_mismatches"] == [replaced]
+    assert result["unclassified_temporary_names"] == [active, unknown, legacy, replaced]
+    assert result["database_bytes"] == 57344
+    assert len(result["inventory_identity_sha256"]) == 64
+    assert len(result["inventory_state_sha256"]) == 64
+
+
+def test_failed_lifecycle_preserves_created_database_oid_evidence():
+    name = "hope_lab_chain_" + "6" * 32
+    invocation = "invocation-1"
+    timestamp = str(10 * 300 * 1_000_000)
+    entries = [
+        {"MESSAGE": json.dumps({"lifecycle": "CREATED", "database": name, "oid": 77}),
+         "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({"lifecycle": "CLEANUP_FAILED", "database": name}),
+         "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps(journal_event(state="FAILED", slot=10, code="TEST")),
+         "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["tracked_interrupted_databases"] == [name]
+    assert result["tracked_interrupted_database_oids"] == {name: 77}
+
+
+def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publication():
+    name = "hope_lab_chain_" + "7" * 32
+    entries = [
+        {"MESSAGE": "." + json.dumps({"lifecycle": "RESERVED", "database": name}),
+         "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
+        {"MESSAGE": "." + json.dumps({"state": "CURRENT", "slot": 10}),
+         "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
+        {"MESSAGE": json.dumps(journal_event(
+            state="FAILED", slot=10, code="INTERRUPTED"
+        )),
+         "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["tracked_interrupted_databases"] == [name]
+    assert result["tracked_interrupted_database_oids"] == {}
+    assert result["successful_slots"] == 0
+
+
+def test_unmarked_subprocess_json_cannot_claim_runtime_outcomes():
+    timestamp = "3000000000"
+    digest = "a" * 64
+    entries = [
+        {"MESSAGE": json.dumps({
+            "state": "CURRENT", "slot": 10, "publication_sha256": digest,
+        }), "_SYSTEMD_INVOCATION_ID": "forged-current",
+         "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({
+            "state": "FAILED", "slot": 10, "code": "FORGED",
+        }), "_SYSTEMD_INVOCATION_ID": "forged-failed",
+         "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({"state": "BUSY"}),
+         "_SYSTEMD_INVOCATION_ID": "forged-busy",
+         "__REALTIME_TIMESTAMP": timestamp},
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["successful_slots"] == 0
+    assert result["failed_invocations"] == 0
+    assert result["overlap_refusals"] == 0
+    assert result["publication_sha256_by_slot"] == {}
+
+
+def test_marked_runtime_event_is_counted():
+    digest = "a" * 64
+    result = summarize([{
+        "MESSAGE": json.dumps(journal_event(
+            state="CURRENT", slot=10, publication_sha256=digest
+        )),
+        "_SYSTEMD_INVOCATION_ID": "runtime",
+        "__REALTIME_TIMESTAMP": "3000000000",
+    }], 10, 10)
+
+    assert result["successful_slots"] == 1
+    assert result["publication_sha256_by_slot"] == {"10": [digest]}
+
+
+@pytest.mark.parametrize(
+    "catalog,field,value",
+    [
+        ([], "control_database_count", 0),
+        ([database("hope_research_fixture_control", owner="hope_synth_runner")],
+         "wrong_owner_database_names", ["hope_research_fixture_control"]),
+        ([database("hope_research_fixture_control", owner="hope_synth_dbo"), database("hope_unexpected")],
+         "unexpected_database_names", ["hope_unexpected"]),
+        ([database("hope_research_fixture_control", owner="hope_synth_dbo"), {"name": "hope_bad"}],
+         "invalid_inventory_rows", [1]),
+        ([database("hope_research_fixture_control", owner="hope_synth_dbo"),
+          database("hope_lab_chain_" + "f" * 32),
+          database("hope_lab_chain_" + "f" * 32)],
+         "duplicate_database_names", ["hope_lab_chain_" + "f" * 32]),
+    ],
+)
+def test_inventory_topology_anomalies_fail_closed(catalog, field, value):
+    result = inventory_status(catalog, {})
+
+    assert result["inventory_topology_valid"] is False
+    assert result[field] == value
+
+
+def test_inventory_digests_are_order_independent_but_state_sensitive():
+    control = database("hope_research_fixture_control", owner="hope_synth_dbo")
+    temporary = database("hope_lab_chain_" + "a" * 32)
+    forward = inventory_status([control, temporary], {})
+    reverse = inventory_status([temporary, control], {})
+    changed = inventory_status([control, {**temporary, "bytes": 16384}], {})
+    replaced = inventory_status([control, {**temporary, "oid": 11}], {})
+
+    assert forward["inventory_identity_sha256"] == reverse["inventory_identity_sha256"]
+    assert forward["inventory_state_sha256"] == reverse["inventory_state_sha256"]
+    assert forward["inventory_identity_sha256"] == changed["inventory_identity_sha256"]
+    assert forward["inventory_state_sha256"] != changed["inventory_state_sha256"]
+    assert forward["inventory_identity_sha256"] != replaced["inventory_identity_sha256"]
+
+
+def test_inventory_baseline_requires_exact_canonical_identity_digest():
+    digest = "a" * 64
+
+    assert inventory_baseline_status({"inventory_identity_sha256": digest}, digest) == {
+        "baseline_inventory_identity_sha256": digest,
+        "inventory_identity_matches_baseline": True,
+    }
+    assert inventory_baseline_status({"inventory_identity_sha256": digest}, "b" * 64)[
+        "inventory_identity_matches_baseline"
+    ] is False
+    assert inventory_baseline_status({"inventory_identity_sha256": digest}, "A" * 64) == {
+        "baseline_inventory_identity_sha256": None,
+        "inventory_identity_matches_baseline": False,
+    }
+
+
+def acceptable_runtime():
+    publication_sha256 = "a" * 64
+    return {
+        "first_slot": 100,
+        "last_due_slot": 387,
+        "scheduled_slots": 288,
+        "successful_slots": 288,
+        "slots_without_success": [],
+        "failed_invocations": 0,
+        "unaccounted_slots": [],
+        "duplicate_publications": 0,
+        "overlap_refusals": 0,
+        "failures_in_unsettled_slots": {},
+        "publication": {
+            "state": "CURRENT", "slot": 387, "integrity_valid": True,
+            "age_seconds": 30, "publication_sha256": publication_sha256,
+        },
+        "publication_sha256_by_slot": {
+            str(slot): [publication_sha256] for slot in range(100, 388)
+        },
+        "database_growth_bytes": 0,
+        "disk_growth_kib": 0,
+        "inventory_topology_valid": True,
+        "inventory_identity_matches_baseline": True,
+        "inventory_row_count": 1,
+        "control_database_count": 1,
+        "temporary_name_count": 0,
+        "confirmed_orphans": [],
+        "name_correlated_orphan_candidates": [],
+        "orphan_oid_mismatches": [],
+        "unclassified_temporary_names": [],
+        "connected_temporary_names": [],
+        "unexpected_database_names": [],
+        "wrong_owner_database_names": [],
+        "duplicate_database_names": [],
+        "timer": {"ActiveState": "active", "SubState": "waiting", "UnitFileState": "enabled"},
+    }
+
+
+def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
+    result = runtime_acceptance(acceptable_runtime())
+
+    assert result["status"] == "PASS"
+    assert result["failed_checks"] == []
+    assert all(result["checks"].values())
+    assert result["scope"] == "SYNTHETIC_RUNTIME_ONLY"
+    assert result["authorizes_paper"] is result["authorizes_live"] is False
+
+
+@pytest.mark.parametrize(
+    "mutate,failed",
+    [
+        (lambda value: value.update(successful_slots=287, slots_without_success=[1]),
+         "every_slot_published_once"),
+        (lambda value: value["publication"].update(age_seconds=391), "fresh_publication"),
+        (lambda value: value.update(temporary_name_count=1, inventory_row_count=2,
+                                    unclassified_temporary_names=["hope_lab_chain_" + "7" * 32]),
+         "clean_single_control_database"),
+        (lambda value: value.update(name_correlated_orphan_candidates=["hope_lab_chain_" + "8" * 32]),
+         "no_orphan_candidates"),
+        (lambda value: value.update(inventory_identity_matches_baseline=False),
+         "inventory_identity_unchanged"),
+        (lambda value: value["timer"].update(UnitFileState="disabled"),
+         "timer_active_waiting_enabled"),
+    ],
+)
+def test_runtime_acceptance_fails_closed_on_observation_gap(mutate, failed):
+    report = acceptable_runtime()
+    mutate(report)
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert failed in result["failed_checks"]
+    assert result["authorizes_paper"] is result["authorizes_live"] is False
+
+
+def test_runtime_acceptance_rejects_missing_or_malformed_evidence():
+    result = runtime_acceptance({})
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert not any(result["checks"].values())
+
+
+@pytest.mark.parametrize("journal", [None, [], {}, {"387": []}, {"387": ["b" * 64]}])
+def test_acceptance_requires_one_digest_for_every_scheduled_publication(journal):
+    report = acceptable_runtime()
+    if journal is None:
+        del report["publication_sha256_by_slot"]
+    else:
+        report["publication_sha256_by_slot"] = journal
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_slot_has_publication_digest" in result["failed_checks"]
+
+
+def test_acceptance_binds_final_publication_bytes_to_final_journal_event():
+    report = acceptable_runtime()
+    report["publication_sha256_by_slot"]["387"] = ["b" * 64]
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "final_publication_journal_bound" in result["failed_checks"]
+
+@pytest.mark.parametrize("field,check", [
+    ("database_growth_bytes", "no_database_growth"),
+    ("disk_growth_kib", "no_cluster_disk_growth"),
+])
+@pytest.mark.parametrize("value", [1, 1073741824, None, False, "0"])
+def test_acceptance_rejects_missing_or_positive_growth_evidence(field, check, value):
+    report = acceptable_runtime()
+    if value is None:
+        del report[field]
+    else:
+        report[field] = value
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert check in result["failed_checks"]
+
+@pytest.mark.parametrize("slot", [None, True, 386, 388, 999])
+def test_acceptance_rejects_nonterminal_publication(slot):
+    report = acceptable_runtime()
+    report["publication"]["slot"] = slot
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "current_authenticated_publication" in result["failed_checks"]
+
+
+@pytest.mark.parametrize("first,last", [(None, 387), (True, 288), (100, None), (100, 388)])
+def test_acceptance_requires_exact_window_boundaries(first, last):
+    report = acceptable_runtime()
+    report.update(first_slot=first, last_due_slot=last)
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "full_24_hour_window" in result["failed_checks"]

@@ -223,6 +223,96 @@ def test_backtest_delays_fill_until_quote_availability():
     assert result.unfilled_order_ids == ()
 
 
+@pytest.mark.parametrize(
+    ("instrument_id", "signal_id"),
+    [
+        (
+            "11111111-1111-1111-1111-111111111111",
+            "51515151-5151-5151-5151-515151515151",
+        ),
+        (
+            "22222222-2222-2222-2222-222222222222",
+            "52525252-5252-5252-5252-525252525252",
+        ),
+    ],
+    ids=("india-synthetic", "usa-synthetic"),
+)
+def test_backtest_waits_for_effective_time_before_filling_final_quote(
+    instrument_id,
+    signal_id,
+):
+    first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    quote_time = first + timedelta(minutes=1)
+    effective_time = quote_time + timedelta(minutes=5)
+    first_bar = bar(first).model_copy(update={"instrument_id": instrument_id})
+    delayed = MarketBar(
+        instrument_id=instrument_id,
+        event_time=quote_time,
+        available_time=quote_time,
+        ingestion_time=quote_time,
+        effective_time=effective_time,
+        open=Decimal("120"),
+        high=Decimal("121"),
+        low=Decimal("119"),
+        close=Decimal("120"),
+        volume=Decimal("1000"),
+    )
+    signal = Signal(
+        signal_id=UUID(signal_id),
+        instrument_id=UUID(instrument_id),
+        strategy_version="synthetic-effective-clock-v1",
+        decision_time=first,
+        signal_type=SignalType.ENTRY,
+        conviction=Decimal("0.5"),
+        inputs_hash="8" * 64,
+    )
+    assessment = RiskAssessment(
+        signal_id=signal.signal_id,
+        decision=RiskDecision.APPROVE,
+        reason_code="SYNTHETIC_TEST_APPROVED",
+        approved_quantity=Decimal("1"),
+    )
+
+    result = backtest().run(
+        (first_bar, delayed),
+        lambda context: signal if context.as_of == first else None,
+        lambda _signal: assessment,
+        OrderSide.BUY,
+    )
+
+    assert len(result.events) == 1
+    assert result.events[0].event_time == effective_time
+    assert result.events[0].result.fill is not None
+    assert result.events[0].result.fill.fill_time == effective_time
+    assert result.events[0].bar == delayed
+    assert result.unfilled_order_ids == ()
+
+
+def test_backtest_rejects_signal_for_current_bar_with_future_effective_time():
+    first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    second = first + timedelta(minutes=1)
+    delayed = bar(second).model_copy(
+        update={"effective_time": second + timedelta(minutes=5)}
+    )
+    signal = Signal(
+        signal_id=UUID("53535353-5353-5353-5353-535353535353"),
+        instrument_id=UUID(INSTRUMENT),
+        strategy_version="synthetic-effective-clock-v1",
+        decision_time=second,
+        signal_type=SignalType.ENTRY,
+        conviction=Decimal("0.5"),
+        inputs_hash="9" * 64,
+    )
+
+    with pytest.raises(ValueError, match="SIGNAL_INSTRUMENT_NOT_UPDATED_AT_CONTEXT"):
+        backtest().run(
+            (bar(first), delayed),
+            lambda context: signal if context.as_of == second else None,
+            no_risk,
+            OrderSide.BUY,
+        )
+
+
 def test_backtest_context_does_not_advance_past_current_event_for_delayed_data():
     first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
     second = first + timedelta(minutes=1)

@@ -188,9 +188,12 @@ def test_exited_leader_with_inherited_stdout_does_not_escape_deadline(tmp_path):
     assert time.monotonic()-started<4
     pid=pidfile.read_text();stat_path=Path("/proc")/pid/"stat"
     deadline=time.monotonic()+1
-    while stat_path.exists():
-        try:state=stat_path.read_text().rsplit(")",1)[1].split()[0]
-        except FileNotFoundError:break
+    while True:
+        try:
+            state = stat_path.read_text().rsplit(")", 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            # Linux can report ESRCH if the process exits after procfs open.
+            break
         if state=="Z":break
         assert time.monotonic()<deadline,"descendant survived process-group cleanup"
         time.sleep(.01)

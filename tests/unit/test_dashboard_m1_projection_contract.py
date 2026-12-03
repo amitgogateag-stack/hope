@@ -76,6 +76,31 @@ def test_wrong_projection_shape_rejected(value):
         verified_projections(value, datetime.now(timezone.utc))
 
 
+@pytest.mark.parametrize("reason", [
+    "PROVIDER_DISPLAY_NOT_PERMITTED",
+    "PROVIDER_RETENTION_EXPIRED",
+    "PROVIDER_AUTHORIZATION_REQUIRED",
+])
+def test_market_data_unavailable_reason_is_bounded_and_preserved(reason):
+    value = projections()
+    value["market_data"] = {"status": "UNAVAILABLE", "reason": reason,
+                            "provider": "NEVER_EXPOSE", "bar_count": 99}
+
+    safe = verified_projections(value, datetime.now(timezone.utc))
+
+    assert safe["market_data"] == {"status": "UNAVAILABLE", "reason": reason}
+    assert "NEVER_EXPOSE" not in str(safe)
+
+
+@pytest.mark.parametrize("reason", ["PRIVATE_PROVIDER_ERROR", None, [], {}])
+def test_market_data_unavailable_reason_rejects_unbounded_values(reason):
+    value = projections()
+    value["market_data"] = {"status": "UNAVAILABLE", "reason": reason}
+
+    with pytest.raises(ValueError, match="MARKET_DATA_REASON_INVALID"):
+        verified_projections(value, datetime.now(timezone.utc))
+
+
 def test_market_timestamp_order_compares_instants_across_offsets():
     value = projections()
     value["market_data"].update(bar_count=1, latest_event_at="2026-01-01T12:00:00+05:30", latest_available_at="2026-01-01T07:00:00+00:00")

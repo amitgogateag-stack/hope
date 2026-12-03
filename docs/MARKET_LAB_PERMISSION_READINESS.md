@@ -1,0 +1,32 @@
+# Market LAB permission readiness
+
+The read-only compatibility probe distinguishes canonical schema readiness from
+permission to ingest. An exact migration history and all canonical columns set
+`schema_ready=true`; they do not set `ingestion_ready=true` by themselves.
+
+The `hope.market-lab-compatibility.v2` report keeps ingestion fail closed unless
+the caller supplies all three metadata inputs:
+
+- the reviewed `MarketDataStorageAuthorization` receipt;
+- matching `MarketDataFileEvidence` containing the provider contract and payload
+  digests, source and acquisition time; and
+- an aware evaluation time inside both the authorization and retention windows.
+
+The probe evaluates those objects without opening or reading the provider
+payload. Missing metadata reports `NOT_EVALUATED`. A denied, revoked, expired,
+future, source-mismatched or contract-mismatched receipt reports `DENIED` and
+keeps ingestion unavailable. Partial permission inputs are rejected rather than
+silently treated as a schema-only success.
+
+`ingestion_ready=true` therefore means only that the inspected isolated database
+has the canonical schema and that the supplied storage permission metadata is
+current for the supplied evidence. It does not establish display permission,
+provider authenticity, strategy qualification, independent release admission,
+PAPER authority or LIVE authority. The later manifest, transactional ingestion,
+PIT-read and dashboard-display gates remain independently mandatory.
+
+The CLI intentionally supplies no provider metadata, so its report can confirm
+schema compatibility but must show `ingestion_ready=false` and
+`PROVIDER_PERMISSION_NOT_EVALUATED`. No reported provider rows should be read,
+persisted or displayed until separately reviewed permission evidence is
+available.

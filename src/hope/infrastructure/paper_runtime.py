@@ -287,6 +287,19 @@ class _RollbackFailedPaperWork(Exception):
     """Internal signal: discard partial work while preserving a FAILED lifecycle."""
 
 
+def _assert_terminal_skip_proven(connection: Connection, job_run: ScheduledJobRun) -> None:
+    """Apply the same durable proof to restarts and lost concurrent claims."""
+    recovery = assess_due_paper_recovery(
+        connection,
+        (job_run,),
+        current=job_run.scheduled_for,
+        max_lateness=timedelta(0),
+    )
+    recovery.assert_safe_to_execute()
+    if job_run.job_run_id not in recovery.terminal_run_ids:
+        raise RuntimeError("PAPER_JOB_TERMINAL_SKIP_NOT_PROVEN")
+
+
 def run_paper_once(
     engine: Engine,
     job_run: ScheduledJobRun,
@@ -294,6 +307,7 @@ def run_paper_once(
     *,
     now: Callable[[], datetime],
     claim_window: tuple[datetime, datetime] | None = None,
+    transaction_check=None,
 ) -> PaperCycleOutcome:
     """Execute exactly one registered PAPER job and durably preserve terminal state.
 
@@ -312,6 +326,7 @@ def run_paper_once(
 
     with engine.begin() as connection:
         SqlAlchemyPaperEnvironmentControlRepository(connection).assert_running()
+        if transaction_check is not None:transaction_check(connection,'prepare')
         # A durable terminal run must not depend on PIT inputs still being
         # available on restart. Authenticate the exact run identity before
         # resolving a connection-bound handler, without replaying its work.
@@ -322,13 +337,7 @@ def run_paper_once(
                 # authentication as scheduler preflight. A terminal job row alone
                 # cannot authorize a skip when its durable effects are partial,
                 # contradictory, or fail execution-lineage verification.
-                recovery = assess_due_paper_recovery(
-                    connection,
-                    (job_run,),
-                    current=job_run.scheduled_for,
-                    max_lateness=timedelta(0),
-                )
-                recovery.assert_safe_to_execute()
+                _assert_terminal_skip_proven(connection, job_run)
                 return PaperCycleOutcome.SKIPPED_TERMINAL
             if durable.status is JobRunStatus.CLAIMED:
                 raise RuntimeError("PAPER_JOB_INCOMPLETE_PRIOR_CLAIM")
@@ -339,6 +348,7 @@ def run_paper_once(
             if isinstance(registered_work, ConnectionBoundPaperJob)
             else registered_work
         )
+        if transaction_check is not None:transaction_check(connection,'claim')
         # A connection-bound handler may spend time reading PIT market inputs.
         # The scheduler's pre-bind deadline check cannot authorize a claim
         # after that preparation crosses the permitted execution window.
@@ -382,6 +392,10 @@ def run_paper_once(
                         raise
                     work_error = exc
                     raise _RollbackFailedPaperWork() from exc
+                if outcome is PaperCycleOutcome.SKIPPED_TERMINAL:
+                    # The winner may have committed between the first lookup
+                    # and the claim. Its lifecycle alone cannot prove a skip.
+                    _assert_terminal_skip_proven(connection, job_run)
         except _RollbackFailedPaperWork:
             repository = SqlAlchemyJobRunRepository(connection)
             if not repository.claim(job_run):
@@ -394,6 +408,9 @@ def run_paper_once(
             )
             if not repository.complete(completion):
                 raise RuntimeError("PAPER_JOB_COMPLETION_CONFLICT")
+
+        if transaction_check is not None:
+            transaction_check(connection,'commit' if work_error is None else 'failure')
 
     if work_error is not None:
         raise work_error

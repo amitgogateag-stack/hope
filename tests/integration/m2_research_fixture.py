@@ -36,12 +36,14 @@ from hope.infrastructure.repositories.strategy_candidates import SqlAlchemyStrat
 from hope.infrastructure.repositories.universe_snapshots import UniverseSnapshotRepository
 
 
-def seed(connection, *, configuration=None, market=StrategyMarket.USA, as_of=None, include_quote=False, certified=True, backtest_override=None):
+def seed(connection, *, configuration=None, market=StrategyMarket.USA, as_of=None, include_quote=False, certified=True, backtest_override=None, history_minutes=1, ingest=None, backtest_runner=None, evaluation_payload=None):
     """Return a fully persisted synthetic certified comparison + promoted version.
 
     Caller owns commit/rollback and migrations. No trigger, constraint, isolation
     level or database policy is disabled. Every fixture receives unique identity.
     """
+    if type(history_minutes) is not int or not 1 <= history_minutes <= 60:
+        raise ValueError("SYNTHETIC_HISTORY_MINUTES_INVALID")
     as_of = (as_of or datetime(2025, 9, 15, 14, tzinfo=UTC)).astimezone(UTC)
     strategy_id, strategy_version_id, instrument_id, dataset_id, dataset_version_id, universe_id, universe_version_id = (uuid4() for _ in range(7))
     exchange = "NYSE" if market is StrategyMarket.USA else "NSE"
@@ -56,14 +58,18 @@ def seed(connection, *, configuration=None, market=StrategyMarket.USA, as_of=Non
         ("INSERT INTO universe_members(universe_version_id,instrument_id,valid_from,valid_to) VALUES (:id,:instrument,:start,:end)", {"id": universe_version_id, "instrument": instrument_id, "start": as_of-timedelta(days=1), "end": as_of+timedelta(days=1)}),
     ]:
         connection.execute(text(sql), args)
-    request = MarketDataRequest("TEST", ("ABC",), as_of-timedelta(minutes=1), as_of + (timedelta(minutes=1) if include_quote else timedelta(0)), timedelta(minutes=1))
+    request = MarketDataRequest("TEST", ("ABC",), as_of-timedelta(minutes=history_minutes), as_of + (timedelta(minutes=1) if include_quote else timedelta(0)), timedelta(minutes=1))
     identities = {("TEST", "ABC"): instrument_id}
-    SqlAlchemyMarketDataCoverageManifestRepository(connection).declare(dataset_version_id, universe_version_id, (request,), identity_map=identities)
     bar = MarketBar(instrument_id=str(instrument_id), event_time=request.start, available_time=request.start,
         ingestion_time=request.start, open="100", high="101", low="99", close="100", volume="1000")
-    bars = (bar,) if not include_quote else (bar, bar.model_copy(update={"event_time": as_of, "available_time": as_of, "ingestion_time": as_of}))
-    SqlAlchemyMarketBarSink(connection).append(dataset_version_id, bars)
-    SqlAlchemyMarketDataVersionFinalizer(connection).finalize(dataset_version_id, (request,), identity_map=identities)
+    bars = tuple(bar.model_copy(update={"event_time": instant, "available_time": instant, "ingestion_time": instant})
+                 for _, instant in request.expected_keys)
+    if ingest is None:
+        SqlAlchemyMarketDataCoverageManifestRepository(connection).declare(dataset_version_id, universe_version_id, (request,), identity_map=identities)
+        SqlAlchemyMarketBarSink(connection).append(dataset_version_id, bars)
+        SqlAlchemyMarketDataVersionFinalizer(connection).finalize(dataset_version_id, (request,), identity_map=identities)
+    else:
+        bars = ingest(connection, dataset_version_id, universe_version_id, request, identities, bars)
     manifest_hash = connection.execute(text("SELECT manifest_hash FROM market_data_coverage_manifests WHERE dataset_version_id=:id"), {"id": dataset_version_id}).scalar_one()
     universe_snapshot = UniverseSnapshotRepository(connection).get(universe_version_id)
 
@@ -75,8 +81,9 @@ def seed(connection, *, configuration=None, market=StrategyMarket.USA, as_of=Non
     # The actual existing backtest engine produces this zero-trade evidence with
     # explicit nonzero transaction-cost configuration; no profitable edge is
     # fabricated to satisfy a threshold. This fixture tests reviewer authority.
-    result = DeterministicBacktest(Decimal("1000"), CostModel("m2-cost-v1", Decimal("0.001"), Decimal("2"))).run(
-        bars, lambda _: None, lambda _: None, OrderSide.BUY)
+    result = (backtest_runner(bars) if backtest_runner is not None else
+        DeterministicBacktest(Decimal("1000"), CostModel("m2-cost-v1", Decimal("0.001"), Decimal("2"))).run(
+            bars, lambda _: None, lambda _: None, OrderSide.BUY))
     for experiment_id, config in zip(experiment_ids, config_values):
         config_hash = configuration_hash(config)
         connection.execute(text("INSERT INTO configuration_snapshots(configuration_hash,canonical_json) VALUES (:hash,CAST(:value AS JSONB)) ON CONFLICT(configuration_hash) DO NOTHING"), {"hash": config_hash, "value": json.dumps(config, sort_keys=True, separators=(",", ":"))})
@@ -115,6 +122,8 @@ def seed(connection, *, configuration=None, market=StrategyMarket.USA, as_of=Non
     for stage in REQUIRED_EVALUATION_STAGES:
         evidence = {"stage": stage, "status": "RECORDED", "synthetic_fixture": True,
             "cost_inclusive": True, "control_total_return": "0", "variant_total_return": "0"}
+        if evaluation_payload is not None:
+            evidence = evaluation_payload(stage, evidence, bars)
         result_repo.persist(ResearchEvaluationResultDefinition(variant_experiment_id=experiment_ids[1], control_run_id=runs[0], variant_run_id=runs[1], stage=stage, protocol_hash=protocol_hash, canonical_result=evidence, result_fingerprint=research_evaluation_result_fingerprint(evidence)))
     stage_records = result_repo.list_by_run_pair(experiment_ids[1], runs[0], runs[1])
     comparison = build_research_comparison(variant_experiment_id=experiment_ids[1], control_run_id=runs[0], variant_run_id=runs[1], control_result_fingerprint=result_hashes[0], variant_result_fingerprint=result_hashes[1], protocol_hash=protocol_hash, stage_results={record.stage: {"result_fingerprint": record.result_fingerprint, "result": record.canonical_result} for record in stage_records})

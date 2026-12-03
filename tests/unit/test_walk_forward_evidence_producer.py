@@ -27,14 +27,17 @@ class _SourceResolver:
         return self.evidence_by_run_id[run_id]
 
 
-def _certified(pnl="10", sharpe="1.0"):
+def _certified(pnl="10", sharpe="1.0", *, as_of="2026-02-20T00:00:00+00:00"):
     return {
         "schema": "hope.certified-backtest-result.v3",
         "execution_provenance": {"verified": True},
-        "research_provenance": {"verified": True},
+        "research_provenance": {"verified": True, "as_of": as_of},
         "backtest": {
             "schema": "hope.backtest-result.v1",
             "result": {
+                "valuations": [{"as_of": as_of}],
+                "decisions": [],
+                "events": [],
                 "metrics": {
                     "initial_equity": "100",
                     "final_equity": "110",
@@ -77,7 +80,7 @@ def test_walk_forward_producer_resolves_sources_binds_windows_and_persists():
     source_1, source_2 = uuid4(), uuid4()
     resolver = _SourceResolver({
         source_1: _certified("10", "1.0"),
-        source_2: _certified("12", "1.1"),
+        source_2: _certified("12", "1.1", as_of="2026-03-20T00:00:00+00:00"),
     })
     w1 = _window(
         "2026-01-01T00:00:00+00:00",
@@ -141,6 +144,80 @@ def test_walk_forward_producer_rejects_window_drift_before_resolution():
     assert repository.persisted == []
 
 
+@pytest.mark.parametrize("collection,timestamp", [
+    ("valuations", "as_of"), ("decisions", "decision_time"), ("events", "event_time")
+])
+@pytest.mark.parametrize("observed", [
+    "2026-01-31T23:59:59+00:00",  # before the test interval
+    "2026-03-01T00:00:00+00:00",  # exclusive test end
+    "2026-02-21T00:00:00+00:00",  # later than the source PIT cutoff
+    "2026-02-20T00:00:00",  # timezone-naive
+])
+def test_walk_forward_source_activity_is_bounded(collection, timestamp, observed):
+    repository = _Repository()
+    run_id = uuid4()
+    definition = _window(
+        "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00",
+        "2026-02-01T00:00:00+00:00", "2026-03-01T00:00:00+00:00",
+    )
+    certified = _certified()
+    certified["backtest"]["result"][collection] = [{timestamp: observed}]
+    with pytest.raises(ValueError, match="WALK_FORWARD_SOURCE_WINDOW_MISMATCH:f1"):
+        WalkForwardEvidenceProducer(repository, _SourceResolver({run_id: certified})).produce(
+            uuid4(), stage_protocol=_protocol(["f1"], {"f1": definition}),
+            folds=[_fold("f1", definition, run_id)],
+        )
+    assert repository.persisted == []
+
+
+def test_walk_forward_allows_inclusive_source_cutoff_with_exclusive_activity_end():
+    repository = _Repository()
+    run_id = uuid4()
+    definition = _window(
+        "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00",
+        "2026-02-01T00:00:00+00:00", "2026-03-01T00:00:00+00:00",
+    )
+    certified = _certified(as_of=definition["test_end"])
+    result = certified["backtest"]["result"]
+    result["valuations"] = [{"as_of": definition["test_start"]}]
+    result["decisions"] = [{"decision_time": definition["test_start"]}]
+    result["events"] = [{"event_time": "2026-02-28T23:59:59+00:00"}]
+    record = WalkForwardEvidenceProducer(repository, _SourceResolver({run_id: certified})).produce(
+        uuid4(), stage_protocol=_protocol(["f1"], {"f1": definition}),
+        folds=[_fold("f1", definition, run_id)],
+    )
+    assert repository.persisted == [record]
+
+
+@pytest.mark.parametrize("defect", [
+    "missing_provenance", "invalid_provenance", "invalid_valuations",
+    "invalid_decisions", "invalid_events", "invalid_entry", "missing_timestamp",
+])
+def test_walk_forward_malformed_source_activity_cannot_persist(defect):
+    repository = _Repository()
+    run_id = uuid4()
+    definition = _window(
+        "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00",
+        "2026-02-01T00:00:00+00:00", "2026-03-01T00:00:00+00:00",
+    )
+    certified = _certified()
+    result = certified["backtest"]["result"]
+    if defect == "missing_provenance":
+        del certified["research_provenance"]
+    elif defect == "invalid_provenance":
+        certified["research_provenance"] = []
+    elif defect.startswith("invalid_") and defect != "invalid_entry":
+        result[defect.removeprefix("invalid_")] = {}
+    else:
+        result["events"] = [None if defect == "invalid_entry" else {}]
+    with pytest.raises(ValueError, match="WALK_FORWARD_SOURCE_WINDOW_MISMATCH:f1"):
+        WalkForwardEvidenceProducer(repository, _SourceResolver({run_id: certified})).produce(
+            uuid4(), stage_protocol=_protocol(["f1"], {"f1": definition}),
+            folds=[_fold("f1", definition, run_id)],
+        )
+    assert repository.persisted == []
+
+
 def test_walk_forward_producer_propagates_verified_source_failure():
     repository = _Repository()
     source_run_id = uuid4()
@@ -156,5 +233,33 @@ def test_walk_forward_producer_propagates_verified_source_failure():
             uuid4(),
             stage_protocol=_protocol(["f1"], {"f1": definition}, ("total_pnl",)),
             folds=[_fold("f1", definition, source_run_id)],
+        )
+    assert repository.persisted == []
+
+
+@pytest.mark.parametrize("defect", ["wrong_source", "training_trade", "test_end_fill", "missing_valuations"])
+def test_walk_forward_producer_refuses_metrics_without_matching_test_activity(defect):
+    repository = _Repository()
+    run_id = uuid4()
+    definition = _window(
+        "2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00",
+        "2026-02-01T00:00:00+00:00", "2026-03-01T00:00:00+00:00",
+    )
+    certified = _certified()
+    result = certified["backtest"]["result"]
+    if defect == "wrong_source":
+        certified = _certified(as_of="2026-04-20T00:00:00+00:00")
+    elif defect == "training_trade":
+        result["decisions"] = [{"decision_time": definition["train_start"]}]
+    elif defect == "test_end_fill":
+        result["events"] = [{"event_time": definition["test_end"]}]
+    else:
+        result["valuations"] = []
+
+    with pytest.raises(ValueError, match="WALK_FORWARD_SOURCE_WINDOW_MISMATCH:f1"):
+        WalkForwardEvidenceProducer(repository, _SourceResolver({run_id: certified})).produce(
+            uuid4(),
+            stage_protocol=_protocol(["f1"], {"f1": definition}),
+            folds=[_fold("f1", definition, run_id)],
         )
     assert repository.persisted == []
