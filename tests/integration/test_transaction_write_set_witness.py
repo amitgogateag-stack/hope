@@ -69,11 +69,15 @@ def witness_case(startup_database, prepare):
             connection.execute(text('UPDATE financial_witness.policy SET generation=:generation'),
                 {'generation':value['case']['policy']['generation']})
         startup.bootstrap(worker, value['case']['verify_startup'](), MIGRATIONS)
-        permit = value['case']['verify_execution']()
-        check, original, complete = startup.execution_callbacks(worker, permit)
-        state = dict(value=value, permit=permit, root=root, private=private, outcome=path, nonce=None)
+        state = dict(value=value, permit=None, root=root, private=private, outcome=path, nonce=None)
         def run(*, manifest=None, signed_change=None, wrong_key=False, omit_approval=False, omit_seal=False,
                 ttl=None, after_seal=None, completion=None):
+            # Acquire the five-second modeled stage witness at the last safe
+            # moment. Extending its TTL would hide the expiry boundary that
+            # this suite is intended to exercise.
+            permit = value['case']['verify_execution']()
+            check, original, complete = startup.execution_callbacks(worker, permit)
+            state['permit'] = permit
             def transaction(connection, phase):
                 if phase == 'prepare':
                     state['nonce'] = reserve(admin, connection, permit.authorization_sha256, path, ttl=ttl)
