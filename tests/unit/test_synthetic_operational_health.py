@@ -12,7 +12,7 @@ import pytest
 OVERLAY = Path(__file__).parents[2] / "deploy" / "synthetic_research"
 sys.path.insert(0, str(OVERLAY))
 
-from operational_health import publication_status  # noqa: E402
+from operational_health import RECEIPTS, publication_status  # noqa: E402
 from runtime import SOURCE, TESTED  # noqa: E402
 
 
@@ -23,7 +23,7 @@ def publication():
     evidence = json.dumps({"scope": "SYNTHETIC_LAB"}, separators=(",", ":"))
     evidence_sha = hashlib.sha256(evidence.encode()).hexdigest()
     metrics = json.dumps(
-        {"evidence_sha256": evidence_sha, "cases": {"case.json": {}}},
+        {"evidence_sha256": evidence_sha, "cases": {name: {} for name in RECEIPTS}},
         separators=(",", ":"),
         sort_keys=True,
     )
@@ -58,7 +58,23 @@ def test_complete_publication_integrity_is_reported():
         (lambda value: value.update(metrics=value["metrics"] + " "), "metrics_digest_valid"),
         (
             lambda value: value.update(
-                metrics=json.dumps({"evidence_sha256": "0" * 64, "cases": {}})
+                metrics=json.dumps(
+                    {
+                        "evidence_sha256": "0" * 64,
+                        "cases": {name: {} for name in RECEIPTS},
+                    }
+                )
+            ),
+            "metrics_bound",
+        ),
+        (
+            lambda value: value.update(
+                metrics=json.dumps(
+                    {
+                        "evidence_sha256": value["sha256"],
+                        "cases": {name: {} for name in sorted(RECEIPTS)[1:]},
+                    }
+                )
             ),
             "metrics_bound",
         ),

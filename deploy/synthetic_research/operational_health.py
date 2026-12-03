@@ -15,6 +15,11 @@ from runtime import LIMIT, SOURCE, TESTED, trusted_file
 UNIT = "hope-synthetic-research-refresh.service"
 CONTROL = "hope_research_fixture_control"
 DROP_ERROR = re.compile(r'^E\s+\[SQL: DROP DATABASE "(hope_lab_chain_[0-9a-f]{32})" WITH \(FORCE\)\]$')
+RECEIPTS = {
+    f"SYNTHETIC_LAB_{market}_{scenario}.json"
+    for market in ("INDIA", "USA")
+    for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
+}
 
 
 def command(*args):
@@ -124,6 +129,7 @@ def publication_status(publication, now):
         type(metrics_document) is dict
         and metrics_document.get("evidence_sha256") == evidence_sha
         and type(metrics_document.get("cases")) is dict
+        and set(metrics_document["cases"]) == RECEIPTS
     )
     finished = publication.get("research_finished_at")
     try:
