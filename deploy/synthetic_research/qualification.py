@@ -169,6 +169,19 @@ def main():
         assert databases(control) == baseline
         print("PASS mismatched database identity refused", flush=True)
 
+        reserved = "hope_lab_chain_" + uuid4().hex
+        lifecycle.create(reserved)
+        different = "hope_lab_chain_" + uuid4().hex
+        try:
+            lifecycle.cleanup(expected=different)
+        except ValueError:
+            assert journal.exists() and reserved in databases(control)
+        else:
+            raise AssertionError("mismatched reservation was silently ignored")
+        lifecycle.cleanup(expected=reserved)
+        assert databases(control) == baseline and not journal.exists()
+        print("PASS mismatched cleanup target fails closed", flush=True)
+
         prior = (state / "current.json").read_bytes()
         publish = runtime.atomic_publish
 

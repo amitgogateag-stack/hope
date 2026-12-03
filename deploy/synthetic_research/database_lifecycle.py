@@ -80,7 +80,7 @@ class DatabaseLifecycle:
             raise ValueError("invalid synthetic database reservation")
         database = record.get("database")
         if expected is not None and database != expected:
-            return
+            raise ValueError("synthetic database reservation mismatch")
         oid = record.get("oid")
         if (type(database) is not str or not NAME.fullmatch(database)
                 or record.get("owner") != OWNER
