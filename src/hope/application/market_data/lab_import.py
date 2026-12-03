@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -83,12 +83,9 @@ _BOUND_WINDOW_FIELDS = {
 _BOUND_INSTRUMENT_FIELDS = {"source_symbol", "instrument_id"}
 
 
-def _authorization_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _authorization_time(clock: Callable[[], datetime]) -> datetime:
-    value = clock()
+def _authorization_time(connection: Connection) -> datetime:
+    """Use the database clock that governs the importing transaction."""
+    value = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
     if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("MARKET_DATA_STORAGE_EVALUATED_AT_INVALID")
     return value.astimezone(UTC)
@@ -308,14 +305,14 @@ def ingest_verified_export_to_lab(
     evidence: MarketDataFileEvidence,
     storage_authorization: MarketDataStorageAuthorization,
     qualification_receipt: Mapping[str, object],
-    authorization_clock: Callable[[], datetime] = _authorization_now,
 ) -> dict[str, object]:
     """Commit one verified export in an existing LAB staging version.
 
     This function owns the root transaction. Permission is checked using the
-    supplied trusted clock both before provider bytes are read and immediately
-    before the transaction commits. A caller-owned transaction is refused so a
-    successful return cannot remain provisional past the retention deadline.
+    PostgreSQL transaction clock both before provider bytes are read and
+    immediately before the transaction commits. A caller-owned transaction is
+    refused so a successful return cannot remain provisional past the retention
+    deadline, and callers cannot inject a stale authorization clock.
     """
     if not isinstance(connection, Connection):
         raise TypeError("MARKET_DATA_LAB_CONNECTION_REQUIRED")
@@ -333,15 +330,8 @@ def ingest_verified_export_to_lab(
     qualification = validate_market_data_export_qualification_receipt(
         qualification_receipt
     )
-    if not callable(authorization_clock):
-        raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REQUIRED")
     if connection.in_transaction():
         raise ValueError("MARKET_DATA_LAB_TRANSACTION_MUST_BE_OWNED")
-    authorization_started_at = _authorization_time(authorization_clock)
-    storage_authorization.authorize(
-        evidence,
-        evaluated_at=authorization_started_at,
-    )
     expected_windows = [
         {
             "start": request.start.astimezone(UTC).isoformat(),
@@ -383,6 +373,11 @@ def ingest_verified_export_to_lab(
     )
     receipt: dict[str, object]
     with connection.begin():
+        authorization_started_at = _authorization_time(connection)
+        storage_authorization.authorize(
+            evidence,
+            evaluated_at=authorization_started_at,
+        )
         actual_database_name: str = connection.execute(
             text("SELECT current_database()")
         ).scalar_one()
@@ -432,7 +427,7 @@ def ingest_verified_export_to_lab(
             or result["bar_count"] != expected_bar_count
         ):
             raise ValueError("MARKET_DATA_LAB_POSTCONDITION_FAILED")
-        authorization_committed_at = _authorization_time(authorization_clock)
+        authorization_committed_at = _authorization_time(connection)
         if authorization_committed_at < authorization_started_at:
             raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REGRESSED")
         storage_authorization.authorize(

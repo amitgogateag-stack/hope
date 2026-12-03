@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ import pytest
 
 from hope.application.market_data.lab_import import (
     _canonical_lab_import_binding,
+    ingest_verified_export_to_lab,
     validate_bound_lab_import_receipt,
     validate_lab_import_receipt,
 )
@@ -147,6 +149,12 @@ def test_receipt_binds_exact_payload_contract_and_authority_boundary():
     assert validate_lab_import_receipt(value) == value
     assert value["provider_payload_sha256"] != value["provider_contract_sha256"]
     assert value["paper_authority"] is value["release_admission"] is False
+
+
+def test_importer_exposes_no_caller_controlled_authorization_clock():
+    assert "authorization_clock" not in inspect.signature(
+        ingest_verified_export_to_lab
+    ).parameters
 
 
 @pytest.mark.parametrize(
