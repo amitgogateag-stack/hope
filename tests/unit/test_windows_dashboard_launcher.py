@@ -1,0 +1,53 @@
+"""Static safety contract for the Windows read-only dashboard launcher."""
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).parents[2]
+LAUNCHER = ROOT / "tools" / "windows" / "Start-HopeDashboard.ps1"
+
+
+def source():
+    return LAUNCHER.read_text(encoding="utf-8")
+
+
+def test_launcher_requires_explicit_instance_and_bounded_ports():
+    value = source()
+
+    assert "[Parameter(Mandatory = $true)]" in value
+    assert "^i-[0-9a-f]{8,17}$" in value
+    assert value.count("[ValidateRange(1024, 65535)]") == 2
+    assert "[int] $RemotePort = 8795" in value
+    assert "[int] $LocalPort = 18795" in value
+
+
+def test_launcher_verifies_identity_and_exact_online_ssm_target():
+    value = source()
+
+    assert "get-caller-identity" in value
+    assert "describe-instance-information" in value
+    assert "$nodes.Count -ne 1" in value
+    assert "$node.InstanceId -ne $InstanceId" in value
+    assert "$node.PingStatus -ne 'Online'" in value
+    assert "CHECK_ONLY_OK" in value
+
+
+def test_launcher_uses_loopback_only_port_forwarding():
+    value = source()
+
+    assert "AWS-StartPortForwardingSession" in value
+    assert "127.0.0.1" in value
+    assert "IPAddress]::Loopback" in value
+    assert "0.0.0.0" not in value
+    assert "Wait-LoopbackPort" in value
+    assert "Stop-Process -Id $session.Id" in value
+
+
+def test_launcher_contains_no_deployment_or_remote_command_path():
+    value = source().lower()
+
+    for forbidden in (
+        "send-command", "start-automation-execution", "aws s3", "scp ",
+        "put-object", "delete-object", "update-service", "restart-service",
+    ):
+        assert forbidden not in value
