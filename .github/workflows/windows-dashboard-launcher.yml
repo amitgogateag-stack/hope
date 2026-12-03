@@ -1,0 +1,45 @@
+name: Windows dashboard launcher
+
+on:
+  push:
+    paths:
+      - '.github/workflows/windows-dashboard-launcher.yml'
+      - 'tools/windows/Start-HopeDashboard.ps1'
+      - 'tests/unit/test_windows_dashboard_launcher.py'
+  pull_request:
+    paths:
+      - '.github/workflows/windows-dashboard-launcher.yml'
+      - 'tools/windows/Start-HopeDashboard.ps1'
+      - 'tests/unit/test_windows_dashboard_launcher.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Native PowerShell parse and safety contract
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Parse launcher with native PowerShell AST
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $path = (Resolve-Path 'tools/windows/Start-HopeDashboard.ps1').Path
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            $path, [ref]$tokens, [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -ne 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            throw "PowerShell parser rejected the dashboard launcher."
+          }
+      - name: Install bounded test dependency
+        run: python -m pip install -c constraints/ci-test.txt pytest
+      - name: Enforce launcher safety contract
+        run: python -m pytest -q tests/unit/test_windows_dashboard_launcher.py

@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
 LAUNCHER = ROOT / "tools" / "windows" / "Start-HopeDashboard.ps1"
+WORKFLOW = ROOT / ".github" / "workflows" / "windows-dashboard-launcher.yml"
 
 
 def source():
@@ -51,3 +52,16 @@ def test_launcher_contains_no_deployment_or_remote_command_path():
         "put-object", "delete-object", "update-service", "restart-service",
     ):
         assert forbidden not in value
+
+
+def test_windows_native_validation_is_secretless_and_path_scoped():
+    value = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "runs-on: windows-latest" in value
+    assert "timeout-minutes: 10" in value
+    assert "contents: read" in value
+    assert "Language.Parser]::ParseFile" in value
+    assert "tests/unit/test_windows_dashboard_launcher.py" in value
+    assert "tools/windows/Start-HopeDashboard.ps1" in value
+    assert "secrets." not in value
+    assert "aws " not in value.lower()
