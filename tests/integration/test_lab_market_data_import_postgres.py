@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from hope.api.market_data_export_qualification import qualify_provider_export
+from hope.application.market_data import lab_import as lab_import_module
 from hope.application.market_data.export_qualification_receipt import (
     market_data_export_qualification_sha256,
 )
@@ -27,7 +28,9 @@ from hope.infrastructure.postgres.migrations import apply_migrations
 
 
 @pytest.mark.integration
-def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, tmp_path, request):
+def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
+    postgres_engine, tmp_path, request, monkeypatch
+):
     lab_database_name = f"hope_lab_import_{uuid4().hex}"
     admin_engine = create_engine(postgres_engine.url, isolation_level="AUTOCOMMIT")
     with admin_engine.connect() as admin:
@@ -63,6 +66,9 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             t0 = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
             t1 = t0 + timedelta(minutes=1)
             t2 = t1 + timedelta(minutes=1)
+            trusted_now = connection.execute(
+                text("SELECT clock_timestamp()")
+            ).scalar_one().astimezone(UTC)
             connection.execute(text(
                 "INSERT INTO instruments(instrument_id,canonical_symbol,exchange,status) "
                 "VALUES (:id,:symbol,'TEST','ACTIVE')"
@@ -122,8 +128,8 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 permission_state="GRANTED",
                 usage_scope="RESEARCH_STORAGE",
                 valid_from=t0,
-                valid_until=t2 + timedelta(days=31),
-                retain_until=t2 + timedelta(days=30),
+                valid_until=trusted_now + timedelta(days=31),
+                retain_until=trusted_now + timedelta(days=30),
                 display_permitted=False,
             )
             plan = {
@@ -167,7 +173,6 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     evidence=evidence,
                     storage_authorization=authorization,
                     qualification_receipt=qualification,
-                    authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             transaction.commit()
             mismatched_qualification = deepcopy(qualification)
@@ -184,7 +189,6 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     evidence=evidence,
                     storage_authorization=authorization,
                     qualification_receipt=mismatched_qualification,
-                    authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests "
@@ -202,7 +206,6 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 evidence=evidence,
                 storage_authorization=authorization,
                 qualification_receipt=qualification,
-                authorization_clock=lambda: t2 + timedelta(minutes=3),
             )
             assert receipt["bar_count"] == 2 and receipt["sealed"] is True
             assert receipt["paper_authority"] is False
@@ -228,12 +231,12 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             assert manifest["storage_authorization"]["retain_until"] == (
                 authorization.retain_until.isoformat()
             )
-            assert receipt["authorization_started_at"] == (
-                t2 + timedelta(minutes=3)
-            ).isoformat()
-            assert receipt["authorization_committed_at"] == (
-                t2 + timedelta(minutes=3)
-            ).isoformat()
+            started_at = datetime.fromisoformat(receipt["authorization_started_at"])
+            committed_at = datetime.fromisoformat(
+                receipt["authorization_committed_at"]
+            )
+            assert trusted_now <= started_at <= committed_at
+            assert committed_at < authorization.retain_until
             connection.rollback()
 
             wrong_source_authorization = MarketDataStorageAuthorization(
@@ -243,8 +246,8 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                 permission_state="GRANTED",
                 usage_scope="RESEARCH_STORAGE",
                 valid_from=t0,
-                valid_until=t2 + timedelta(days=31),
-                retain_until=t2 + timedelta(days=30),
+                valid_until=trusted_now + timedelta(days=31),
+                retain_until=trusted_now + timedelta(days=30),
                 display_permitted=False,
             )
             with pytest.raises(ValueError, match="SOURCE_MISMATCH"):
@@ -259,7 +262,6 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     evidence=evidence,
                     storage_authorization=wrong_source_authorization,
                     qualification_receipt=qualification,
-                    authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests "
@@ -286,7 +288,6 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     evidence=evidence,
                     storage_authorization=authorization,
                     qualification_receipt=qualification,
-                    authorization_clock=lambda: t2 + timedelta(minutes=3),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests WHERE dataset_version_id=:id"
@@ -302,9 +303,14 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
             export.write_bytes(payload)
             authorization_times = iter(
                 (
-                    t2 + timedelta(minutes=3),
+                    trusted_now,
                     authorization.retain_until,
                 )
+            )
+            monkeypatch.setattr(
+                lab_import_module,
+                "_authorization_time",
+                lambda connection: next(authorization_times),
             )
             with pytest.raises(ValueError, match="RETENTION_EXPIRED"):
                 ingest_verified_export_to_lab(
@@ -318,7 +324,6 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(postgres_engine, 
                     evidence=evidence,
                     storage_authorization=authorization,
                     qualification_receipt=qualification,
-                    authorization_clock=lambda: next(authorization_times),
                 )
             assert connection.execute(text(
                 "SELECT count(*) FROM market_data_coverage_manifests "

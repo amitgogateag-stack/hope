@@ -116,7 +116,6 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 migrations_dir=migrations_dir,
                 storage_authorization=authorization,
                 provider_evidence=evidence,
-                permission_evaluated_at=evaluated_at,
             )
         assert authorized["schema_ready"] is True
         assert authorized["provider_permission_evaluated"] is True
@@ -124,6 +123,103 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
         assert authorized["provider_permission_reason"] is None
         assert authorized["ingestion_ready"] is True
         assert authorized["provider_payload_read"] is False
+
+        expired = MarketDataStorageAuthorization(
+            source=source,
+            provider_contract_sha256="b" * 64,
+            decision_receipt_sha256="d" * 64,
+            permission_state="GRANTED",
+            usage_scope="RESEARCH_STORAGE",
+            valid_from=evaluated_at - timedelta(days=2),
+            valid_until=evaluated_at - timedelta(microseconds=1),
+            retain_until=evaluated_at - timedelta(microseconds=1),
+            display_permitted=False,
+        )
+        with connection.begin():
+            expired_report = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+                storage_authorization=expired,
+                provider_evidence=evidence,
+            )
+        assert expired_report["schema_ready"] is True
+        assert expired_report["provider_permission_state"] == "DENIED"
+        assert expired_report["provider_permission_reason"] == (
+            "MARKET_DATA_STORAGE_AUTHORIZATION_NOT_CURRENT"
+        )
+        assert expired_report["ingestion_ready"] is False
+
+    with lab_engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE datasets ALTER COLUMN source TYPE varchar(32), "
+                "ALTER COLUMN source DROP NOT NULL"
+            )
+        )
+
+    with lab_engine.connect() as connection:
+        with connection.begin():
+            wrong_type = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+            )
+        assert wrong_type["migration_history"]["state"] == "EXACT"
+        assert wrong_type["canonical_schema_compatible"] is False
+        assert wrong_type["schema_ready"] is False
+        assert wrong_type["ingestion_ready"] is False
+        assert wrong_type["invalid_column_types"] == {
+            "datasets": {
+                "source": {"expected": "text", "actual": "varchar"},
+            }
+        }
+        assert wrong_type["invalid_column_nullability"] == {
+            "datasets": {
+                "source": {"expected": "NO", "actual": "YES"},
+            }
+        }
+        assert "CANONICAL_COLUMN_TYPES_INVALID" in wrong_type["reasons"]
+        assert "CANONICAL_COLUMN_NULLABILITY_INVALID" in wrong_type["reasons"]
+
+    with lab_engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE datasets ALTER COLUMN source TYPE text, "
+                "ALTER COLUMN source SET NOT NULL"
+            )
+        )
+        connection.execute(
+            text(
+                "ALTER TABLE market_bars "
+                "DROP CONSTRAINT ck_market_bars_close_finite"
+            )
+        )
+        connection.execute(
+            text("DROP TRIGGER trg_market_bars_immutable ON market_bars")
+        )
+
+    with lab_engine.connect() as connection:
+        with connection.begin():
+            missing_integrity = inspect_market_lab_compatibility(
+                connection,
+                expected_database_name=database_name,
+                migrations_dir=migrations_dir,
+            )
+        assert missing_integrity["migration_history"]["state"] == "EXACT"
+        assert missing_integrity["invalid_column_types"] == {}
+        assert missing_integrity["invalid_column_nullability"] == {}
+        assert missing_integrity["canonical_schema_compatible"] is False
+        assert missing_integrity["schema_ready"] is False
+        assert missing_integrity["ingestion_ready"] is False
+        assert missing_integrity["missing_constraints"] == {
+            "market_bars": ["ck_market_bars_close_finite"]
+        }
+        assert missing_integrity["missing_triggers"] == {
+            "market_bars": ["trg_market_bars_immutable"]
+        }
+        assert "CANONICAL_CONSTRAINTS_MISSING" in missing_integrity["reasons"]
+        assert "CANONICAL_TRIGGERS_MISSING" in missing_integrity["reasons"]
 
     with lab_engine.connect() as connection:
         with connection.begin(), pytest.raises(

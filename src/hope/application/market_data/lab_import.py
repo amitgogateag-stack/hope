@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -36,6 +36,10 @@ from hope.infrastructure.repositories.market_data_finalizer import (
 from hope.infrastructure.repositories.market_data_manifest import (
     SqlAlchemyMarketDataCoverageManifestRepository,
     build_market_data_manifest,
+    manifest_evidence,
+    manifest_universe_version_id,
+    validate_manifest_file_evidence,
+    validate_manifest_storage_authorization,
 )
 
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
@@ -62,14 +66,26 @@ _IMPORT_RECEIPT_FIELDS = frozenset(
         "live_enabled",
     }
 )
+_BOUND_MANIFEST_FIELDS = {
+    "version",
+    "universe_version_id",
+    "windows",
+    "provider_evidence",
+    "storage_authorization",
+}
+_BOUND_WINDOW_FIELDS = {
+    "source",
+    "start",
+    "end",
+    "interval_seconds",
+    "instruments",
+}
+_BOUND_INSTRUMENT_FIELDS = {"source_symbol", "instrument_id"}
 
 
-def _authorization_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _authorization_time(clock: Callable[[], datetime]) -> datetime:
-    value = clock()
+def _authorization_time(connection: Connection) -> datetime:
+    """Use the database clock that governs the importing transaction."""
+    value = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
     if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("MARKET_DATA_STORAGE_EVALUATED_AT_INVALID")
     return value.astimezone(UTC)
@@ -155,6 +171,128 @@ def validate_lab_import_receipt(value: object) -> dict[str, object]:
     return receipt
 
 
+def validate_bound_lab_import_receipt(
+    value: object,
+    *,
+    expected_database_name: str,
+    expected_dataset_version_id: UUID,
+    expected_universe_version_id: UUID,
+    evidence: MarketDataFileEvidence,
+    storage_authorization: MarketDataStorageAuthorization,
+    qualification_receipt: Mapping[str, object],
+    persisted_manifest: Mapping[str, object],
+) -> dict[str, object]:
+    """Bind an import receipt to the exact separately reviewed authority.
+
+    ``import_binding_sha256`` is deliberately an unsigned canonical checksum.
+    It detects accidental or unreviewed mutation only while an independently
+    trusted expected digest is retained.  This contextual verifier prevents a
+    caller from treating a recomputed self-checksum as proof of provider,
+    display, retention, database, or qualification authority.
+    """
+    receipt = validate_lab_import_receipt(value)
+    expected_database_name = validate_lab_database_name(expected_database_name)
+    if not isinstance(expected_dataset_version_id, UUID):
+        raise TypeError("MARKET_DATA_LAB_DATASET_VERSION_ID_REQUIRED")
+    if not isinstance(expected_universe_version_id, UUID):
+        raise TypeError("MARKET_DATA_LAB_UNIVERSE_VERSION_ID_REQUIRED")
+    if type(evidence) is not MarketDataFileEvidence:
+        raise TypeError("MARKET_DATA_LAB_EVIDENCE_REQUIRED")
+    if type(storage_authorization) is not MarketDataStorageAuthorization:
+        raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
+    qualification = validate_market_data_export_qualification_receipt(
+        qualification_receipt
+    )
+    if type(persisted_manifest) is not dict or set(persisted_manifest) != (
+        _BOUND_MANIFEST_FIELDS
+    ):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    windows = persisted_manifest.get("windows")
+    if type(windows) is not list or not windows:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    for window in windows:
+        if type(window) is not dict or set(window) != _BOUND_WINDOW_FIELDS:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+        instruments = window.get("instruments")
+        if type(instruments) is not list or not instruments or any(
+            type(instrument) is not dict
+            or set(instrument) != _BOUND_INSTRUMENT_FIELDS
+            for instrument in instruments
+        ):
+            raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    try:
+        manifest_keys, _ = manifest_evidence(
+            persisted_manifest, expected_source=evidence.source
+        )
+        if manifest_universe_version_id(persisted_manifest) != (
+            expected_universe_version_id
+        ):
+            raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+        validate_manifest_file_evidence(persisted_manifest, evidence)
+        validate_manifest_storage_authorization(
+            persisted_manifest, storage_authorization
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH"
+        ) from error
+    if len(manifest_keys) != qualification["bar_count"]:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+    canonical_manifest = json.dumps(
+        persisted_manifest, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    persisted_manifest_sha256 = hashlib.sha256(canonical_manifest).hexdigest()
+    qualification_manifest = dict(persisted_manifest)
+    qualification_manifest.pop("storage_authorization")
+    qualification_manifest_sha256 = hashlib.sha256(
+        json.dumps(
+            qualification_manifest, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+    if qualification["manifest_sha256"] != qualification_manifest_sha256:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
+
+    expected = {
+        "database_name": expected_database_name,
+        "dataset_version_id": str(expected_dataset_version_id),
+        "universe_version_id": str(expected_universe_version_id),
+        "provider_payload_sha256": evidence.payload_sha256,
+        "provider_contract_sha256": evidence.provider_contract_sha256,
+        "storage_authorization_sha256": (
+            market_data_storage_authorization_sha256(storage_authorization)
+        ),
+        "qualification_receipt_sha256": (
+            market_data_export_qualification_sha256(qualification)
+        ),
+        "retain_until": storage_authorization.retain_until.isoformat(),
+        "display_permitted": storage_authorization.display_permitted,
+        "bar_count": qualification["bar_count"],
+        "manifest_sha256": persisted_manifest_sha256,
+    }
+    if any(
+        receipt[field] != expected_value
+        for field, expected_value in expected.items()
+    ):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_CONTEXT_MISMATCH")
+    if (
+        qualification["source"] != evidence.source
+        or qualification["universe_version_id"] != str(expected_universe_version_id)
+        or qualification["payload_sha256"] != evidence.payload_sha256
+        or qualification["provider_contract_sha256"]
+        != evidence.provider_contract_sha256
+        or qualification["observed_at"] != evidence.observed_at.isoformat()
+        or storage_authorization.source != evidence.source
+        or storage_authorization.provider_contract_sha256
+        != evidence.provider_contract_sha256
+    ):
+        raise ValueError("MARKET_DATA_LAB_IMPORT_CONTEXT_MISMATCH")
+
+    for field in ("authorization_started_at", "authorization_committed_at"):
+        evaluated_at = datetime.fromisoformat(str(receipt[field]))
+        storage_authorization.authorize(evidence, evaluated_at=evaluated_at)
+    return receipt
+
+
 def ingest_verified_export_to_lab(
     connection: Connection,
     *,
@@ -167,14 +305,14 @@ def ingest_verified_export_to_lab(
     evidence: MarketDataFileEvidence,
     storage_authorization: MarketDataStorageAuthorization,
     qualification_receipt: Mapping[str, object],
-    authorization_clock: Callable[[], datetime] = _authorization_now,
 ) -> dict[str, object]:
     """Commit one verified export in an existing LAB staging version.
 
     This function owns the root transaction. Permission is checked using the
-    supplied trusted clock both before provider bytes are read and immediately
-    before the transaction commits. A caller-owned transaction is refused so a
-    successful return cannot remain provisional past the retention deadline.
+    PostgreSQL transaction clock both before provider bytes are read and
+    immediately before the transaction commits. A caller-owned transaction is
+    refused so a successful return cannot remain provisional past the retention
+    deadline, and callers cannot inject a stale authorization clock.
     """
     if not isinstance(connection, Connection):
         raise TypeError("MARKET_DATA_LAB_CONNECTION_REQUIRED")
@@ -192,15 +330,8 @@ def ingest_verified_export_to_lab(
     qualification = validate_market_data_export_qualification_receipt(
         qualification_receipt
     )
-    if not callable(authorization_clock):
-        raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REQUIRED")
     if connection.in_transaction():
         raise ValueError("MARKET_DATA_LAB_TRANSACTION_MUST_BE_OWNED")
-    authorization_started_at = _authorization_time(authorization_clock)
-    storage_authorization.authorize(
-        evidence,
-        evaluated_at=authorization_started_at,
-    )
     expected_windows = [
         {
             "start": request.start.astimezone(UTC).isoformat(),
@@ -242,6 +373,11 @@ def ingest_verified_export_to_lab(
     )
     receipt: dict[str, object]
     with connection.begin():
+        authorization_started_at = _authorization_time(connection)
+        storage_authorization.authorize(
+            evidence,
+            evaluated_at=authorization_started_at,
+        )
         actual_database_name: str = connection.execute(
             text("SELECT current_database()")
         ).scalar_one()
@@ -271,6 +407,7 @@ def ingest_verified_export_to_lab(
             connection.execute(
                 text(
                     "SELECT dv.immutable, dv.vintage_label, m.manifest_hash, "
+                    "m.manifest, "
                     "(SELECT count(*) FROM market_bars b "
                     " WHERE b.dataset_version_id=dv.dataset_version_id) AS bar_count "
                     "FROM dataset_versions dv "
@@ -290,7 +427,7 @@ def ingest_verified_export_to_lab(
             or result["bar_count"] != expected_bar_count
         ):
             raise ValueError("MARKET_DATA_LAB_POSTCONDITION_FAILED")
-        authorization_committed_at = _authorization_time(authorization_clock)
+        authorization_committed_at = _authorization_time(connection)
         if authorization_committed_at < authorization_started_at:
             raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_CLOCK_REGRESSED")
         storage_authorization.authorize(
@@ -324,5 +461,14 @@ def ingest_verified_export_to_lab(
         receipt["import_binding_sha256"] = hashlib.sha256(
             _canonical_lab_import_binding(receipt)
         ).hexdigest()
-        validate_lab_import_receipt(receipt)
+        validate_bound_lab_import_receipt(
+            receipt,
+            expected_database_name=actual_database_name,
+            expected_dataset_version_id=dataset_version_id,
+            expected_universe_version_id=universe_version_id,
+            evidence=evidence,
+            storage_authorization=storage_authorization,
+            qualification_receipt=qualification,
+            persisted_manifest=result["manifest"],
+        )
     return receipt
