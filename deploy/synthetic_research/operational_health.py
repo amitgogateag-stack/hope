@@ -299,8 +299,16 @@ def runtime_acceptance(report):
     timer = report.get("timer")
     if type(timer) is not dict:
         timer = {}
+    first_slot = report.get("first_slot")
+    last_slot = report.get("last_due_slot")
+    exact_window = (
+        type(first_slot) is int and first_slot >= 0
+        and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
+        and type(report.get("scheduled_slots")) is int
+        and report["scheduled_slots"] == ACCEPTANCE_SLOTS
+    )
     checks = {
-        "full_24_hour_window": report.get("scheduled_slots") == ACCEPTANCE_SLOTS,
+        "full_24_hour_window": exact_window,
         "every_slot_published_once": (
             report.get("successful_slots") == ACCEPTANCE_SLOTS
             and report.get("slots_without_success") == []
@@ -313,6 +321,9 @@ def runtime_acceptance(report):
         "current_authenticated_publication": (
             publication.get("state") == "CURRENT"
             and publication.get("integrity_valid") is True
+            and exact_window
+            and type(publication.get("slot")) is int
+            and publication["slot"] == last_slot
         ),
         "fresh_publication": (
             type(publication.get("age_seconds")) is int

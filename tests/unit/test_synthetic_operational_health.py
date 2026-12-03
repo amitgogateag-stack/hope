@@ -236,6 +236,8 @@ def test_inventory_baseline_requires_exact_canonical_identity_digest():
 
 def acceptable_runtime():
     return {
+        "first_slot": 100,
+        "last_due_slot": 387,
         "scheduled_slots": 288,
         "successful_slots": 288,
         "slots_without_success": [],
@@ -244,7 +246,7 @@ def acceptable_runtime():
         "duplicate_publications": 0,
         "overlap_refusals": 0,
         "failures_in_unsettled_slots": {},
-        "publication": {"state": "CURRENT", "integrity_valid": True, "age_seconds": 30},
+        "publication": {"state": "CURRENT", "slot": 387, "integrity_valid": True, "age_seconds": 30},
         "database_growth_bytes": 0,
         "disk_growth_kib": 0,
         "inventory_topology_valid": True,
@@ -324,3 +326,24 @@ def test_acceptance_rejects_missing_or_positive_growth_evidence(field, check, va
 
     assert result["status"] == "FAIL_CLOSED"
     assert check in result["failed_checks"]
+
+@pytest.mark.parametrize("slot", [None, True, 386, 388, 999])
+def test_acceptance_rejects_nonterminal_publication(slot):
+    report = acceptable_runtime()
+    report["publication"]["slot"] = slot
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "current_authenticated_publication" in result["failed_checks"]
+
+
+@pytest.mark.parametrize("first,last", [(None, 387), (True, 288), (100, None), (100, 388)])
+def test_acceptance_requires_exact_window_boundaries(first, last):
+    report = acceptable_runtime()
+    report.update(first_slot=first, last_due_slot=last)
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "full_24_hour_window" in result["failed_checks"]
