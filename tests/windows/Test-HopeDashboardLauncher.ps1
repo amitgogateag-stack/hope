@@ -74,6 +74,7 @@ if ($result.Slot -ne 1 -or $result.AgeSeconds -ne 30) {
 Write-Host 'PASS valid publication'
 
 $stale = New-Publication
+$stale.research_started_at = '2026-12-03T15:49:00+00:00'
 $stale.research_finished_at = '2026-12-03T15:50:00+00:00'
 Assert-Rejected 'stale publication' $stale 'Dashboard publication is stale.'
 
