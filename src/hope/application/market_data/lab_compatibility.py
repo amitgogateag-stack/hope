@@ -114,7 +114,6 @@ def inspect_market_lab_compatibility(
     migrations_dir: str | Path,
     storage_authorization: MarketDataStorageAuthorization | None = None,
     provider_evidence: MarketDataFileEvidence | None = None,
-    permission_evaluated_at: datetime | None = None,
 ) -> dict[str, object]:
     """Inspect canonical ingestion prerequisites without reading payload rows.
 
@@ -123,6 +122,8 @@ def inspect_market_lab_compatibility(
     must match. Exploratory tables are reported but never treated as canonical.
     Schema compatibility is not ingestion readiness; current provider permission
     metadata is independently required without reading provider payload bytes.
+    Permission is evaluated at the PostgreSQL time observed by this read-only
+    transaction; callers cannot inject an older authorization instant.
     """
     if not isinstance(connection, Connection):
         raise TypeError("MARKET_LAB_COMPATIBILITY_CONNECTION_REQUIRED")
@@ -198,7 +199,11 @@ def inspect_market_lab_compatibility(
     ) = _evaluate_provider_permission(
         storage_authorization,
         provider_evidence,
-        evaluated_at=permission_evaluated_at,
+        evaluated_at=(
+            generated_at.astimezone(UTC)
+            if storage_authorization is not None or provider_evidence is not None
+            else None
+        ),
     )
     ingestion_ready = compatible and permission_granted
     reasons: list[str] = []
