@@ -20,7 +20,9 @@ loopback port from the current release evidence:
 ```powershell
 PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
   -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
-  -ExpectedPageSha256 <approved-lowercase-index-sha256>
+  -ExpectedPageSha256 <approved-lowercase-index-sha256> `
+  -ExpectedSourceCommit <approved-source-commit> `
+  -ExpectedTestedCommit <approved-tested-commit>
 ```
 
 Use `-Profile <aws-profile>` when the approved AWS session is profile-scoped,
@@ -32,6 +34,13 @@ Tunnel mode requires the exact lowercase SHA-256 of the approved served index
 bytes. Before opening a browser the launcher requires HTTP 200, refuses
 redirects, requires `text/html`, hashes the response bytes and compares them to
 that value. A reachable unrelated or stale page therefore does not pass.
+
+The launcher also authenticates `/current.json` before opening the browser. It
+requires the approved source and tested commit identities, a `CURRENT`
+publication no older than 390 seconds, matching evidence and metrics digests,
+an evidence-bound metrics document, and the exact six India/USA synthetic LAB
+receipt names. The maximum age can be reduced with
+`-MaximumPublicationAgeSeconds`; it cannot be raised above 900 seconds.
 
 The launcher never treats a reachable page as release qualification. Snapshot
 provenance, synthetic-runtime acceptance, independent admission, PAPER and

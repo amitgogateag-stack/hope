@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[2]
 LAUNCHER = ROOT / "tools" / "windows" / "Start-HopeDashboard.ps1"
 WORKFLOW = ROOT / ".github" / "workflows" / "windows-dashboard-launcher.yml"
+NATIVE_TEST = ROOT / "tests" / "windows" / "Test-HopeDashboardLauncher.ps1"
 
 
 def source():
@@ -51,10 +52,28 @@ def test_launcher_authenticates_exact_page_bytes_before_opening_browser():
     assert "Tunnel mode requires -ExpectedPageSha256" in value
     assert "$handler.AllowAutoRedirect = $false" in value
     assert "[int] $response.StatusCode -ne 200" in value
-    assert "$contentType.MediaType -ne 'text/html'" in value
+    assert "$contentType.MediaType -cne $ExpectedMediaType" in value
+    assert "Read-DashboardBytes $Url 'text/html' 1048576" in value
     assert "System.Security.Cryptography.SHA256" in value
     assert "$actual -cne $ExpectedSha256" in value
     assert value.index("Confirm-DashboardPage $url") < value.index("Start-Process $url")
+
+
+def test_launcher_requires_fresh_digest_bound_runtime_publication():
+    value = source()
+
+    assert "[string] $ExpectedSourceCommit" in value
+    assert "[string] $ExpectedTestedCommit" in value
+    assert "[int] $MaximumPublicationAgeSeconds = 390" in value
+    assert "Confirm-DashboardPublication" in value
+    assert "Dashboard publication is not CURRENT" in value
+    assert "Dashboard publication identity mismatch" in value
+    assert "Dashboard publication is stale" in value
+    assert "Dashboard evidence digest mismatch" in value
+    assert "Dashboard metrics digest mismatch" in value
+    assert "Dashboard metrics are not bound to evidence" in value
+    assert "Dashboard receipt set mismatch" in value
+    assert value.index("Confirm-DashboardPublication") < value.index("Start-Process $url")
 
 
 def test_launcher_contains_no_deployment_or_remote_command_path():
@@ -75,6 +94,29 @@ def test_windows_native_validation_is_secretless_and_path_scoped():
     assert "contents: read" in value
     assert "Language.Parser]::ParseFile" in value
     assert "tests/unit/test_windows_dashboard_launcher.py" in value
+    assert "tests/windows/Test-HopeDashboardLauncher.ps1" in value
     assert "tools/windows/Start-HopeDashboard.ps1" in value
+    assert "Run native adversarial publication checks" in value
     assert "secrets." not in value
     assert "aws " not in value.lower()
+
+
+def test_native_adversarial_contract_covers_stale_identity_and_digest_failures():
+    value = NATIVE_TEST.read_text(encoding="utf-8")
+
+    assert ". $launcher" in value
+    assert "Confirm-DashboardPublicationBytes" in value
+    for case in (
+        "valid publication",
+        "stale publication",
+        "future publication",
+        "wrong source",
+        "wrong tested commit",
+        "failed publication",
+        "tampered evidence",
+        "tampered metrics",
+        "unbound metrics",
+        "incomplete receipt set",
+        "unknown publication field",
+    ):
+        assert case in value

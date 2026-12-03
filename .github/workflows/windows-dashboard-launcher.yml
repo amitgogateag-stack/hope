@@ -6,11 +6,13 @@ on:
       - '.github/workflows/windows-dashboard-launcher.yml'
       - 'tools/windows/Start-HopeDashboard.ps1'
       - 'tests/unit/test_windows_dashboard_launcher.py'
+      - 'tests/windows/Test-HopeDashboardLauncher.ps1'
   pull_request:
     paths:
       - '.github/workflows/windows-dashboard-launcher.yml'
       - 'tools/windows/Start-HopeDashboard.ps1'
       - 'tests/unit/test_windows_dashboard_launcher.py'
+      - 'tests/windows/Test-HopeDashboardLauncher.ps1'
   workflow_dispatch:
 
 permissions:
@@ -43,3 +45,6 @@ jobs:
         run: python -m pip install -c constraints/ci-test.txt pytest
       - name: Enforce launcher safety contract
         run: python -m pytest -q tests/unit/test_windows_dashboard_launcher.py
+      - name: Run native adversarial publication checks
+        shell: pwsh
+        run: tests/windows/Test-HopeDashboardLauncher.ps1
