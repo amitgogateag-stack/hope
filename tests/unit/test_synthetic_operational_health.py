@@ -16,6 +16,7 @@ from operational_health import (  # noqa: E402
     RECEIPTS,
     inventory_status,
     publication_status,
+    runtime_acceptance,
     summarize,
 )
 from runtime import SOURCE, TESTED  # noqa: E402
@@ -196,3 +197,73 @@ def test_inventory_digests_are_order_independent_but_state_sensitive():
     assert forward["inventory_identity_sha256"] == changed["inventory_identity_sha256"]
     assert forward["inventory_state_sha256"] != changed["inventory_state_sha256"]
     assert forward["inventory_identity_sha256"] != replaced["inventory_identity_sha256"]
+
+
+def acceptable_runtime():
+    return {
+        "scheduled_slots": 288,
+        "successful_slots": 288,
+        "slots_without_success": [],
+        "failed_invocations": 0,
+        "unaccounted_slots": [],
+        "duplicate_publications": 0,
+        "overlap_refusals": 0,
+        "failures_in_unsettled_slots": {},
+        "publication": {"state": "CURRENT", "integrity_valid": True, "age_seconds": 30},
+        "inventory_topology_valid": True,
+        "inventory_row_count": 1,
+        "control_database_count": 1,
+        "temporary_name_count": 0,
+        "confirmed_orphans": [],
+        "name_correlated_orphan_candidates": [],
+        "orphan_oid_mismatches": [],
+        "unclassified_temporary_names": [],
+        "connected_temporary_names": [],
+        "unexpected_database_names": [],
+        "wrong_owner_database_names": [],
+        "duplicate_database_names": [],
+        "timer": {"ActiveState": "active", "SubState": "waiting", "UnitFileState": "enabled"},
+    }
+
+
+def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
+    result = runtime_acceptance(acceptable_runtime())
+
+    assert result["status"] == "PASS"
+    assert result["failed_checks"] == []
+    assert all(result["checks"].values())
+    assert result["scope"] == "SYNTHETIC_RUNTIME_ONLY"
+    assert result["authorizes_paper"] is result["authorizes_live"] is False
+
+
+@pytest.mark.parametrize(
+    "mutate,failed",
+    [
+        (lambda value: value.update(successful_slots=287, slots_without_success=[1]),
+         "every_slot_published_once"),
+        (lambda value: value["publication"].update(age_seconds=391), "fresh_publication"),
+        (lambda value: value.update(temporary_name_count=1, inventory_row_count=2,
+                                    unclassified_temporary_names=["hope_lab_chain_" + "7" * 32]),
+         "clean_single_control_database"),
+        (lambda value: value.update(name_correlated_orphan_candidates=["hope_lab_chain_" + "8" * 32]),
+         "no_orphan_candidates"),
+        (lambda value: value["timer"].update(UnitFileState="disabled"),
+         "timer_active_waiting_enabled"),
+    ],
+)
+def test_runtime_acceptance_fails_closed_on_observation_gap(mutate, failed):
+    report = acceptable_runtime()
+    mutate(report)
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert failed in result["failed_checks"]
+    assert result["authorizes_paper"] is result["authorizes_live"] is False
+
+
+def test_runtime_acceptance_rejects_missing_or_malformed_evidence():
+    result = runtime_acceptance({})
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert not any(result["checks"].values())

@@ -22,6 +22,8 @@ RECEIPTS = {
 }
 TEMPORARY_DATABASE = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
 RUNNER = "hope_synth_runner"
+ACCEPTANCE_SLOTS = 288
+MAX_PUBLICATION_AGE_SECONDS = 390
 
 
 def command(*args):
@@ -265,6 +267,65 @@ def inventory_status(catalog, proven):
     }
 
 
+def runtime_acceptance(report):
+    """Fail-closed 24-hour acceptance for the isolated synthetic runtime only."""
+    publication = report.get("publication")
+    if type(publication) is not dict:
+        publication = {}
+    timer = report.get("timer")
+    if type(timer) is not dict:
+        timer = {}
+    checks = {
+        "full_24_hour_window": report.get("scheduled_slots") == ACCEPTANCE_SLOTS,
+        "every_slot_published_once": (
+            report.get("successful_slots") == ACCEPTANCE_SLOTS
+            and report.get("slots_without_success") == []
+        ),
+        "no_failed_invocations": report.get("failed_invocations") == 0,
+        "no_unaccounted_slots": report.get("unaccounted_slots") == [],
+        "no_duplicate_publications": report.get("duplicate_publications") == 0,
+        "no_overlap_refusals": report.get("overlap_refusals") == 0,
+        "no_unsettled_failures": report.get("failures_in_unsettled_slots") == {},
+        "current_authenticated_publication": (
+            publication.get("state") == "CURRENT"
+            and publication.get("integrity_valid") is True
+        ),
+        "fresh_publication": (
+            type(publication.get("age_seconds")) is int
+            and not isinstance(publication.get("age_seconds"), bool)
+            and 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS
+        ),
+        "valid_inventory_topology": report.get("inventory_topology_valid") is True,
+        "clean_single_control_database": (
+            report.get("inventory_row_count") == 1
+            and report.get("control_database_count") == 1
+            and report.get("temporary_name_count") == 0
+        ),
+        "no_orphan_candidates": all(
+            report.get(field) == [] for field in (
+                "confirmed_orphans", "name_correlated_orphan_candidates",
+                "orphan_oid_mismatches", "unclassified_temporary_names",
+                "connected_temporary_names", "unexpected_database_names",
+                "wrong_owner_database_names", "duplicate_database_names",
+            )
+        ),
+        "timer_active_waiting_enabled": (
+            timer.get("ActiveState") == "active"
+            and timer.get("SubState") == "waiting"
+            and timer.get("UnitFileState") == "enabled"
+        ),
+    }
+    failed = sorted(name for name, passed in checks.items() if not passed)
+    return {
+        "scope": "SYNTHETIC_RUNTIME_ONLY",
+        "status": "PASS" if not failed else "FAIL_CLOSED",
+        "checks": checks,
+        "failed_checks": failed,
+        "authorizes_paper": False,
+        "authorizes_live": False,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--first-slot", type=int, required=True)
@@ -321,6 +382,7 @@ def main():
         "systemctl", "show", "hope-synthetic-research-refresh.timer", "-p", "ActiveState",
         "-p", "SubState", "-p", "UnitFileState", "-p", "LastTriggerUSec", "-p", "NextElapseUSecRealtime",
     ).splitlines())
+    report["runtime_acceptance"] = runtime_acceptance(report)
     print(json.dumps(report, sort_keys=True))
 
 
