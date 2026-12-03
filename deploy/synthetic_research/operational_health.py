@@ -267,6 +267,21 @@ def inventory_status(catalog, proven):
     }
 
 
+def inventory_baseline_status(inventory, baseline):
+    """Bind acceptance to the exact database identities seen at window start."""
+    current = inventory.get("inventory_identity_sha256") if type(inventory) is dict else None
+    baseline_valid = (
+        type(baseline) is str
+        and re.fullmatch(r"[0-9a-f]{64}", baseline) is not None
+    )
+    return {
+        "baseline_inventory_identity_sha256": baseline if baseline_valid else None,
+        "inventory_identity_matches_baseline": (
+            baseline_valid and type(current) is str and current == baseline
+        ),
+    }
+
+
 def runtime_acceptance(report):
     """Fail-closed 24-hour acceptance for the isolated synthetic runtime only."""
     publication = report.get("publication")
@@ -296,6 +311,9 @@ def runtime_acceptance(report):
             and 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS
         ),
         "valid_inventory_topology": report.get("inventory_topology_valid") is True,
+        "inventory_identity_unchanged": (
+            report.get("inventory_identity_matches_baseline") is True
+        ),
         "clean_single_control_database": (
             report.get("inventory_row_count") == 1
             and report.get("control_database_count") == 1
@@ -332,6 +350,7 @@ def main():
     parser.add_argument("--slots", type=int, default=288, choices=range(1, 289), metavar="1..288")
     parser.add_argument("--baseline-db-bytes", type=int)
     parser.add_argument("--baseline-disk-kib", type=int)
+    parser.add_argument("--baseline-inventory-identity-sha256")
     args = parser.parse_args()
     now = int(time.time())
     end = min((now - 90) // 300, args.first_slot + args.slots - 1)
@@ -372,6 +391,9 @@ def main():
     proven.update({name: None for name in report["tracked_interrupted_databases"]})
     proven.update(report["tracked_interrupted_database_oids"])
     inventory = inventory_status(catalog, proven)
+    inventory.update(inventory_baseline_status(
+        inventory, args.baseline_inventory_identity_sha256
+    ))
     disk = int(command("du", "-sk", "/var/lib/hope-synth-postgres").split()[0])
     report.update(
         observed_epoch=now, **inventory, cluster_disk_kib=disk,

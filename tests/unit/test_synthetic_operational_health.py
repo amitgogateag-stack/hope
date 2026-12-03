@@ -14,6 +14,7 @@ sys.path.insert(0, str(OVERLAY))
 
 from operational_health import (  # noqa: E402
     RECEIPTS,
+    inventory_baseline_status,
     inventory_status,
     publication_status,
     runtime_acceptance,
@@ -199,6 +200,22 @@ def test_inventory_digests_are_order_independent_but_state_sensitive():
     assert forward["inventory_identity_sha256"] != replaced["inventory_identity_sha256"]
 
 
+def test_inventory_baseline_requires_exact_canonical_identity_digest():
+    digest = "a" * 64
+
+    assert inventory_baseline_status({"inventory_identity_sha256": digest}, digest) == {
+        "baseline_inventory_identity_sha256": digest,
+        "inventory_identity_matches_baseline": True,
+    }
+    assert inventory_baseline_status({"inventory_identity_sha256": digest}, "b" * 64)[
+        "inventory_identity_matches_baseline"
+    ] is False
+    assert inventory_baseline_status({"inventory_identity_sha256": digest}, "A" * 64) == {
+        "baseline_inventory_identity_sha256": None,
+        "inventory_identity_matches_baseline": False,
+    }
+
+
 def acceptable_runtime():
     return {
         "scheduled_slots": 288,
@@ -211,6 +228,7 @@ def acceptable_runtime():
         "failures_in_unsettled_slots": {},
         "publication": {"state": "CURRENT", "integrity_valid": True, "age_seconds": 30},
         "inventory_topology_valid": True,
+        "inventory_identity_matches_baseline": True,
         "inventory_row_count": 1,
         "control_database_count": 1,
         "temporary_name_count": 0,
@@ -247,6 +265,8 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
          "clean_single_control_database"),
         (lambda value: value.update(name_correlated_orphan_candidates=["hope_lab_chain_" + "8" * 32]),
          "no_orphan_candidates"),
+        (lambda value: value.update(inventory_identity_matches_baseline=False),
+         "inventory_identity_unchanged"),
         (lambda value: value["timer"].update(UnitFileState="disabled"),
          "timer_active_waiting_enabled"),
     ],
