@@ -3,10 +3,13 @@ from __future__ import annotations
 from hope.application.market_data.lab_compatibility import (
     _CANONICAL_COLUMNS,
     _CANONICAL_COLUMN_TYPES,
+    _CANONICAL_CONSTRAINTS,
     _CANONICAL_NULLABLE_COLUMNS,
+    _CANONICAL_TRIGGERS,
     _invalid_column_nullability,
     _invalid_column_types,
     _missing_columns,
+    _missing_named_objects,
 )
 
 
@@ -113,4 +116,26 @@ def test_wrong_canonical_nullability_is_bounded_and_fail_closed():
         "market_bars": {
             "effective_time": {"expected": "YES", "actual": "NO"},
         },
+    }
+
+
+def test_missing_named_integrity_objects_are_bounded_and_fail_closed():
+    constraints = [
+        (table, name)
+        for table, names in _CANONICAL_CONSTRAINTS.items()
+        for name in names
+        if name != "ck_market_bars_close_finite"
+    ]
+    triggers = [
+        (table, name)
+        for table, names in _CANONICAL_TRIGGERS.items()
+        for name in names
+        if name != "trg_market_bars_immutable"
+    ]
+
+    assert _missing_named_objects(constraints, _CANONICAL_CONSTRAINTS) == {
+        "market_bars": ["ck_market_bars_close_finite"]
+    }
+    assert _missing_named_objects(triggers, _CANONICAL_TRIGGERS) == {
+        "market_bars": ["trg_market_bars_immutable"]
     }
