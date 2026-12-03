@@ -10,7 +10,7 @@ import re
 import subprocess
 import time
 
-from runtime import LIMIT, SOURCE, TESTED, trusted_file
+from runtime import LIMIT, RUNTIME_EVENT, SOURCE, TESTED, trusted_file
 
 UNIT = "hope-synthetic-research-refresh.service"
 CONTROL = "hope_research_fixture_control"
@@ -63,15 +63,17 @@ def summarize(entries, first, last):
         if isinstance(event, dict):
             slot = event.get("slot", at // 300)
             state = event.get("state")
-            if state == "CURRENT" and type(slot) is int and first <= slot <= last:
+            runtime_event = event.get("runtime_event") == RUNTIME_EVENT
+            if (runtime_event and state == "CURRENT" and type(slot) is int
+                    and first <= slot <= last):
                 published[slot] += 1
                 digest = event.get("publication_sha256")
                 if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
                     publication_digests.setdefault(slot, []).append(digest)
                 latest = max(latest or at, at)
-            if state == "FAILED" and type(slot) is int:
+            if runtime_event and state == "FAILED" and type(slot) is int:
                 attempt.update(slot=slot, reason=event.get("code"), stage=event.get("stage"))
-            if state == "BUSY":
+            if runtime_event and state == "BUSY":
                 overlap += 1
             action = event.get("lifecycle")
             if action in {"CLEANED", "CLEANUP_FAILED", "RECOVERED"}:

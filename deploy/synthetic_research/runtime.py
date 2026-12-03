@@ -26,6 +26,7 @@ CONTROL = "hope_research_fixture_control"
 EVIDENCE_LIMIT = 700_000
 LIMIT = 850_000
 SLOT_SECONDS = 300
+RUNTIME_EVENT = "HOPE_SYNTHETIC_RUNTIME_V1"
 
 
 def timestamp():
@@ -34,6 +35,10 @@ def timestamp():
 
 def encode(body):
     return (json.dumps(body, separators=(",", ":"), sort_keys=True) + "\n").encode()
+
+
+def emit_event(**body):
+    print(json.dumps({**body, "runtime_event": RUNTIME_EVENT}))
 
 
 def trusted_file(path, limit):
@@ -179,14 +184,14 @@ def refresh(args):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print('{"state":"BUSY"}')
+            emit_event(state="BUSY")
             return 0
         path = state / "current.json"
         previous = read_publication(path) or {}
         started_epoch = time.time()
         slot = int(started_epoch) // SLOT_SECONDS
         if previous.get("slot", -1) >= slot:
-            print('{"state":"ALREADY_CURRENT"}')
+            emit_event(state="ALREADY_CURRENT")
             return 0
         # Derive the slot and its authenticated start timestamp from the same
         # clock sample. This avoids a boundary race at each five-minute rollover.
@@ -209,8 +214,10 @@ def refresh(args):
             failure = {**previous, "source": SOURCE, "state": "FAILED",
                        "error": code, "attempt_started_at": started, "attempt_finished_at": timestamp()}
             atomic_publish(path, failure)
-            print(json.dumps({"state": "FAILED", "slot": slot, "code": code, "stage": stage,
-                              "exception": type(error).__name__}))
+            emit_event(
+                state="FAILED", slot=slot, code=code, stage=stage,
+                exception=type(error).__name__,
+            )
             return 1
         result = {
             "source": SOURCE, "tested": TESTED, "state": "CURRENT", "slot": slot,
@@ -222,13 +229,15 @@ def refresh(args):
         try:
             publication_sha256 = atomic_publish(path, result)
         except OSError as error:
-            print(json.dumps({"state": "FAILED", "slot": slot, "code": "PUBLICATION_IO_ERROR",
-                              "stage": "publication", "exception": type(error).__name__}))
+            emit_event(
+                state="FAILED", slot=slot, code="PUBLICATION_IO_ERROR",
+                stage="publication", exception=type(error).__name__,
+            )
             return 1
-        print(json.dumps({
-            "state": "CURRENT", "slot": slot, "sha256": result["sha256"],
-            "publication_sha256": publication_sha256,
-        }))
+        emit_event(
+            state="CURRENT", slot=slot, sha256=result["sha256"],
+            publication_sha256=publication_sha256,
+        )
         return 0
 
 

@@ -56,6 +56,10 @@ def publication_bytes(value):
     return (json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n").encode()
 
 
+def journal_event(**value):
+    return {**value, "runtime_event": runtime.RUNTIME_EVENT}
+
+
 def test_complete_publication_integrity_is_reported():
     value = publication()
     result = publication_status(value, NOW, publication_bytes(value))
@@ -182,6 +186,7 @@ def test_refresh_binds_slot_and_start_to_one_clock_sample(
     assert event["publication_sha256"] == hashlib.sha256(
         (tmp_path / "current.json").read_bytes()
     ).hexdigest()
+    assert event["runtime_event"] == runtime.RUNTIME_EVENT
 
 
 def database(name, owner="hope_synth_runner", oid=10, size=8192, connections=0):
@@ -228,7 +233,7 @@ def test_failed_lifecycle_preserves_created_database_oid_evidence():
          "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
         {"MESSAGE": json.dumps({"lifecycle": "CLEANUP_FAILED", "database": name}),
          "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
-        {"MESSAGE": json.dumps({"state": "FAILED", "slot": 10, "code": "TEST"}),
+        {"MESSAGE": json.dumps(journal_event(state="FAILED", slot=10, code="TEST")),
          "_SYSTEMD_INVOCATION_ID": invocation, "__REALTIME_TIMESTAMP": timestamp},
     ]
 
@@ -245,7 +250,9 @@ def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publ
          "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
         {"MESSAGE": "." + json.dumps({"state": "CURRENT", "slot": 10}),
          "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
-        {"MESSAGE": json.dumps({"state": "FAILED", "slot": 10, "code": "INTERRUPTED"}),
+        {"MESSAGE": json.dumps(journal_event(
+            state="FAILED", slot=10, code="INTERRUPTED"
+        )),
          "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"},
     ]
 
@@ -254,6 +261,45 @@ def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publ
     assert result["tracked_interrupted_databases"] == [name]
     assert result["tracked_interrupted_database_oids"] == {}
     assert result["successful_slots"] == 0
+
+
+def test_unmarked_subprocess_json_cannot_claim_runtime_outcomes():
+    timestamp = "3000000000"
+    digest = "a" * 64
+    entries = [
+        {"MESSAGE": json.dumps({
+            "state": "CURRENT", "slot": 10, "publication_sha256": digest,
+        }), "_SYSTEMD_INVOCATION_ID": "forged-current",
+         "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({
+            "state": "FAILED", "slot": 10, "code": "FORGED",
+        }), "_SYSTEMD_INVOCATION_ID": "forged-failed",
+         "__REALTIME_TIMESTAMP": timestamp},
+        {"MESSAGE": json.dumps({"state": "BUSY"}),
+         "_SYSTEMD_INVOCATION_ID": "forged-busy",
+         "__REALTIME_TIMESTAMP": timestamp},
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["successful_slots"] == 0
+    assert result["failed_invocations"] == 0
+    assert result["overlap_refusals"] == 0
+    assert result["publication_sha256_by_slot"] == {}
+
+
+def test_marked_runtime_event_is_counted():
+    digest = "a" * 64
+    result = summarize([{
+        "MESSAGE": json.dumps(journal_event(
+            state="CURRENT", slot=10, publication_sha256=digest
+        )),
+        "_SYSTEMD_INVOCATION_ID": "runtime",
+        "__REALTIME_TIMESTAMP": "3000000000",
+    }], 10, 10)
+
+    assert result["successful_slots"] == 1
+    assert result["publication_sha256_by_slot"] == {"10": [digest]}
 
 
 @pytest.mark.parametrize(
