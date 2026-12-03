@@ -19,13 +19,19 @@ loopback port from the current release evidence:
 
 ```powershell
 PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
-  -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port>
+  -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
+  -ExpectedPageSha256 <approved-lowercase-index-sha256>
 ```
 
 Use `-Profile <aws-profile>` when the approved AWS session is profile-scoped,
 `-LocalPort <port>` when 18795 is already occupied, or `-NoBrowser` to print
 the local URL without opening it. Keep the PowerShell window open while using
 the dashboard. Closing it terminates the local SSM process.
+
+Tunnel mode requires the exact lowercase SHA-256 of the approved served index
+bytes. Before opening a browser the launcher requires HTTP 200, refuses
+redirects, requires `text/html`, hashes the response bytes and compares them to
+that value. A reachable unrelated or stale page therefore does not pass.
 
 The launcher never treats a reachable page as release qualification. Snapshot
 provenance, synthetic-runtime acceptance, independent admission, PAPER and

@@ -44,6 +44,19 @@ def test_launcher_uses_loopback_only_port_forwarding():
     assert "Stop-Process -Id $session.Id" in value
 
 
+def test_launcher_authenticates_exact_page_bytes_before_opening_browser():
+    value = source()
+
+    assert "[string] $ExpectedPageSha256" in value
+    assert "Tunnel mode requires -ExpectedPageSha256" in value
+    assert "$handler.AllowAutoRedirect = $false" in value
+    assert "[int] $response.StatusCode -ne 200" in value
+    assert "$contentType.MediaType -ne 'text/html'" in value
+    assert "System.Security.Cryptography.SHA256" in value
+    assert "$actual -cne $ExpectedSha256" in value
+    assert value.index("Confirm-DashboardPage $url") < value.index("Start-Process $url")
+
+
 def test_launcher_contains_no_deployment_or_remote_command_path():
     value = source().lower()
 

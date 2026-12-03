@@ -13,6 +13,9 @@ param(
     [ValidateRange(1024, 65535)]
     [int] $LocalPort = 18795,
 
+    [ValidatePattern('^[0-9a-f]{64}$')]
+    [string] $ExpectedPageSha256,
+
     [string] $Profile,
     [switch] $CheckOnly,
     [switch] $NoBrowser
@@ -86,6 +89,39 @@ function Wait-LoopbackPort([int] $Port, [System.Diagnostics.Process] $Session) {
     throw "Timed out waiting for the loopback-only SSM tunnel on port $Port."
 }
 
+function Confirm-DashboardPage([string] $Url, [string] $ExpectedSha256) {
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(10)
+    try {
+        $response = $client.GetAsync($Url).GetAwaiter().GetResult()
+        if ([int] $response.StatusCode -ne 200) {
+            throw "Dashboard returned HTTP $([int] $response.StatusCode), expected 200."
+        }
+        $contentType = $response.Content.Headers.ContentType
+        if ($null -eq $contentType -or $contentType.MediaType -ne 'text/html') {
+            throw "Dashboard returned an unexpected Content-Type."
+        }
+        $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $actual = ([BitConverter]::ToString($sha256.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $sha256.Dispose()
+        }
+        if ($actual -cne $ExpectedSha256) {
+            throw "Dashboard page SHA-256 mismatch. Expected $ExpectedSha256, received $actual."
+        }
+        Write-Host "Dashboard page SHA-256 verified: $actual"
+    }
+    finally {
+        $client.Dispose()
+        $handler.Dispose()
+    }
+}
+
 $script:AwsCommand = Require-Command 'aws'
 $identity = Invoke-AwsJson -Arguments @('sts', 'get-caller-identity')
 $information = Invoke-AwsJson -Arguments @(
@@ -110,6 +146,9 @@ if ($CheckOnly) {
     Write-Host 'CHECK_ONLY_OK: authentication and exact online SSM target verified.'
     return
 }
+if ([string]::IsNullOrWhiteSpace($ExpectedPageSha256)) {
+    throw 'Tunnel mode requires -ExpectedPageSha256 from approved deployment evidence.'
+}
 
 Require-Command 'session-manager-plugin' | Out-Null
 Test-LoopbackPortAvailable $LocalPort
@@ -125,6 +164,7 @@ $session = Start-Process -FilePath $script:AwsCommand.Source `
 try {
     Wait-LoopbackPort $LocalPort $session
     $url = "http://127.0.0.1:$LocalPort/"
+    Confirm-DashboardPage $url $ExpectedPageSha256
     Write-Host "Dashboard tunnel ready: $url"
     if (-not $NoBrowser) {
         Start-Process $url
