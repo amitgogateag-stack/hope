@@ -9,15 +9,19 @@ const vm = require('node:vm');
 const runtime = fs.readFileSync(path.join(__dirname, '../../deploy/synthetic_research/runtime.js'), 'utf8');
 const source = 'a'.repeat(40);
 const tested = 'b'.repeat(40);
-const initial = Date.parse('2026-12-03T17:00:00Z');
-const iso = value => new Date(value).toISOString();
+const initial = Date.parse('2026-12-03T17:00:01Z');
+const slotBase = Math.floor(initial / 300000) - 100;
+const iso = value => {
+  const stamp = new Date(value).toISOString();
+  return stamp.endsWith('.000Z') ? stamp.slice(0, -5) + '+00:00' : stamp.slice(0, -1) + '000+00:00';
+};
 const sha = value => createHash('sha256').update(value).digest('hex');
 
 function publication(slot, finish, evidence, state = 'CURRENT') {
   const sha256 = sha(evidence);
   const metrics = JSON.stringify({evidence_sha256: sha256, cases: {}});
   return {
-    source, tested, slot, state, evidence, sha256, metrics, metrics_sha256: sha(metrics),
+    source, tested, slot: slotBase + slot, state, evidence, sha256, metrics, metrics_sha256: sha(metrics),
     research_started_at: iso(finish - 1000), research_finished_at: iso(finish),
   };
 }

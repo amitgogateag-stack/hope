@@ -63,6 +63,7 @@ jobs:
           pytest -q tests/unit/test_synthetic_preview.py tests/unit/test_synthetic_receipt_bundle.py
           node tests/browser/synthetic_preview_behavior.cjs
           node tests/browser/synthetic_runtime_freshness.cjs
+          node tests/browser/synthetic_runtime_publication_identity.cjs
       - name: Dashboard receipt job lineage (read-only)
         env:
           HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope

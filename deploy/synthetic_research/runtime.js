@@ -8,6 +8,19 @@
   let accepted = null;
   let lastModel = null;
 
+  function publicationTime(value) {
+    const match = typeof value === 'string' && value.match(
+      /^([0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{6}))?\+00:00$/);
+    if (!match || Number(match[1]) === 0 || match[2] === '000000') return null;
+    const parsed = Date.parse(value);
+    if (!Number.isFinite(parsed) ||
+        new Date(parsed).toISOString().slice(0, 19) !== value.slice(0, 19)) return null;
+    return {
+      milliseconds: parsed,
+      microseconds: BigInt(parsed) * 1000n + BigInt(match[2]?.slice(3) || '0'),
+    };
+  }
+
   function show(model, status, now, transportFailed = false) {
     SyntheticPreview.render(model, element, now);
     for (const market of ['INDIA', 'USA']) {
@@ -42,11 +55,15 @@
       if (status.source !== source || status.tested !== tested ||
           !['CURRENT', 'FAILED'].includes(status.state) || !Number.isSafeInteger(status.slot) ||
           typeof status.evidence !== 'string' || !/^[0-9a-f]{64}$/.test(status.sha256)) throw Error('STATUS');
-      const start = Date.parse(status.research_started_at);
-      const finish = Date.parse(status.research_finished_at);
-      if (!(start <= finish && finish <= now) ||
-          status.slot < 1 || (accepted && (status.slot < accepted.slot ||
-           finish < Date.parse(accepted.research_finished_at)))) throw Error('TIME');
+      const started = publicationTime(status.research_started_at);
+      const finished = publicationTime(status.research_finished_at);
+      if (!started || !finished || started.microseconds < 0n ||
+          started.microseconds > finished.microseconds || finished.microseconds > BigInt(now) * 1000n ||
+          status.slot < 1 || status.slot !== Math.floor(started.milliseconds / 300000) ||
+          (accepted && (status.slot < accepted.slot ||
+           finished.microseconds < publicationTime(accepted.research_finished_at).microseconds))) throw Error('TIME');
+      const start = started.milliseconds;
+      const finish = finished.milliseconds;
       if (accepted && status.slot === accepted.slot &&
           (status.research_started_at !== accepted.research_started_at ||
            status.research_finished_at !== accepted.research_finished_at ||
