@@ -20,6 +20,8 @@ RECEIPTS = {
     for market in ("INDIA", "USA")
     for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
 }
+TEMPORARY_DATABASE = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
+RUNNER = "hope_synth_runner"
 
 
 def command(*args):
@@ -162,6 +164,76 @@ def publication_status(publication, now):
     return result
 
 
+def inventory_status(catalog, proven):
+    """Classify the dedicated cluster inventory without authorizing mutation."""
+    normalized = []
+    invalid_rows = []
+    for index, row in enumerate(catalog if type(catalog) is list else []):
+        valid = (
+            type(row) is dict
+            and type(row.get("name")) is str
+            and type(row.get("owner")) is str
+            and type(row.get("bytes")) is int
+            and not isinstance(row.get("bytes"), bool)
+            and row["bytes"] >= 0
+            and type(row.get("connections")) is int
+            and not isinstance(row.get("connections"), bool)
+            and row["connections"] >= 0
+        )
+        if not valid:
+            invalid_rows.append(index)
+            continue
+        normalized.append({
+            "name": row["name"], "owner": row["owner"],
+            "bytes": row["bytes"], "connections": row["connections"],
+        })
+    normalized.sort(key=lambda row: row["name"])
+    name_counts = Counter(row["name"] for row in normalized)
+    duplicate_names = sorted(name for name, count in name_counts.items() if count > 1)
+    controls = [row for row in normalized if row["name"] == CONTROL]
+    temporary = [row for row in normalized if TEMPORARY_DATABASE.fullmatch(row["name"])]
+    expected_names = {CONTROL, *(row["name"] for row in temporary)}
+    unexpected = [row["name"] for row in normalized if row["name"] not in expected_names]
+    wrong_owner = [
+        row["name"] for row in normalized
+        if row["name"] in expected_names and row["owner"] != RUNNER
+    ]
+    connected = [row["name"] for row in temporary if row["connections"]]
+    confirmed = [
+        row["name"] for row in temporary
+        if row["name"] in proven and row["owner"] == RUNNER and row["connections"] == 0
+    ]
+    identity = json.dumps(
+        [{"name": row["name"], "owner": row["owner"]} for row in normalized],
+        sort_keys=True, separators=(",", ":"),
+    )
+    state = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+    return {
+        "inventory": normalized,
+        "inventory_row_count": len(normalized),
+        "inventory_identity_sha256": hashlib.sha256(identity.encode()).hexdigest(),
+        "inventory_state_sha256": hashlib.sha256(state.encode()).hexdigest(),
+        "inventory_topology_valid": (
+            type(catalog) is list and not invalid_rows and len(controls) == 1
+            and controls[0]["owner"] == RUNNER and not duplicate_names
+            and not unexpected and not wrong_owner
+        ),
+        "invalid_inventory_rows": invalid_rows,
+        "duplicate_database_names": duplicate_names,
+        "control_database_count": len(controls),
+        "temporary_name_count": len(temporary),
+        "confirmed_orphan_count": len(confirmed),
+        "confirmed_orphans": confirmed,
+        "unclassified_temporary_names": [
+            row["name"] for row in temporary if row["name"] not in confirmed
+        ],
+        "connected_temporary_names": connected,
+        "unexpected_database_names": unexpected,
+        "wrong_owner_database_names": wrong_owner,
+        "database_bytes": sum(row["bytes"] for row in normalized),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--first-slot", type=int, required=True)
@@ -202,17 +274,11 @@ def main():
     proven = {entry.get("failed_drop") for entry in
               (*report["failures"].values(), *report["failures_in_unsettled_slots"].values())}
     proven.update(report["tracked_interrupted_databases"])
-    temporary = [db for db in catalog if re.fullmatch(r"hope_lab_chain_[0-9a-f]{32}", db["name"])]
-    orphan = [db["name"] for db in temporary if db["name"] in proven
-              and db["owner"] == "hope_synth_runner" and db["connections"] == 0]
+    inventory = inventory_status(catalog, proven)
     disk = int(command("du", "-sk", "/var/lib/hope-synth-postgres").split()[0])
-    database_bytes = sum(db["bytes"] for db in catalog)
     report.update(
-        observed_epoch=now, inventory=catalog, temporary_name_count=len(temporary),
-        confirmed_orphan_count=len(orphan), confirmed_orphans=orphan, unclassified_temporary_names=[
-            db["name"] for db in temporary if db["name"] not in orphan
-        ], database_bytes=database_bytes, cluster_disk_kib=disk,
-        database_growth_bytes=None if args.baseline_db_bytes is None else database_bytes - args.baseline_db_bytes,
+        observed_epoch=now, **inventory, cluster_disk_kib=disk,
+        database_growth_bytes=None if args.baseline_db_bytes is None else inventory["database_bytes"] - args.baseline_db_bytes,
         disk_growth_kib=None if args.baseline_disk_kib is None else disk - args.baseline_disk_kib,
     )
     report["timer"] = dict(line.split("=", 1) for line in command(

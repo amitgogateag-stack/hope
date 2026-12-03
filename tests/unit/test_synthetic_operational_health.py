@@ -12,7 +12,7 @@ import pytest
 OVERLAY = Path(__file__).parents[2] / "deploy" / "synthetic_research"
 sys.path.insert(0, str(OVERLAY))
 
-from operational_health import RECEIPTS, publication_status  # noqa: E402
+from operational_health import RECEIPTS, inventory_status, publication_status  # noqa: E402
 from runtime import SOURCE, TESTED  # noqa: E402
 
 
@@ -99,3 +99,65 @@ def test_malformed_publication_never_crashes_operator_report():
 
     assert result["integrity_valid"] is False
     assert result["age_seconds"] is None
+
+
+def database(name, owner="hope_synth_runner", size=8192, connections=0):
+    return {"name": name, "owner": owner, "bytes": size, "connections": connections}
+
+
+def test_inventory_correlates_only_proven_idle_owned_orphans():
+    proven = "hope_lab_chain_" + "1" * 32
+    active = "hope_lab_chain_" + "2" * 32
+    unknown = "hope_lab_chain_" + "3" * 32
+    result = inventory_status([
+        database("hope_research_fixture_control", size=16384),
+        database(proven),
+        database(active, connections=1),
+        database(unknown),
+    ], {proven, active})
+
+    assert result["inventory_topology_valid"] is True
+    assert result["control_database_count"] == 1
+    assert result["temporary_name_count"] == 3
+    assert result["confirmed_orphans"] == [proven]
+    assert result["connected_temporary_names"] == [active]
+    assert result["unclassified_temporary_names"] == [active, unknown]
+    assert result["database_bytes"] == 40960
+    assert len(result["inventory_identity_sha256"]) == 64
+    assert len(result["inventory_state_sha256"]) == 64
+
+
+@pytest.mark.parametrize(
+    "catalog,field,value",
+    [
+        ([], "control_database_count", 0),
+        ([database("hope_research_fixture_control", owner="wrong")],
+         "wrong_owner_database_names", ["hope_research_fixture_control"]),
+        ([database("hope_research_fixture_control"), database("hope_unexpected")],
+         "unexpected_database_names", ["hope_unexpected"]),
+        ([database("hope_research_fixture_control"), {"name": "hope_bad"}],
+         "invalid_inventory_rows", [1]),
+        ([database("hope_research_fixture_control"),
+          database("hope_lab_chain_" + "f" * 32),
+          database("hope_lab_chain_" + "f" * 32)],
+         "duplicate_database_names", ["hope_lab_chain_" + "f" * 32]),
+    ],
+)
+def test_inventory_topology_anomalies_fail_closed(catalog, field, value):
+    result = inventory_status(catalog, set())
+
+    assert result["inventory_topology_valid"] is False
+    assert result[field] == value
+
+
+def test_inventory_digests_are_order_independent_but_state_sensitive():
+    control = database("hope_research_fixture_control")
+    temporary = database("hope_lab_chain_" + "a" * 32)
+    forward = inventory_status([control, temporary], set())
+    reverse = inventory_status([temporary, control], set())
+    changed = inventory_status([control, {**temporary, "bytes": 16384}], set())
+
+    assert forward["inventory_identity_sha256"] == reverse["inventory_identity_sha256"]
+    assert forward["inventory_state_sha256"] == reverse["inventory_state_sha256"]
+    assert forward["inventory_identity_sha256"] == changed["inventory_identity_sha256"]
+    assert forward["inventory_state_sha256"] != changed["inventory_state_sha256"]
