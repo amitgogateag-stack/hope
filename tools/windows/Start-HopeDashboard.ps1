@@ -159,7 +159,8 @@ function Confirm-DashboardPublicationBytes(
 ) {
     try {
         $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
-        $document = $utf8.GetString($Bytes) | ConvertFrom-Json -ErrorAction Stop
+        $rawDocument = $utf8.GetString($Bytes)
+        $document = $rawDocument | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
         throw "Dashboard publication is not valid UTF-8 JSON."
@@ -170,7 +171,14 @@ function Confirm-DashboardPublicationBytes(
         'source', 'state', 'tested'
     ) | Sort-Object
     $actualFields = @($document.PSObject.Properties.Name) | Sort-Object
-    if (($actualFields -join "`n") -cne ($expectedFields -join "`n")) {
+    $fieldCountsValid = $true
+    foreach ($field in $expectedFields) {
+        if ([regex]::Matches($rawDocument, '"' + [regex]::Escape($field) + '"\s*:').Count -ne 1) {
+            $fieldCountsValid = $false
+        }
+    }
+    if (-not $fieldCountsValid -or
+        ($actualFields -join "`n") -cne ($expectedFields -join "`n")) {
         throw "Dashboard publication schema mismatch."
     }
     if ($document.state -cne 'CURRENT') {
@@ -187,16 +195,23 @@ function Confirm-DashboardPublicationBytes(
     }
     $started = [DateTimeOffset]::MinValue
     $finished = [DateTimeOffset]::MinValue
-    if ($document.research_started_at -isnot [string] -or
+    $startedMatch = [regex]::Match(
+        $rawDocument, '"research_started_at"\s*:\s*"([^"\\]+)"'
+    )
+    $finishedMatch = [regex]::Match(
+        $rawDocument, '"research_finished_at"\s*:\s*"([^"\\]+)"'
+    )
+    if (-not $startedMatch.Success -or -not $finishedMatch.Success -or
+        -not $startedMatch.Groups[1].Value.EndsWith('+00:00') -or
+        -not $finishedMatch.Groups[1].Value.EndsWith('+00:00') -or
         -not [DateTimeOffset]::TryParse(
-            $document.research_started_at,
+            $startedMatch.Groups[1].Value,
             [Globalization.CultureInfo]::InvariantCulture,
             [Globalization.DateTimeStyles]::RoundtripKind,
             [ref] $started
-        ) -or $started.Offset -ne [TimeSpan]::Zero -or
-        $document.research_finished_at -isnot [string] -or
+        ) -or
         -not [DateTimeOffset]::TryParse(
-            $document.research_finished_at,
+            $finishedMatch.Groups[1].Value,
             [Globalization.CultureInfo]::InvariantCulture,
             [Globalization.DateTimeStyles]::RoundtripKind,
             [ref] $finished
