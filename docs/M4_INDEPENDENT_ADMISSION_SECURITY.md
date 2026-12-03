@@ -57,6 +57,18 @@ revocation before issuing anything. A session-bound channel and single-use datab
 consumption must prevent borrowing; migration 237 approvals currently do not provide
 that session binding. Do not enable issuance using the proposed transcript alone.
 
+`hope.security.positive_proof_matrix` now defines a strict offline handoff contract for
+that future independent observer. The operator must pin the Ed25519 public key, signer
+identity, per-major random challenges, source/tested commits and harness digest outside
+the bundle. Signed evidence binds the observer host, PostgreSQL cluster, policy
+generation, precise UTC interval, a short expiry and distinct evidence/derived nonce for
+every one of the 20 mandatory scenarios. A complete PostgreSQL 16+17 pair requires
+distinct challenges and clusters with the same policy generation. Unknown fields,
+duplicate JSON keys, stale or replayed challenges, reused case evidence, reordered or
+failed cases, key/commit/harness drift and signature changes fail closed. Validation
+returns `admission_issued: false`: this is an evidence transport boundary, not an issuer,
+session proxy, proof executor, database approval or substitute for an independent host.
+
 ## Database privileges and COMMIT limitations
 
 Disposable CI role matrix:

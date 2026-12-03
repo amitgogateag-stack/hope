@@ -1,0 +1,225 @@
+"""Positive-proof evidence validation never creates HOPE admission authority."""
+from __future__ import annotations
+
+import base64
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import pytest
+
+from hope.security.positive_proof_matrix import (
+    DOMAIN,
+    PROTOCOL,
+    REQUIREMENTS,
+    PositiveProofError,
+    verify_pg16_pg17_matrices,
+    verify_signed_matrix,
+)
+
+NOW = datetime(2026, 12, 4, 8, 0, tzinfo=timezone.utc)
+SOURCE = "a" * 40
+TESTED = "b" * 40
+HARNESS = "c" * 64
+SIGNER = "security-reviewer@example.invalid"
+KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33)))
+PUBLIC = KEY.public_key().public_bytes(
+    serialization.Encoding.Raw, serialization.PublicFormat.Raw
+)
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def proof_payload(major: int = 16) -> dict[str, object]:
+    challenge = ("1" if major == 16 else "2") * 64
+    cases = []
+    for index, requirement in enumerate(REQUIREMENTS):
+        nonce = hashlib.sha256(
+            bytes.fromhex(challenge) + b"\x00" + requirement.encode("ascii")
+        ).hexdigest()
+        cases.append({
+            "requirement": requirement,
+            "status": "PASS",
+            "evidence_sha256": hashlib.sha256(f"{major}:{index}".encode()).hexdigest(),
+            "case_nonce_sha256": nonce,
+        })
+    return {
+        "protocol": PROTOCOL,
+        "signer": SIGNER,
+        "public_key_sha256": hashlib.sha256(PUBLIC).hexdigest(),
+        "source_commit": SOURCE,
+        "tested_commit": TESTED,
+        "postgres_major": major,
+        "challenge_sha256": challenge,
+        "harness_sha256": HARNESS,
+        "observer_host_sha256": "d" * 64,
+        "database_cluster_sha256": ("e" if major == 16 else "f") * 64,
+        "policy_generation": 7,
+        "observed_from": "2026-12-04T07:55:00.000000Z",
+        "observed_until": "2026-12-04T07:59:00.000000Z",
+        "issued_at": "2026-12-04T07:59:01.000000Z",
+        "expires_at": "2026-12-04T08:09:01.000000Z",
+        "cases": cases,
+    }
+
+
+def signed(payload: dict[str, object], key: Ed25519PrivateKey = KEY) -> bytes:
+    signature = key.sign(DOMAIN + canonical(payload))
+    return canonical({
+        "payload": payload,
+        "signature": base64.b64encode(signature).decode("ascii"),
+    })
+
+
+def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
+    return verify_signed_matrix(
+        raw,
+        pinned_public_key=PUBLIC,
+        expected_signer=SIGNER,
+        expected_source_commit=SOURCE,
+        expected_tested_commit=TESTED,
+        expected_postgres_major=major,
+        expected_challenge_sha256=("1" if major == 16 else "2") * 64,
+        expected_harness_sha256=HARNESS,
+        now=now,
+    )
+
+
+def test_complete_signed_matrix_is_evidence_not_admission():
+    result = verify(signed(proof_payload()))
+    assert result["matrix_complete"] is True
+    assert result["postgres_major"] == 16
+    assert result["admission_issued"] is False
+
+
+def test_requirement_inventory_matches_standalone_runner():
+    path = Path(__file__).resolve().parents[2] / "security" / "requirements.json"
+    assert tuple(json.loads(path.read_text())) == REQUIREMENTS
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("protocol", "wrong", "protocol"),
+    ("signer", "other@example.invalid", "signer"),
+    ("public_key_sha256", "0" * 64, "fingerprint"),
+    ("source_commit", "0" * 40, "commit binding"),
+    ("tested_commit", "0" * 40, "commit binding"),
+    ("postgres_major", 17, "PostgreSQL major"),
+    ("challenge_sha256", "0" * 64, "challenge binding"),
+    ("harness_sha256", "0" * 64, "harness binding"),
+    ("observer_host_sha256", "INVALID", "observer host"),
+    ("database_cluster_sha256", "INVALID", "database cluster"),
+    ("policy_generation", True, "policy generation"),
+    ("policy_generation", 0, "policy generation"),
+    ("observed_from", "2026-12-04T07:59:30.000000Z", "interval"),
+    ("observed_until", "2026-12-04T08:00:01.000000Z", "interval"),
+    ("issued_at", "2026-12-04T07:58:00.000000Z", "interval"),
+    ("expires_at", "2026-12-04T08:30:00.000000Z", "lifetime"),
+])
+def test_payload_binding_mutations_fail_closed(field, value, message):
+    payload = proof_payload()
+    payload[field] = value
+    with pytest.raises(PositiveProofError, match=message):
+        verify(signed(payload))
+
+
+@pytest.mark.parametrize("mutation", [
+    "missing", "extra", "reordered", "failed", "duplicate-evidence", "wrong-nonce",
+])
+def test_case_matrix_mutations_fail_closed(mutation):
+    payload = proof_payload()
+    cases = payload["cases"]
+    assert isinstance(cases, list)
+    if mutation == "missing":
+        cases.pop()
+    elif mutation == "extra":
+        cases[0]["worker_claim"] = True
+    elif mutation == "reordered":
+        cases[0], cases[1] = cases[1], cases[0]
+    elif mutation == "failed":
+        cases[0]["status"] = "FAIL"
+    elif mutation == "duplicate-evidence":
+        cases[1]["evidence_sha256"] = cases[0]["evidence_sha256"]
+    else:
+        cases[0]["case_nonce_sha256"] = "0" * 64
+    with pytest.raises(PositiveProofError):
+        verify(signed(payload))
+
+
+@pytest.mark.parametrize("fault", [
+    "tampered", "wrong-key", "bad-base64", "noncanonical-base64", "duplicate-key",
+    "unknown-envelope-field", "unknown-payload-field", "oversized", "float",
+])
+def test_wire_and_signature_faults_fail_closed(fault):
+    payload = proof_payload()
+    raw = signed(payload)
+    if fault == "tampered":
+        envelope = json.loads(raw)
+        envelope["payload"]["policy_generation"] = 8
+        raw = canonical(envelope)
+    elif fault == "wrong-key":
+        raw = signed(payload, Ed25519PrivateKey.generate())
+    elif fault == "bad-base64":
+        envelope = json.loads(raw); envelope["signature"] = "!"; raw = canonical(envelope)
+    elif fault == "noncanonical-base64":
+        envelope = json.loads(raw); envelope["signature"] += "="; raw = canonical(envelope)
+    elif fault == "duplicate-key":
+        raw = b'{"payload":{},"payload":{},"signature":""}'
+    elif fault == "unknown-envelope-field":
+        envelope = json.loads(raw); envelope["worker_claim"] = True; raw = canonical(envelope)
+    elif fault == "unknown-payload-field":
+        payload["worker_claim"] = True; raw = signed(payload)
+    elif fault == "oversized":
+        raw = raw + b" " * 1_048_576
+    else:
+        raw = raw.replace(b'"policy_generation":7', b'"policy_generation":7.0')
+    with pytest.raises(PositiveProofError):
+        verify(raw)
+
+
+def test_naive_clock_and_expired_bundle_are_rejected():
+    raw = signed(proof_payload())
+    with pytest.raises(PositiveProofError, match="timezone-aware"):
+        verify(raw, now=datetime(2026, 12, 4, 8, 0))
+    with pytest.raises(PositiveProofError, match="stale"):
+        verify(raw, now=datetime(2026, 12, 4, 8, 10, tzinfo=timezone.utc))
+
+
+def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
+    bundles = {16: signed(proof_payload(16)), 17: signed(proof_payload(17))}
+    result = verify_pg16_pg17_matrices(
+        bundles, pinned_public_key=PUBLIC, expected_signer=SIGNER,
+        expected_source_commit=SOURCE, expected_tested_commit=TESTED,
+        expected_challenges={16: "1" * 64, 17: "2" * 64},
+        expected_harness_sha256=HARNESS, now=NOW,
+    )
+    assert result["postgres_majors"] == [16, 17]
+    assert result["admission_issued"] is False
+
+
+@pytest.mark.parametrize("fault", ["missing-major", "same-challenge", "same-cluster", "policy-drift"])
+def test_dual_matrix_cross_binding_faults_fail_closed(fault):
+    p16, p17 = proof_payload(16), proof_payload(17)
+    bundles = {16: signed(p16), 17: signed(p17)}
+    challenges = {16: "1" * 64, 17: "2" * 64}
+    if fault == "missing-major":
+        bundles.pop(17)
+    elif fault == "same-challenge":
+        challenges[17] = challenges[16]
+    elif fault == "same-cluster":
+        p17["database_cluster_sha256"] = p16["database_cluster_sha256"]
+        bundles[17] = signed(p17)
+    else:
+        p17["policy_generation"] = 8
+        bundles[17] = signed(p17)
+    with pytest.raises(PositiveProofError):
+        verify_pg16_pg17_matrices(
+            bundles, pinned_public_key=PUBLIC, expected_signer=SIGNER,
+            expected_source_commit=SOURCE, expected_tested_commit=TESTED,
+            expected_challenges=challenges, expected_harness_sha256=HARNESS, now=NOW,
+        )
