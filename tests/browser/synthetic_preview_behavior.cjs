@@ -42,7 +42,7 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  const withHoldouts=fixture();
  const sample=market=>({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis:'BREAKOUT',
   regime:'BULL_TREND',strategy_family:'TIME_SERIES_TREND',study_sha256:'a'.repeat(64),minimum_completed_trades:2,sample_sufficient:false,
-  folds:[{start:'2026-12-01T08:00:00Z',end:'2026-12-01T09:00:00Z',fills:[{},{}],
+  folds:[{start:'2026-12-01T08:00:00Z',end:'2026-12-01T09:00:00Z',bars_sha256:'b'.repeat(64),fills:[{},{}],
    measurements:{completed_trades:'1',gross_pnl:'1',net_pnl:'-1',commissions:'2',drawdown:'0.01',executed_slippage:'0.1',
     gross_profit_factor:null,net_profit_factor:'0'}}]});
  const bound=study=>{const evidence=JSON.stringify(study);return {source_commit:source,tested_commit:tested,evidence,sha256:digest(evidence)};};
@@ -56,6 +56,32 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  await assert.rejects(validate(withHoldouts),/HOLDOUT_SAMPLE_MISMATCH/);
  withHoldouts.holdout_evidence.USA=bound(sample('INDIA'));
  await assert.rejects(validate(withHoldouts),/HOLDOUT_STUDY_INVALID/);
+ const badPnl=sample('USA');
+ badPnl.folds[0].measurements.net_pnl='2';
+ withHoldouts.holdout_evidence.USA=bound(badPnl);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_PNL_MISMATCH/);
+ const hypotheses=[
+  ['BREAKOUT','BULL_TREND','TIME_SERIES_TREND'],
+  ['DEFENSIVE_RELATIVE_STRENGTH','BEAR_TREND','LOW_VOLATILITY_DEFENSIVE'],
+  ['RSI2_REVERSAL','SIDEWAYS','SHORT_TERM_REVERSAL'],
+  ['RELATIVE_STRENGTH_RECOVERY','RECOVERY','CROSS_SECTIONAL_MOMENTUM'],
+ ];
+ withHoldouts.holdout_evidence=Object.fromEntries(['INDIA','USA'].map(market=>[
+  market,Object.fromEntries(hypotheses.map(([hypothesis,regime,strategy_family])=>[
+   hypothesis,bound({...sample(market),hypothesis,regime,strategy_family}),
+  ])),
+ ]));
+ const matrix=await validate(withHoldouts);
+ assert.equal(matrix.holdouts.length,8);
+ api.render(matrix,el,now);
+ assert.match(el('holdout-research').textContent,/USA · RSI2_REVERSAL · SIDEWAYS/);
+ assert.match(el('holdout-research').textContent,/INDIA · RELATIVE_STRENGTH_RECOVERY · RECOVERY/);
+ const incomplete=sample('USA');
+ delete incomplete.folds[0].bars_sha256;
+ withHoldouts.holdout_evidence.USA.BREAKOUT=bound(incomplete);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_BAR_DIGEST_INVALID/);
+ delete withHoldouts.holdout_evidence.USA.BREAKOUT;
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_HYPOTHESES_INVALID/);
  const regime=mutate(d=>{
   const decision={decision_at:'2026-12-01T08:00:00Z',label:'RECOVERY',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'};
   d.snapshot.regime_research={schema:'hope.dashboard.synthetic-regimes.v1',markets:{INDIA:{freshness:'CURRENT',history:[decision]},USA:{freshness:'UNAVAILABLE',history:[]}}};

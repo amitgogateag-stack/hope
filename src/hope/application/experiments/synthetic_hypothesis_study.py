@@ -203,6 +203,10 @@ def run_synthetic_hypothesis_study(
         results.append(result)
         evidence.append({
             "start": start.isoformat(), "end": end.isoformat(), "trace": trace,
+            "bars_sha256": configuration_hash([
+                bar.model_dump(mode="json")
+                for bar in sorted(fold_bars, key=lambda item: (item.instrument_id, _utc(item.event_time)))
+            ]),
             "fills": [{"id": str(fill.fill_id), "price": str(fill.price), "quantity": str(fill.quantity),
                        "commission": str(fill.commission), "slippage": str(fill.slippage),
                        "at": _utc(fill.fill_time).isoformat() if fill.fill_time else None} for fill in fills],
