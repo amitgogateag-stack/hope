@@ -176,12 +176,13 @@ def regime_strategy_correlations(
     returns: tuple[StrategyPeriodReturn, ...], *, market: ResearchMarket, regime: ResearchRegime,
     minimum_periods: int, expected_config_sha256: str,
 ) -> tuple[RegimeStrategyCorrelation, ...]:
-    """Compare only identical return windows within the same market and regime."""
+    """Compare identical return windows backed by the same regime evidence."""
     if type(minimum_periods) is not int or minimum_periods < 2:
         raise ValueError("PORTFOLIO_RESEARCH_CORRELATION_SAMPLE_INVALID")
     if not isinstance(market, ResearchMarket) or not isinstance(regime, ResearchRegime):
         raise ValueError("PORTFOLIO_RESEARCH_CORRELATION_SCOPE_INVALID")
     groups: dict[str, dict[tuple[datetime, datetime], Decimal]] = {}
+    period_evidence: dict[tuple[datetime, datetime], str | None] = {}
     for item in returns:
         if item.market is not market or item.decision.market is not market:
             raise ValueError("PORTFOLIO_RESEARCH_CROSS_MARKET")
@@ -198,6 +199,9 @@ def regime_strategy_correlations(
         group = groups.setdefault(item.strategy, {})
         if period in group:
             raise ValueError("PORTFOLIO_RESEARCH_DUPLICATE_RETURN")
+        input_sha256 = item.decision.input_sha256
+        if period_evidence.setdefault(period, input_sha256) != input_sha256:
+            raise ValueError("PORTFOLIO_RESEARCH_CORRELATION_REGIME_EVIDENCE_MISMATCH")
         group[period] = item.net_return
     if any(left[1] > right[0] for series in groups.values() for left, right in pairwise(sorted(series))):
         raise ValueError("PORTFOLIO_RESEARCH_OVERLAPPING_RETURNS")
