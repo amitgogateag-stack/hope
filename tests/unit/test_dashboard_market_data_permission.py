@@ -1,8 +1,14 @@
 from datetime import UTC, datetime, timedelta
+import json
+import os
+from threading import Thread
+from urllib.request import ProxyHandler, build_opener
 
 import pytest
 
 from hope.api.dashboard_snapshot import _market_data_projection
+from hope.api import dashboard_server, snapshot_contract
+from hope.api.snapshot_contract import verified_snapshot_payload
 
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
 
@@ -20,16 +26,22 @@ class Result:
     def one(self):
         return self._rows
 
+    def scalar_one(self):
+        return self._rows
+
 
 class Connection:
-    def __init__(self, datasets, aggregate=(1, NOW, NOW)):
+    def __init__(self, datasets, aggregate=(1, NOW, NOW), wall_clock=NOW):
         self.datasets = datasets
         self.aggregate = aggregate
         self.aggregated = False
+        self.wall_clock = wall_clock
 
     def execute(self, statement):
         if "SELECT DISTINCT" in str(statement):
             return Result(self.datasets)
+        if "clock_timestamp()" in str(statement):
+            return Result(self.wall_clock)
         self.aggregated = True
         return Result(self.aggregate)
 
@@ -92,6 +104,7 @@ def test_current_explicit_display_permission_allows_aggregate_only_projection():
         "latest_event_at": NOW.isoformat(),
         "latest_available_at": NOW.isoformat(),
         "freshness_policy": "UNKNOWN",
+        "display_valid_until": (NOW + timedelta(days=10)).isoformat(),
     }
     assert connection.aggregated is True
 
@@ -138,6 +151,76 @@ def test_expired_retention_hides_all_market_metadata():
         "reason": "PROVIDER_RETENTION_EXPIRED",
     }
     assert connection.aggregated is False
+
+
+def test_retention_expiry_during_read_hides_previously_authorized_metadata():
+    cutoff = NOW + timedelta(seconds=1)
+    connection = Connection([dataset(manifest(retain_until=cutoff))], wall_clock=cutoff)
+
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": "PROVIDER_RETENTION_EXPIRED",
+    }
+
+
+def _saved_snapshot(projection):
+    return json.dumps({
+        "schema_version": 1,
+        "source": "hope_postgresql",
+        "generated_at": NOW.isoformat(),
+        "research": {"run_count": 1},
+        "paper": {"environment_state": "HALTED", "job_runs": {"total": 0, "claimed": 0, "failed": 0, "succeeded": 0}},
+        "projections": {"market_data": {"status": "AVAILABLE", **projection}},
+    }).encode()
+
+
+def test_saved_snapshot_hides_market_metadata_when_display_window_ends():
+    cutoff = NOW + timedelta(seconds=1)
+    connection = Connection([dataset(manifest(retain_until=cutoff))])
+    payload = _saved_snapshot(_market_data_projection(connection, NOW))
+
+    still_valid = json.loads(verified_snapshot_payload(payload, now=NOW)[0])
+    assert still_valid["projections"]["market_data"]["bar_count"] == 1
+    expired = json.loads(verified_snapshot_payload(payload, now=cutoff)[0])
+    assert expired["projections"]["market_data"] == {"status": "UNAVAILABLE", "reason": "PROVIDER_RETENTION_EXPIRED"}
+    assert expired["paper"] == still_valid["paper"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Dashboard snapshot reads require private POSIX file modes")
+def test_loopback_dashboard_withholds_saved_provider_projection_at_cutoff(tmp_path, monkeypatch):
+    class Clock(datetime):
+        value = NOW
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.value.astimezone(tz)
+
+    cutoff = NOW + timedelta(seconds=1)
+    projection = _market_data_projection(Connection([dataset(manifest(retain_until=cutoff))]), NOW)
+    path = tmp_path / "snapshot.json"
+    path.write_bytes(_saved_snapshot(projection))
+    path.chmod(0o600)
+    monkeypatch.setattr(snapshot_contract, "datetime", Clock)
+    monkeypatch.setattr(dashboard_server, "datetime", Clock)
+    opener = build_opener(ProxyHandler({}))
+    with dashboard_server.DashboardHTTPServer(0, tmp_path / "preview.html", path) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        url = f"http://127.0.0.1:{server.server_port}/snapshot.json"
+        try:
+            with opener.open(url, timeout=3) as response:
+                assert "no-store" in response.headers["Cache-Control"]
+                current = json.load(response)
+            Clock.value = cutoff
+            with opener.open(url, timeout=3) as response:
+                assert "no-store" in response.headers["Cache-Control"]
+                expired = json.load(response)
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+    assert current["projections"]["market_data"]["bar_count"] == 1
+    assert expired["projections"]["market_data"] == {"status": "UNAVAILABLE", "reason": "PROVIDER_RETENTION_EXPIRED"}
+    assert expired["paper"] == current["paper"]
 
 
 def test_unsealed_or_manifest_free_rows_fail_closed_without_leaking_count():
