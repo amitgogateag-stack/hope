@@ -5,6 +5,7 @@ import json
 from re import fullmatch
 
 from hope.api.dashboard_projection import verified_projections
+from hope.api.dashboard_regimes import verified_synthetic_regimes
 
 
 def recovery_state(paper):
@@ -170,5 +171,11 @@ def verified_snapshot_payload(payload: bytes, *, expected_commit: str | None = N
             projections = dict(projections)
             projections["execution_ledger"] = {"status": "UNAVAILABLE"}
         safe["projections"] = verified_projections(projections, generated, observed_at=observed_at)
+    if "regime_research" in data:
+        if safe.get("provenance", {}).get("data_classification") != "DISPOSABLE_LAB":
+            raise ValueError("HOPE_DASHBOARD_REGIME_SYNTHETIC_PROVENANCE_REQUIRED")
+        safe["regime_research"] = verified_synthetic_regimes(
+            data["regime_research"], generated=generated, observed_at=observed_at,
+        )
     return json.dumps(safe, separators=(",", ":")).encode("utf-8"), generated
 

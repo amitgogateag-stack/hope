@@ -37,6 +37,28 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
 (async()=>{
  const x=fixture(),model=await validate(x);assert.equal(model.cases.length,6);
  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,{textContent:''});return elements.get(id);};
+ const regime=mutate(d=>{
+  const decision={decision_at:'2026-12-01T08:00:00Z',label:'RECOVERY',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'};
+  d.snapshot.regime_research={schema:'hope.dashboard.synthetic-regimes.v1',markets:{INDIA:{freshness:'CURRENT',history:[decision]},USA:{freshness:'UNAVAILABLE',history:[]}}};
+  d.dashboard_refresh.after_research.regime_research=d.snapshot.regime_research;
+ });
+ const regimeModel=await validate(regime);api.render(regimeModel,el,now);
+ assert.match(el('INDIA').textContent,/INDIA · CURRENT · RECOVERY · RESEARCH_ONLY/);
+ assert.match(el('INDIA').textContent,/USA · UNAVAILABLE/);
+ api.render(regimeModel,el,now+60001);assert.match(el('INDIA').textContent,/INDIA · STALE · RECOVERY/);
+ const ciBundle=fixture();
+ ciBundle.regime_evidence=Object.fromEntries(['INDIA','USA'].map(market=>{
+  const history=[{decision_at:'2026-12-01T08:00:00Z',label:market==='INDIA'?'BULL_TREND':'BEAR_TREND',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'}];
+  const markets={INDIA:{freshness:'UNAVAILABLE',history:[]},USA:{freshness:'UNAVAILABLE',history:[]}};
+  markets[market]={freshness:'CURRENT',history};
+  const receipt=JSON.stringify({schema:'hope.synthetic-regime-receipt.v1',market,source_commit:source,tested_commit:tested,postgres_major:16,generated_at:'2026-12-01T08:00:00Z',projection:{schema:'hope.dashboard.synthetic-regimes.v1',markets}});
+  return [market,{receipt,sha256:digest(receipt)}];
+ }));
+ api.render(await validate(ciBundle),el,now);
+ assert.match(el('regime-research').textContent,/INDIA · CURRENT · BULL_TREND/);
+ assert.match(el('regime-research').textContent,/USA · CURRENT · BEAR_TREND/);
+ ciBundle.regime_evidence.USA.receipt+=' ';
+ await assert.rejects(validate(ciBundle),/REGIME_RECEIPT_HASH_MISMATCH/);
  api.render(model,el,now);assert.match(el('freshness').textContent,/HISTORICAL \/ STALE/);assert.match(el('INDIA').textContent,/799.75996/);assert.match(el('USA').textContent,/USD/);assert.match(el('INDIA').textContent,/Positions: "UNAVAILABLE/);
  const b=raw(x),control=api.controller(el,source,digest(b));await control.accept(b,now);const before=el('INDIA').textContent;control.failed(now+60000);assert.equal(el('INDIA').textContent,before);assert.match(el('transport').textContent,/retained last verified/);
  await assert.rejects(control.accept(Buffer.from('tampered'),now),/HASH_MISMATCH/);

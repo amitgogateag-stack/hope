@@ -93,6 +93,8 @@ class RegimeDecision:
     regime: ResearchRegime | None
     reason: str
     features: RegimeFeatures | None
+    latest_session_end: datetime | None = None
+    fresh_until: datetime | None = None
 
     @property
     def label(self) -> str:
@@ -227,4 +229,7 @@ def classify_regime(panel: RegimePanel, *, as_of: datetime, config: RegimeConfig
         reason, regime = "TRANSITION_PENDING", None
     else:
         reason = "PERSISTENT_CLASSIFICATION"
-    return RegimeDecision(panel.market, as_of, config_hash, input_hash, regime, reason, features[-1])
+    return RegimeDecision(
+        panel.market, as_of, config_hash, input_hash, regime, reason, features[-1],
+        sessions[-1], sessions[-1] + timedelta(seconds=config.max_age_seconds),
+    )

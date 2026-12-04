@@ -1,5 +1,7 @@
 """Exercise regime classification through a sealed synthetic PostgreSQL dataset."""
 
+import json
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,6 +11,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from hope.api.dashboard_regimes import synthetic_regime_projection, verified_synthetic_regimes
 from hope.application.experiments.market_regime import RegimeConfig
 from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.domain.market_data.models import MarketBar
@@ -105,5 +108,22 @@ def test_regime_reads_completed_sealed_daily_bars(postgres_engine, market, excha
             assert classify(closes[-1] + publication_delay, replace(scope, market=other_market)).reason == (
                 "INSTRUMENT_MARKET_MISMATCH"
             )
+            output = os.getenv("HOPE_SYNTHETIC_REGIME_RECEIPT_DIR")
+            if output is not None:
+                projection = verified_synthetic_regimes(
+                    synthetic_regime_projection((before_publication, decision)),
+                    generated=decision.as_of, observed_at=decision.as_of,
+                )
+                path = Path(output) / f"SYNTHETIC_REGIME_{market.value}.json"
+                version = int(connection.exec_driver_sql("SHOW server_version_num").scalar_one())
+                receipt = {
+                    "schema": "hope.synthetic-regime-receipt.v1", "market": market.value,
+                    "source_commit": os.environ["HOPE_SOURCE_COMMIT"],
+                    "tested_commit": os.environ["HOPE_TESTED_COMMIT"],
+                    "postgres_major": version // 10000,
+                    "generated_at": decision.as_of.isoformat(), "projection": projection,
+                }
+                path.write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n",
+                                encoding="utf-8", newline="\n")
         finally:
             transaction.rollback()

@@ -7,10 +7,45 @@ import hashlib
 import json
 import runpy
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
+from hope.api.dashboard_regimes import verified_synthetic_regimes
+from hope.api.snapshot_contract import strict_json
 
-def build_preview(directory: Path, output: Path, *, source: str, tested: str) -> dict:
+
+def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_major: int) -> dict:
+    markets = ("INDIA", "USA")
+    names = {f"SYNTHETIC_REGIME_{market}.json" for market in markets}
+    if {path.name for path in directory.iterdir()} != names:
+        raise ValueError("REGIME_RECEIPT_SET_MISMATCH")
+    fields = {"schema", "market", "source_commit", "tested_commit", "postgres_major", "generated_at", "projection"}
+    evidence = {}
+    for market in markets:
+        with (directory / f"SYNTHETIC_REGIME_{market}.json").open("rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("REGIME_RECEIPT_TOO_LARGE")
+        receipt = strict_json(raw)
+        if (not isinstance(receipt, dict) or set(receipt) != fields
+                or receipt["schema"] != "hope.synthetic-regime-receipt.v1"
+                or receipt["market"] != market or receipt["source_commit"] != source
+                or receipt["tested_commit"] != tested or type(receipt["postgres_major"]) is not int
+                or receipt["postgres_major"] != postgres_major):
+            raise ValueError("REGIME_RECEIPT_IDENTITY_MISMATCH")
+        generated = datetime.fromisoformat(receipt["generated_at"])
+        if generated.utcoffset() is None:
+            raise ValueError("REGIME_RECEIPT_TIME_INVALID")
+        projection = verified_synthetic_regimes(receipt["projection"], generated=generated, observed_at=generated)
+        if (projection != receipt["projection"] or not projection["markets"][market]["history"]
+                or any(projection["markets"][other]["history"] for other in markets if other != market)):
+            raise ValueError("REGIME_RECEIPT_PROJECTION_MISMATCH")
+        evidence[market] = {"sha256": hashlib.sha256(raw).hexdigest(), "receipt": raw.decode("utf-8")}
+    return evidence
+
+
+def build_preview(directory: Path, output: Path, *, source: str, tested: str,
+                  regime_directory: Path | None = None, postgres_major: int | None = None) -> dict:
     root = Path(__file__).resolve().parents[3]
     verifier = runpy.run_path(str(root / "tests/synthetic_receipt_bundle.py"))
     names = verifier["EXPECTED_RECEIPTS"]
@@ -37,6 +72,12 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str) ->
         "manifest": raw_manifest.decode(),
         "receipts": {name: (directory / name).read_text() for name in sorted(names)},
     }
+    if regime_directory is not None:
+        if postgres_major not in (16, 17):
+            raise ValueError("REGIME_RECEIPT_POSTGRES_MAJOR_REQUIRED")
+        evidence["regime_evidence"] = _regime_evidence(
+            regime_directory, source=source, tested=tested, postgres_major=postgres_major,
+        )
     payload = (
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()
@@ -64,11 +105,14 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source", required=True)
     parser.add_argument("--tested", required=True)
+    parser.add_argument("--regime-directory", type=Path)
+    parser.add_argument("--postgres-major", type=int, choices=(16, 17))
     args = parser.parse_args()
     print(
         json.dumps(
             build_preview(
-                args.directory, args.output, source=args.source, tested=args.tested
+                args.directory, args.output, source=args.source, tested=args.tested,
+                regime_directory=args.regime_directory, postgres_major=args.postgres_major,
             )
         )
     )
