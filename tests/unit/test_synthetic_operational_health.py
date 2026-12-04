@@ -19,6 +19,7 @@ from operational_health import (  # noqa: E402
     PUBLICATION_PATH,
     RECEIPTS,
     cluster_storage,
+    failed_teardown_names,
     inventory_baseline_status,
     inventory_status,
     observe_publication,
@@ -280,6 +281,36 @@ def test_failed_lifecycle_preserves_created_database_oid_evidence():
 
     assert result["tracked_interrupted_databases"] == [name]
     assert result["tracked_interrupted_database_oids"] == {name: 77}
+
+
+def test_one_failed_invocation_retains_all_distinct_teardown_names():
+    first = "hope_lab_chain_" + "1" * 32
+    second = "hope_lab_chain_" + "2" * 32
+    messages = [
+        *(f'E   [SQL: DROP DATABASE "{name}" WITH (FORCE)]' for name in (first, first, second)),
+        json.dumps(journal_event(state="FAILED", slot=10, code="RESEARCH_REFRESH_FAILED")),
+    ]
+    entries = [
+        {"MESSAGE": message, "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"}
+        for message in messages
+    ]
+    summary = summarize(entries, 10, 10)
+    assert summary["failed_invocations"] == 1
+    assert summary["slots_without_success"] == [10]
+    attempt = summary["failures"]["invocation"]
+    assert attempt["failed_drop"] == second
+    assert attempt["failed_drops"] == [first, second]
+    legacy = summarize([*entries[:2], entries[-1]], 10, 10)["failures"]["invocation"]
+    assert legacy["failed_drop"] == first
+    assert "failed_drops" not in legacy
+    assert failed_teardown_names([legacy]) == {first}
+    inventory = inventory_status([
+        database(runtime.CONTROL, owner="hope_synth_next_dbo", oid=1),
+        database(first, oid=2),
+        database(second, oid=3),
+    ], dict.fromkeys(failed_teardown_names(summary["failures"].values())))
+    assert inventory["name_correlated_orphan_candidates"] == [first, second]
+    assert inventory["confirmed_orphans"] == []
 
 
 def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publication():

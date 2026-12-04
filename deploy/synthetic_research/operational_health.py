@@ -89,7 +89,7 @@ def summarize(entries, first, last):
                     created_oids[(invocation, database)] = oid
         db = DROP_ERROR.fullmatch(message)
         if db:
-            attempt["failed_drop"] = db.group(1)
+            attempt.setdefault("failed_drops", []).append(db.group(1))
         if "permission denied to terminate process" in message:
             attempt["database_error"] = "permission_denied_to_terminate_process"
         if "Failed with result '" in message:
@@ -97,8 +97,13 @@ def summarize(entries, first, last):
             attempt.setdefault("reason", message.split("Failed with result '", 1)[1].split("'", 1)[0])
     failed = {key: value for key, value in invocations.items() if value.get("reason")}
     for attempt in failed.values():
-        if attempt.get("failed_drop"):
+        drops = attempt.pop("failed_drops", ())
+        if drops:
+            attempt["failed_drop"] = drops[-1]
             attempt["stage"] = "database_teardown"
+            distinct = list(dict.fromkeys(drops))
+            if len(distinct) > 1:
+                attempt["failed_drops"] = distinct
     missing = set(range(first, last + 1)) - published.keys()
     failures_by_slot = {attempt["slot"] for attempt in failed.values()}
     streak = 0
@@ -130,6 +135,15 @@ def summarize(entries, first, last):
             and last_event["event"] in {"CREATED", "CLEANUP_FAILED"}
             and (last_event["invocation"], name) in created_oids
         },
+    }
+
+
+def failed_teardown_names(attempts):
+    """Return all legacy name evidence, with support for single-name reports."""
+    return {
+        name for attempt in attempts
+        for name in attempt.get("failed_drops", (attempt.get("failed_drop"),))
+        if type(name) is str
     }
 
 
@@ -501,11 +515,9 @@ def main():
         "-h", "/run/hope-synthetic-postgres-next", "-p", "55439", "-U", "hope_synth_next_runner", "-d", CONTROL,
         "-c", sql,
     ))
-    proven = {
-        entry["failed_drop"]: None for entry in
+    proven = dict.fromkeys(failed_teardown_names(
         (*report["failures"].values(), *report["failures_in_unsettled_slots"].values())
-        if type(entry.get("failed_drop")) is str
-    }
+    ))
     proven.update({name: None for name in report["tracked_interrupted_databases"]})
     proven.update(report["tracked_interrupted_database_oids"])
     inventory = inventory_status(catalog, proven)
