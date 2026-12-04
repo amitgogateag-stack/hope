@@ -270,7 +270,6 @@ def test_connected_synthetic_research_chain(
                 universe_version_id=data["universe_version_id"],
                 instrument_ids=(data["instrument_id"],),
                 storage_authorization=authorization,
-                authorization_evaluated_at=datetime.now(UTC),
             )
             assert len(context.bars) == 40
             expected_feature = ready_features(context)

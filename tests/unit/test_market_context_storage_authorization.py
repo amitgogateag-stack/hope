@@ -132,3 +132,63 @@ def test_legacy_manifest_cannot_accept_injected_storage_authority():
             authorization,
             evaluated_at=T0 + timedelta(days=2),
         )
+
+
+@pytest.mark.parametrize("source", ["SYNTHETIC_INDIA_TEST", "SYNTHETIC_US_TEST"])
+def test_provider_provenance_without_a_storage_grant_cannot_be_read(source):
+    manifest, authorization = _provider_bound_manifest(source)
+    manifest.pop("storage_authorization")
+
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_REQUIRED"):
+        _verify_read_side_storage_authorization(manifest, None, evaluated_at=None)
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_REQUIRED"):
+        _verify_read_side_storage_authorization(manifest, authorization, evaluated_at=T0 + timedelta(days=2))
+
+@pytest.mark.parametrize("expire_on_check", [2, 4])
+def test_repository_enforces_database_clock_at_bar_read_boundaries(
+    monkeypatch, expire_on_check,
+):
+    from unittest.mock import Mock
+
+    import hope.infrastructure.repositories.market_contexts as contexts
+
+    manifest, authorization = _provider_bound_manifest("SYNTHETIC_US_TEST")
+    universe_id, dataset_id, instrument_id = uuid4(), uuid4(), uuid4()
+    for name in (
+        "_verify_read_side_evidence", "_verify_read_side_membership",
+        "_verify_requested_instruments", "_verify_read_side_coverage",
+    ):
+        monkeypatch.setattr(contexts, name, Mock())
+    dataset = {
+        "immutable": True, "pit_certified": True, "vintage_label": "sealed",
+        "manifest": manifest, "universe_version_id": universe_id,
+    }
+    clock = iter(
+        [authorization.retain_until - timedelta(seconds=1)] * (expire_on_check - 1)
+        + [authorization.retain_until]
+    )
+    statements = []
+
+    def execute(statement, parameters=None):
+        sql = str(statement)
+        statements.append(sql)
+        result = Mock()
+        if sql == "SELECT clock_timestamp()":
+            result.scalar_one.return_value = next(clock)
+        elif "FROM dataset_versions" in sql:
+            result.mappings.return_value.first.return_value = dataset
+        else:
+            result.mappings.return_value = []
+            result.all.return_value = []
+        return result
+
+    repository = contexts.PITMarketContextRepository(Mock(execute=execute))
+    with pytest.raises(ValueError, match="STORAGE_RETENTION_EXPIRED"):
+        repository.get(
+            dataset_id, as_of=T0, universe_version_id=universe_id,
+            instrument_ids=(instrument_id,), storage_authorization=authorization,
+        )
+
+    assert sum("market_bars" in sql for sql in statements) == (
+        0 if expire_on_check == 2 else 2
+    )
