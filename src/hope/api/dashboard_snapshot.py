@@ -70,6 +70,7 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
         .all()
     )
     observed_at = generated.astimezone(UTC)
+    retention_deadline: datetime | None = None
     for dataset in datasets:
         manifest = dataset["manifest"]
         if dataset["immutable"] is not True or dataset["vintage_label"] != "sealed":
@@ -105,10 +106,20 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
                 authorization.authorize(evidence, evaluated_at=observed_at)
             except (TypeError, ValueError):
                 return unavailable("PROVIDER_AUTHORIZATION_INVALID")
+            if retention_deadline is None or authorization.retain_until < retention_deadline:
+                retention_deadline = authorization.retain_until
 
     total, event, available = connection.execute(
         text("SELECT count(*), max(event_time), max(available_time) FROM market_bars")
     ).one()
+    if retention_deadline is not None:
+        # CURRENT_TIMESTAMP stays fixed during the snapshot transaction.
+        # Recheck the real database clock before exposing licensed metadata.
+        checked_at = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+        if not isinstance(checked_at, datetime) or checked_at.utcoffset() is None or checked_at < observed_at:
+            return unavailable("PROVIDER_AUTHORIZATION_INVALID")
+        if checked_at >= retention_deadline:
+            return unavailable("PROVIDER_RETENTION_EXPIRED")
     if any(
         value is not None
         and isinstance(value, datetime)
@@ -117,12 +128,15 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
         for value in (event, available)
     ):
         return unavailable("FUTURE_MARKET_TIMESTAMP")
-    return {
+    projection = {
         "bar_count": total,
         "latest_event_at": event.isoformat() if event else None,
         "latest_available_at": available.isoformat() if available else None,
         "freshness_policy": "UNKNOWN",
     }
+    if retention_deadline is not None:
+        projection["display_valid_until"] = retention_deadline.isoformat()
+    return projection
 
 
 def _optional_projections(connection: Connection, generated: datetime) -> dict:
@@ -179,9 +193,9 @@ def _optional_projections(connection: Connection, generated: datetime) -> dict:
         "experiments": research_experiments,
         "decisions": decisions,
         "paper_activity": paper_activity,
-        "market_data": lambda: _market_data_projection(connection, generated),
     }
     readers.update(m2_readers(connection, generated))
+    readers["market_data"] = lambda: _market_data_projection(connection, generated)
     result = {"portfolio": {"status": "UNAVAILABLE"}}
     for name, reader in readers.items():
         try:

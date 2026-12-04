@@ -194,13 +194,10 @@ class CertifiedResearchPaperWork:
             contexts = PITMarketContextRepository(connection)
 
             def read_context(as_of):
-                evaluated_at = None
-                if grant is not None:
-                    evaluated_at = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
                 return contexts.get(
                     self.dataset_version_id, as_of=as_of,
                     universe_version_id=experiment.universe_version_id, instrument_ids=active,
-                    storage_authorization=grant, authorization_evaluated_at=evaluated_at,
+                    storage_authorization=grant,
                 )
 
             context = read_context(decision_time)

@@ -103,13 +103,14 @@ def _verify_read_side_storage_authorization(
     """Re-authorize provider-bound bytes before any market-bar read.
 
     Historical synthetic manifests remain readable without a storage receipt.
-    Once a manifest declares provider evidence and a storage authorization,
-    however, the exact runtime receipt and a current evaluation instant are
-    mandatory. This makes revocation and retention expiry fail closed on the
-    read side instead of applying only during ingestion.
+    Provider provenance requires a sealed authorization and its exact runtime
+    receipt, evaluated at a current instant. Denied grants and expired
+    retention stop reads as well as ingestion.
     """
     declared = manifest_storage_authorization(manifest)
     if declared is None:
+        if "provider_evidence" in manifest:
+            raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_REQUIRED")
         if storage_authorization is not None or evaluated_at is not None:
             raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_MISMATCH")
         return
@@ -186,7 +187,6 @@ class PITMarketContextRepository:
         universe_version_id: UUID,
         instrument_ids: tuple[UUID, ...],
         storage_authorization: MarketDataStorageAuthorization | None = None,
-        authorization_evaluated_at: datetime | None = None,
     ) -> PITMarketContext:
         if not isinstance(dataset_version_id, UUID):
             raise TypeError("PIT_MARKET_CONTEXT_REPOSITORY_REQUIRES_DATASET_VERSION_ID")
@@ -226,11 +226,17 @@ class PITMarketContextRepository:
             raise ValueError("PIT_MARKET_CONTEXT_REQUIRES_MANIFEST_BACKED_SEALED_VERSION")
 
         expected_keys = _verify_read_side_evidence(dataset)
-        _verify_read_side_storage_authorization(
-            dataset["manifest"],
-            storage_authorization,
-            evaluated_at=authorization_evaluated_at,
-        )
+        def verify_storage_authorization() -> None:
+            evaluated_at = None
+            if storage_authorization is not None:
+                evaluated_at = self._connection.execute(
+                    text("SELECT clock_timestamp()")
+                ).scalar_one()
+            _verify_read_side_storage_authorization(
+                dataset["manifest"], storage_authorization, evaluated_at=evaluated_at,
+            )
+
+        verify_storage_authorization()
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
         member_rows = self._connection.execute(
             text(
@@ -247,6 +253,8 @@ class PITMarketContextRepository:
             },
         )
         _verify_requested_instruments(expected_keys, instrument_ids)
+        if storage_authorization is not None:
+            verify_storage_authorization()
         persisted_key_rows = self._connection.execute(
             text(
                 "SELECT instrument_id, event_time FROM market_bars "
@@ -272,6 +280,8 @@ class PITMarketContextRepository:
             "WHERE instrument_id IN :instrument_ids "
             "ORDER BY event_time, available_time, ingestion_time, instrument_id"
         ).bindparams(bindparam("instrument_ids", expanding=True))
+        if storage_authorization is not None:
+            verify_storage_authorization()
         rows = self._connection.execute(
             statement,
             {
@@ -295,4 +305,6 @@ class PITMarketContextRepository:
             )
             for row in rows
         )
+        if storage_authorization is not None:
+            verify_storage_authorization()
         return PITMarketContext(as_of=as_of, bars=bars)
