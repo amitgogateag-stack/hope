@@ -4,9 +4,24 @@
   const source = document.querySelector('meta[name=source]').content;
   const tested = document.querySelector('meta[name=tested]').content;
   const maxAgeMs = 390000;
+  const failureLabels = new Map([
+    ['RESEARCH_TIMEOUT', 'Research timed out'],
+    ['RESEARCH_REFRESH_FAILED', 'Research refresh failed'],
+  ]);
   let busy = false;
   let accepted = null;
   let lastModel = null;
+  const history = [];
+
+  function recordHistory(status) {
+    const entry = status.state === 'FAILED'
+      ? `${status.attempt_finished_at} · ${failureLabels.get(status.error)} · kept slot ${status.slot}`
+      : `${status.research_finished_at} · Verified synthetic publication · slot ${status.slot}`;
+    if (history[0] === entry) return;
+    history.unshift(entry);
+    if (history.length > 12) history.pop();
+    element('research-history').textContent = history.join('\n');
+  }
 
   function publicationTime(value) {
     const match = typeof value === 'string' && value.match(
@@ -33,7 +48,8 @@
     }
     const stale = now - Date.parse(status.research_finished_at) > maxAgeMs;
     element('freshness').textContent =
-      `Research execution ${status.research_started_at} to ${status.research_finished_at}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nBrowser refresh ${new Date(now).toISOString()}`;
+      `Research execution ${status.research_started_at} to ${status.research_finished_at}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nBrowser refresh ${new Date(now).toISOString()}` +
+      (status.state === 'FAILED' ? `\n${failureLabels.get(status.error)} · ${status.attempt_started_at} to ${status.attempt_finished_at}` : '');
     const freshness = stale ? 'STALE' : 'FRESH';
     element('transport').textContent = transportFailed
       ? `VERIFICATION FAILED · ${freshness} retained synthetic result`
@@ -70,6 +86,28 @@
            status.sha256 !== accepted.sha256 || status.metrics_sha256 !== accepted.metrics_sha256)) {
         throw Error('SLOT_REWRITE');
       }
+      // The runtime records failure against the retained publication. Only a
+      // later successful slot can supersede that failure.
+      if (accepted?.state === 'FAILED' && status.slot === accepted.slot && status.state === 'CURRENT') {
+        throw Error('SLOT_STATE_REGRESSION');
+      }
+      const lastAttempt = accepted?.state === 'FAILED' ? publicationTime(accepted.attempt_finished_at) : null;
+      if (status.state === 'FAILED') {
+        const attemptStart = publicationTime(status.attempt_started_at);
+        const attemptFinish = publicationTime(status.attempt_finished_at);
+        if (!failureLabels.has(status.error) || !attemptStart || !attemptFinish ||
+            Math.floor(attemptStart.milliseconds / 300000) <= status.slot ||
+            attemptStart.microseconds < finished.microseconds ||
+            attemptStart.microseconds > attemptFinish.microseconds ||
+            attemptFinish.microseconds > BigInt(now) * 1000n ||
+            (lastAttempt && attemptFinish.microseconds < lastAttempt.microseconds)) throw Error('ATTEMPT');
+        if (lastAttempt && attemptFinish.microseconds === lastAttempt.microseconds &&
+            (status.attempt_started_at !== accepted.attempt_started_at || status.error !== accepted.error)) {
+          throw Error('ATTEMPT_REWRITE');
+        }
+      } else if (lastAttempt && started.microseconds < lastAttempt.microseconds) {
+        throw Error('ATTEMPT_REGRESSION');
+      }
       const model = await SyntheticPreview.validate(new TextEncoder().encode(status.evidence), status.sha256, source, now);
       if (model.tested !== tested || model.latest < start || model.latest > finish) throw Error('IDENTITY');
       if (typeof status.metrics !== 'string' || status.metrics.length > 50000 ||
@@ -96,6 +134,7 @@
       }
       status.metricsCases = metrics.cases;
       show(model, status, now);
+      recordHistory(status);
       accepted = status;
       lastModel = model;
     } catch {
