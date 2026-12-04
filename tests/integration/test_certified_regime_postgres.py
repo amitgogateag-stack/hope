@@ -12,11 +12,13 @@ import pytest
 from sqlalchemy import text
 
 from hope.api.dashboard_regimes import synthetic_regime_projection, verified_synthetic_regimes
+from hope.application.experiments.evaluation_protocol import REQUIRED_EVALUATION_STAGES, ResearchEvaluationPlanDefinition
 from hope.application.experiments.market_regime import RegimeConfig
+from hope.application.experiments.strategy_family_evaluation import StrategyFamilyEvaluationBindingError
 from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.domain.market_data.models import MarketBar
 from hope.domain.strategy_family import ResearchMarket
-from hope.infrastructure.certified_regime import RegimeResearchScope, classify_certified_regime
+from hope.infrastructure.certified_regime import RegimeResearchScope, bind_certified_regime_evaluation, classify_certified_regime
 from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.postgres.migrations import apply_migrations
 from hope.infrastructure.repositories.market_bars import SqlAlchemyMarketBarSink
@@ -101,6 +103,21 @@ def test_regime_reads_completed_sealed_daily_bars(postgres_engine, market, excha
             decision = classify(closes[-1] + publication_delay)
             assert decision.label == expected
             assert decision.input_sha256 is not None
+            protocol = {stage: {"synthetic": True} for stage in REQUIRED_EVALUATION_STAGES}
+            protocol["regime_analysis"] = {"classifier_config_sha256": CONFIG.digest}
+            plan = ResearchEvaluationPlanDefinition(variant_experiment_id="synthetic-trend", protocol=protocol)
+
+            def bind(clock):
+                return bind_certified_regime_evaluation(
+                    connection, scope=scope, expected_scope_sha256=scope.digest, as_of=clock,
+                    family="TIME_SERIES_TREND", evaluation_plan=plan,
+                )
+
+            admission = bind(closes[-1] + publication_delay)
+            assert admission.canonical_evaluation.family_binding.market is market
+            assert admission.regime_input_sha256 == decision.input_sha256
+            with pytest.raises(StrategyFamilyEvaluationBindingError, match="REGIME_UNKNOWN"):
+                bind(closes[-1])
             before_publication = classify(closes[-1])
             assert before_publication.reason == "INCOMPLETE_PANEL_COVERAGE"
             assert before_publication.disposition == "NO_TRADE"

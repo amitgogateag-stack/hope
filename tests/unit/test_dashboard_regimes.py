@@ -28,19 +28,24 @@ def test_synthetic_regime_snapshot_has_independent_freshness_and_retains_history
     markets = json.loads(clean)["regime_research"]["markets"]
     assert markets["INDIA"]["history"][0]["label"] == "RECOVERY"
     assert markets["INDIA"]["freshness"] == "CURRENT"
+    india = {row["family"]: row["reason"] for row in markets["INDIA"]["eligibility_at_decision"]}
+    assert india["VALUE_RECOVERY"] == "ELIGIBLE_FOR_RESEARCH"
+    assert india["EARNINGS_DRIFT"] == "FAMILY_MARKET_INELIGIBLE"
     assert markets["USA"]["history"][0]["disposition"] == "NO_TRADE"
     assert markets["USA"]["freshness"] == "UNAVAILABLE"
+    assert {row["reason"] for row in markets["USA"]["eligibility_at_decision"]} == {"REGIME_UNKNOWN"}
 
     aged, _ = verified_snapshot_payload(clean, now=NOW + timedelta(minutes=6))
     aged_data = json.loads(aged)
     aged_markets = aged_data["regime_research"]["markets"]
     assert aged_markets["INDIA"]["freshness"] == "STALE"
     assert aged_markets["INDIA"]["history"] == markets["INDIA"]["history"]
+    assert aged_markets["INDIA"]["eligibility_at_decision"] == markets["INDIA"]["eligibility_at_decision"]
     assert aged_markets["USA"] == markets["USA"]
     assert aged_data["paper"] == json.loads(clean)["paper"]
 
 
-@pytest.mark.parametrize("change", ["production", "duplicate", "future", "unsubstantiated"])
+@pytest.mark.parametrize("change", ["production", "duplicate", "future", "unsubstantiated", "forged_eligibility"])
 def test_synthetic_regime_payload_rejects_bad_provenance_or_evidence(change):
     source = fixture()
     market = source["regime_research"]["markets"]["INDIA"]
@@ -51,6 +56,9 @@ def test_synthetic_regime_payload_rejects_bad_provenance_or_evidence(change):
         market["history"].append(row)
     elif change == "future":
         row["decision_at"] = (NOW + timedelta(seconds=1)).isoformat()
+    elif change == "forged_eligibility":
+        eligible = next(item for item in market["eligibility_at_decision"] if item["family"] == "EARNINGS_DRIFT")
+        eligible["reason"] = "ELIGIBLE_FOR_RESEARCH"
     else:
         row["input_sha256"] = None
     with pytest.raises(ValueError, match="HOPE_DASHBOARD_REGIME"):

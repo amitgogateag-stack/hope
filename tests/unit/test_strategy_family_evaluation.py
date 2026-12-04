@@ -111,3 +111,51 @@ def test_noncanonical_plan_object_is_rejected_before_family_binding() -> None:
             regime=ResearchRegime.BULL_TREND,
             evaluation_plan={"variant_experiment_id": "forged"},  # type: ignore[arg-type]
         )
+
+@pytest.mark.parametrize("market", list(ResearchMarket))
+def test_certified_regime_eligibility_preserves_market_and_plan_identity(market):
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from hope.application.experiments.market_regime import RegimeDecision
+    from hope.application.experiments.regime_family_evaluation import (
+        bind_regime_conditioned_evaluation, regime_family_eligibility,
+    )
+
+    now = datetime(2026, 12, 4, tzinfo=UTC)
+    market_decision = RegimeDecision(market, now, "1" * 64, "2" * 64, ResearchRegime.BULL_TREND,
+                                     "PERSISTENT_CLASSIFICATION", None, now, now + timedelta(minutes=5))
+    findings = {row.family: row for row in regime_family_eligibility(
+        market_decision, market=market, at=now, expected_config_sha256="1" * 64,
+    )}
+    assert findings["CROSS_SECTIONAL_MOMENTUM"].eligible
+    assert findings["EARNINGS_DRIFT"].eligible == (market is ResearchMarket.USA)
+    assert findings["LOW_VOLATILITY_DEFENSIVE"].reason == "FAMILY_REGIME_INELIGIBLE"
+    protocol = {**_plan().protocol, "regime_analysis": {"classifier_config_sha256": "1" * 64}}
+    plan = ResearchEvaluationPlanDefinition(variant_experiment_id="regime-evaluation", protocol=protocol)
+
+    def bind(decision=market_decision, at=now, selected_plan=plan, selected_market=market):
+        return bind_regime_conditioned_evaluation(
+            decision, family="CROSS_SECTIONAL_MOMENTUM", market=selected_market, at=at,
+            evaluation_plan=selected_plan,
+        )
+
+    result = bind()
+    assert result.canonical_evaluation.research_only
+    assert result.canonical_evaluation.family_binding.market is market
+    assert result.regime_input_sha256 == "2" * 64
+    assert bind(replace(market_decision, input_sha256="3" * 64)).evidence_binding_sha256 != result.evidence_binding_sha256
+    assert bind(at=now + timedelta(minutes=5)).evidence_binding_sha256 != result.evidence_binding_sha256
+
+    with pytest.raises(StrategyFamilyEvaluationBindingError, match="FROM_FUTURE"):
+        bind(at=now - timedelta(microseconds=1))
+    with pytest.raises(StrategyFamilyEvaluationBindingError, match="EVIDENCE_STALE"):
+        bind(at=now + timedelta(minutes=5, microseconds=1))
+    with pytest.raises(StrategyFamilyEvaluationBindingError, match="PREDECLARATION_REQUIRED"):
+        bind(selected_plan=_plan())
+    with pytest.raises(StrategyFamilyEvaluationBindingError, match="CONFIG_MISMATCH"):
+        bind(replace(market_decision, config_sha256="3" * 64))
+    with pytest.raises(StrategyFamilyEvaluationBindingError, match="REGIME_UNKNOWN"):
+        bind(replace(market_decision, regime=None, reason="TRANSITION_PENDING"))
+    with pytest.raises(StrategyFamilyEvaluationBindingError, match="MARKET_MISMATCH"):
+        bind(selected_market=next(item for item in ResearchMarket if item is not market))

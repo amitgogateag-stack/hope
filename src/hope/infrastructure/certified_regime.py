@@ -10,11 +10,16 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from hope.application.experiments.config_hash import configuration_hash
+from hope.application.experiments.evaluation_protocol import ResearchEvaluationPlanDefinition
 from hope.application.experiments.market_regime import (
     RegimeConfig,
     RegimeDecision,
     RegimePanel,
     classify_regime,
+)
+from hope.application.experiments.regime_family_evaluation import (
+    RegimeConditionedEvaluation,
+    bind_regime_conditioned_evaluation,
 )
 from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.domain.strategy_family import ResearchMarket
@@ -127,3 +132,22 @@ def classify_certified_regime(
         scope_sha256=scope_hash,
     )
     return classify_regime(panel, as_of=as_of, config=scope.config)
+
+
+def bind_certified_regime_evaluation(
+    connection: Connection,
+    *,
+    scope: RegimeResearchScope,
+    expected_scope_sha256: str,
+    as_of: datetime,
+    family: str,
+    evaluation_plan: ResearchEvaluationPlanDefinition,
+    storage_authorization: MarketDataStorageAuthorization | None = None,
+) -> RegimeConditionedEvaluation:
+    decision = classify_certified_regime(
+        connection, scope=scope, expected_scope_sha256=expected_scope_sha256,
+        as_of=as_of, storage_authorization=storage_authorization,
+    )
+    return bind_regime_conditioned_evaluation(
+        decision, family=family, market=scope.market, at=as_of, evaluation_plan=evaluation_plan,
+    )

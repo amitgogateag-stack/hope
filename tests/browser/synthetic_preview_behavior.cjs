@@ -50,13 +50,17 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  ciBundle.regime_evidence=Object.fromEntries(['INDIA','USA'].map(market=>{
   const history=[{decision_at:'2026-12-01T08:00:00Z',label:market==='INDIA'?'BULL_TREND':'BEAR_TREND',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'}];
   const markets={INDIA:{freshness:'UNAVAILABLE',history:[]},USA:{freshness:'UNAVAILABLE',history:[]}};
-  markets[market]={freshness:'CURRENT',history};
+  const families=['CROSS_SECTIONAL_MOMENTUM','FIFTY_TWO_WEEK_HIGH','TIME_SERIES_TREND','LOW_VOLATILITY_DEFENSIVE','QUALITY_DEFENSIVE','MULTIFACTOR_QMV','SECTOR_INDUSTRY_MOMENTUM','SHORT_TERM_REVERSAL','EARNINGS_DRIFT','VALUE_RECOVERY'];
+  const eligibility_at_decision=families.map(family=>({family,reason:family==='TIME_SERIES_TREND'?'ELIGIBLE_FOR_RESEARCH':'FAMILY_REGIME_INELIGIBLE'}));
+  markets[market]={freshness:'CURRENT',history,eligibility_at_decision};
   const receipt=JSON.stringify({schema:'hope.synthetic-regime-receipt.v1',market,source_commit:source,tested_commit:tested,postgres_major:16,generated_at:'2026-12-01T08:00:00Z',projection:{schema:'hope.dashboard.synthetic-regimes.v1',markets}});
   return [market,{receipt,sha256:digest(receipt)}];
  }));
  api.render(await validate(ciBundle),el,now);
  assert.match(el('regime-research').textContent,/INDIA · CURRENT · BULL_TREND/);
  assert.match(el('regime-research').textContent,/USA · CURRENT · BEAR_TREND/);
+ assert.match(el('regime-research').textContent,/Eligible for research at decision: TIME_SERIES_TREND/);
+ assert.match(el('regime-research').textContent,/Blocked at decision: CROSS_SECTIONAL_MOMENTUM \(FAMILY_REGIME_INELIGIBLE\)/);
  ciBundle.regime_evidence.USA.receipt+=' ';
  await assert.rejects(validate(ciBundle),/REGIME_RECEIPT_HASH_MISMATCH/);
  api.render(model,el,now);assert.match(el('freshness').textContent,/HISTORICAL \/ STALE/);assert.match(el('INDIA').textContent,/799.75996/);assert.match(el('USA').textContent,/USD/);assert.match(el('INDIA').textContent,/Positions: "UNAVAILABLE/);

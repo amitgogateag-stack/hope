@@ -179,6 +179,7 @@ def test_dashboard_postgres_obeys_separate_provider_display_permission(
                 "latest_event_at": (observed_at - timedelta(days=2)).isoformat(),
                 "latest_available_at": (observed_at - timedelta(days=2)).isoformat(),
                 "freshness_policy": "UNKNOWN",
+                "display_valid_until": (observed_at + timedelta(days=1)).isoformat(),
             }
         else:
             assert projection == {

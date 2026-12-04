@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from re import fullmatch
 
 from hope.application.experiments.market_regime import RegimeDecision
+from hope.application.experiments.regime_family_evaluation import regime_family_eligibility
 from hope.domain.strategy_family import ResearchMarket, ResearchRegime
 
 SCHEMA = "hope.dashboard.synthetic-regimes.v1"
@@ -40,6 +41,8 @@ def synthetic_regime_projection(decisions: tuple[RegimeDecision, ...]) -> dict:
             for decision in ordered[-HISTORY_LIMIT:]
         ]
         markets[market] = {"freshness": "UNAVAILABLE", "history": history_items}
+        if ordered:
+            markets[market]["eligibility_at_decision"] = _eligibility(ordered[-1])
     return {"schema": SCHEMA, "markets": markets}
 
 
@@ -52,7 +55,8 @@ def verified_synthetic_regimes(value: object, *, generated: datetime, observed_a
     result = {}
     for market in ResearchMarket:
         payload = markets[market.value]
-        if not isinstance(payload, dict) or set(payload) != {"freshness", "history"}:
+        legacy_fields = {"freshness", "history"}
+        if not isinstance(payload, dict) or set(payload) not in (legacy_fields, legacy_fields | {"eligibility_at_decision"}):
             raise ValueError("HOPE_DASHBOARD_REGIME_MARKET_INVALID")
         history = payload["history"]
         if not isinstance(history, list) or len(history) > HISTORY_LIMIT:
@@ -61,6 +65,10 @@ def verified_synthetic_regimes(value: object, *, generated: datetime, observed_a
         instants = [datetime.fromisoformat(item["decision_at"]) for item in clean]
         if instants != sorted(set(instants)):
             raise ValueError("HOPE_DASHBOARD_REGIME_HISTORY_ORDER_INVALID")
+        if "eligibility_at_decision" in payload and (
+            not clean or payload["eligibility_at_decision"] != _eligibility_for_row(market, clean[-1])
+        ):
+            raise ValueError("HOPE_DASHBOARD_REGIME_ELIGIBILITY_MISMATCH")
         clean = [item for item in clean if datetime.fromisoformat(item["decision_at"]) <= observed_at]
         latest = clean[-1] if clean else None
         deadline = latest["fresh_until"] if latest else None
@@ -70,7 +78,24 @@ def verified_synthetic_regimes(value: object, *, generated: datetime, observed_a
         elif latest is not None and latest["reason"] == "STALE_SESSION":
             freshness = "STALE"
         result[market.value] = {"freshness": freshness, "history": clean}
+        if latest is not None and "eligibility_at_decision" in payload:
+            result[market.value]["eligibility_at_decision"] = _eligibility_for_row(market, latest)
     return {"schema": SCHEMA, "markets": result}
+
+
+def _eligibility(decision: RegimeDecision) -> list[dict[str, str]]:
+    return [{"family": finding.family, "reason": finding.reason} for finding in regime_family_eligibility(
+        decision, market=decision.market, at=decision.as_of, expected_config_sha256=decision.config_sha256,
+    )]
+
+
+def _eligibility_for_row(market: ResearchMarket, row: dict) -> list[dict[str, str]]:
+    label = None if row["label"] == "UNKNOWN" else ResearchRegime(row["label"])
+    return _eligibility(RegimeDecision(
+        market, _timestamp(row["decision_at"]), row["config_sha256"], row["input_sha256"],
+        label, row["reason"], None, _timestamp(row["session_end"]) if row["session_end"] else None,
+        _timestamp(row["fresh_until"]) if row["fresh_until"] else None,
+    ))
 
 
 def _verify_entry(row: object, generated: datetime) -> dict:

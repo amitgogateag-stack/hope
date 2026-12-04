@@ -127,7 +127,7 @@ const SyntheticPreview = (() => {
     keys(evidence.markets,['INDIA','USA'],'REGIME_MARKETS_INVALID');
     const markets=['INDIA','USA'].map(market=>{
       const result=evidence.markets[market];
-      keys(result,['freshness','history'],'REGIME_MARKET_INVALID');
+      keys(result,result.eligibility_at_decision===undefined?['freshness','history']:['eligibility_at_decision','freshness','history'],'REGIME_MARKET_INVALID');
       require(['CURRENT','STALE','UNAVAILABLE'].includes(result.freshness)&&Array.isArray(result.history)&&result.history.length<=12,'REGIME_HISTORY_INVALID');
       let previous=-Infinity;
       for(const row of result.history){
@@ -137,6 +137,16 @@ const SyntheticPreview = (() => {
         if(row.input_sha256!==null) require(/^[a-f0-9]{64}$/.test(row.input_sha256)&&stamp(row.session_end)<=decision&&stamp(row.fresh_until)>=decision&&stamp(row.fresh_until)>stamp(row.session_end),'REGIME_EVIDENCE_INVALID');
         else require(!classified&&row.session_end===null&&row.fresh_until===null,'REGIME_EVIDENCE_REQUIRED');
         previous=decision;
+      }
+      if(result.eligibility_at_decision!==undefined){
+        const families=result.eligibility_at_decision;
+        require(result.history.length>0&&Array.isArray(families)&&families.length===10,'REGIME_ELIGIBILITY_INVALID');
+        for(const row of families){
+          keys(row,['family','reason'],'REGIME_ELIGIBILITY_ROW_INVALID');
+          require(/^[A-Z_]{1,48}$/.test(row.family)&&['ELIGIBLE_FOR_RESEARCH','FAMILY_MARKET_INELIGIBLE','FAMILY_REGIME_INELIGIBLE','REGIME_UNKNOWN'].includes(row.reason),'REGIME_ELIGIBILITY_ROW_INVALID');
+        }
+        require(new Set(families.map(row=>row.family)).size===families.length,'REGIME_ELIGIBILITY_DUPLICATE');
+        if(result.history.at(-1).label==='UNKNOWN')require(families.every(row=>row.reason==='REGIME_UNKNOWN'),'REGIME_ELIGIBILITY_CONTRADICTION');
       }
       return [market,result];
     });
@@ -152,7 +162,10 @@ const SyntheticPreview = (() => {
       if(!latest)return market+' · UNAVAILABLE';
       const freshness=latest.fresh_until!==null?(now>stamp(latest.fresh_until)?'STALE':'CURRENT'):(latest.reason==='STALE_SESSION'?'STALE':'UNAVAILABLE');
       const transitions=history.filter((entry,index)=>index===0||entry.label!==history[index-1].label);
-      return market+' · '+freshness+' · '+latest.label+' · '+latest.disposition+' · '+latest.reason+'\n'+transitions.map(entry=>entry.decision_at+' '+entry.label).join(' → ');
+      const families=latest===result.history.at(-1)?result.eligibility_at_decision:undefined;
+      const eligibility=families?'\nEligible for research at decision: '+(families.filter(row=>row.reason==='ELIGIBLE_FOR_RESEARCH').map(row=>row.family).join(', ')||'none')+'\nBlocked at decision: '+(families.filter(row=>row.reason!=='ELIGIBLE_FOR_RESEARCH').map(row=>row.family+' ('+row.reason+')').join(', ')||'none'):'';
+      const session=latest.session_end?' · completed session '+latest.session_end:'';
+      return market+' · '+freshness+' · '+latest.label+' · '+latest.disposition+' · '+latest.reason+session+'\n'+transitions.map(entry=>entry.decision_at+' '+entry.label).join(' → ')+eligibility;
     }).join('\n');
   }
   function render(model, element, now=Date.now()) {
