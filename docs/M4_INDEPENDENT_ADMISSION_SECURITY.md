@@ -123,6 +123,16 @@ same fail-closed path. Any data, path, signature, freshness or contract
 failure emits only `POSITIVE_PROOF_VALIDATION_FAILED` and exits 65. Exit zero validates
 archive completeness only and must never be interpreted as PAPER admission.
 
+On the trusted operator workstation,
+`python -m hope.security.positive_proof_request_cli` accepts an externally generated
+PG16/17 challenge pair plus the pinned reviewer public key, signer, commits, harness,
+policy generation, observer host, distinct clusters and UTC request interval. It emits
+only the canonical request bytes, with no trailing framing byte, so shell redirection
+creates the exact artifact whose SHA-256 the operator distributes out of band. The CLI
+does not generate a challenge or key, hold a private key, contact a database, sign a
+request, or grant authority. It requires the same component-wise POSIX no-follow file
+boundary for the public key and uses one sanitized failure response.
+
 Before execution, `python -m hope.security.positive_proof_plan_cli` can derive one
 canonical, content-digested PG16/17 work plan from the pinned request, digest and reviewer
 public key. The plan enumerates all 20 ordered requirement/nonces per major and repeats
@@ -132,7 +142,9 @@ holds no private key, connects to no database, executes no proof and always decl
 `admission_authority:false`. The independent reviewer must still run the pinned harness
 on its separately managed host and sign the resulting evidence matrices. Each matrix
 must repeat the exact execution-plan digest; missing or substituted plan bindings fail
-before a complete PG16/17 pair can be reported.
+before a complete PG16/17 pair can be reported. The planner also emits exact canonical
+bytes without a trailing newline, so a redirected plan file is accepted unchanged by the
+plan verifier.
 
 The reviewer can validate a received plan before execution with
 `python -m hope.security.positive_proof_plan_verify_cli --request REQUEST
