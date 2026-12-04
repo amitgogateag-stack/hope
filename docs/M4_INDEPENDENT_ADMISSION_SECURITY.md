@@ -90,6 +90,11 @@ Operator custody sequence (not yet production-qualified):
    digest before its deadline. Validation also requires all 20 content-addressed case
    artifacts for each PostgreSQL major; missing, extra, empty, non-byte, oversized or
    digest-mismatched artifacts fail closed under per-artifact and aggregate byte limits.
+   Each artifact is canonical JSON that repeats and binds the requirement/outcome,
+   PostgreSQL major, request/challenge/case nonce, commits, harness, policy generation,
+   in-window observation time and a unique transcript digest. Cross-major transcript
+   reuse is rejected. These are evidence identities, not proof that a transcript is true;
+   the independent reviewer's signature and custody remain indispensable.
 5. A complete result remains evidence only. No current function converts it into a
    migration-237 approval, session binding or financial authority; that issuer and its
    independent review remain mandatory future work.

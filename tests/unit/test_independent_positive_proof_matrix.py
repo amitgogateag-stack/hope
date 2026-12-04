@@ -14,6 +14,7 @@ import pytest
 
 from hope.security.positive_proof_matrix import (
     DOMAIN,
+    CASE_EVIDENCE_PROTOCOL,
     PROTOCOL,
     REQUEST_PROTOCOL,
     REQUIREMENTS,
@@ -63,10 +64,11 @@ def proof_payload(major: int = 16) -> dict[str, object]:
         nonce = hashlib.sha256(
             bytes.fromhex(challenge) + b"\x00" + requirement.encode("ascii")
         ).hexdigest()
+        artifact = case_artifact(major, index, requirement, nonce)
         cases.append({
             "requirement": requirement,
             "status": "PASS",
-            "evidence_sha256": hashlib.sha256(f"{major}:{index}".encode()).hexdigest(),
+            "evidence_sha256": hashlib.sha256(artifact).hexdigest(),
             "case_nonce_sha256": nonce,
         })
     return {
@@ -98,12 +100,39 @@ def signed(payload: dict[str, object], key: Ed25519PrivateKey = KEY) -> bytes:
     })
 
 
-def evidence_for_major(major: int) -> dict[str, bytes]:
-    return {
-        hashlib.sha256(value).hexdigest(): value
-        for index in range(len(REQUIREMENTS))
-        for value in [f"{major}:{index}".encode()]
+def case_artifact(major: int, index: int, requirement: str, nonce: str,
+                  **overrides: object) -> bytes:
+    value: dict[str, object] = {
+        "protocol": CASE_EVIDENCE_PROTOCOL,
+        "requirement": requirement,
+        "result": "PASS",
+        "postgres_major": major,
+        "request_sha256": request_digest(),
+        "challenge_sha256": ("1" if major == 16 else "2") * 64,
+        "case_nonce_sha256": nonce,
+        "source_commit": SOURCE,
+        "tested_commit": TESTED,
+        "harness_sha256": HARNESS,
+        "policy_generation": 7,
+        "observed_at": "2026-12-04T07:58:00.000000Z",
+        "transcript_sha256": hashlib.sha256(
+            f"transcript:{major}:{index}".encode()
+        ).hexdigest(),
     }
+    value.update(overrides)
+    return canonical(value)
+
+
+def evidence_for_major(major: int) -> dict[str, bytes]:
+    challenge = ("1" if major == 16 else "2") * 64
+    result = {}
+    for index, requirement in enumerate(REQUIREMENTS):
+        nonce = hashlib.sha256(
+            bytes.fromhex(challenge) + b"\x00" + requirement.encode("ascii")
+        ).hexdigest()
+        value = case_artifact(major, index, requirement, nonce)
+        result[hashlib.sha256(value).hexdigest()] = value
+    return result
 
 
 def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
@@ -256,6 +285,78 @@ def test_case_evidence_artifacts_are_complete_bounded_and_digest_verified(fault)
         )
 
 
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("protocol", "wrong", "protocol"),
+    ("requirement", "wrong", "outcome"),
+    ("result", "FAIL", "outcome"),
+    ("postgres_major", 17, "PostgreSQL"),
+    ("request_sha256", "0" * 64, "identity"),
+    ("challenge_sha256", "0" * 64, "identity"),
+    ("case_nonce_sha256", "0" * 64, "identity"),
+    ("source_commit", "0" * 40, "identity"),
+    ("tested_commit", "0" * 40, "identity"),
+    ("harness_sha256", "0" * 64, "identity"),
+    ("policy_generation", 6, "identity"),
+    ("observed_at", "2026-12-04T07:54:59.000000Z", "outside"),
+    ("transcript_sha256", "invalid", "transcript"),
+])
+def test_case_artifact_fields_are_bound_to_signed_matrix(field, value, message):
+    payload = proof_payload()
+    cases = payload["cases"]
+    assert isinstance(cases, list)
+    first = cases[0]
+    old_digest = first["evidence_sha256"]
+    artifacts = evidence_for_major(16)
+    original = json.loads(artifacts.pop(old_digest))
+    original[field] = value
+    changed = canonical(original)
+    new_digest = hashlib.sha256(changed).hexdigest()
+    first["evidence_sha256"] = new_digest
+    artifacts[new_digest] = changed
+    with pytest.raises(PositiveProofError, match=message):
+        verify_signed_matrix(
+            signed(payload), pinned_public_key=PUBLIC, expected_signer=SIGNER,
+            expected_source_commit=SOURCE, expected_tested_commit=TESTED,
+            expected_postgres_major=16, expected_challenge_sha256="1" * 64,
+            expected_harness_sha256=HARNESS,
+            expected_request_sha256=request_digest(), expected_policy_generation=7,
+            case_evidence=artifacts, now=NOW,
+        )
+
+
+def test_case_artifact_rejects_noncanonical_json_and_reused_transcript():
+    payload = proof_payload()
+    cases = payload["cases"]
+    assert isinstance(cases, list)
+    for mutation in ("noncanonical", "reused-transcript"):
+        changed_payload = deepcopy(payload)
+        changed_cases = changed_payload["cases"]
+        assert isinstance(changed_cases, list)
+        artifacts = evidence_for_major(16)
+        target = changed_cases[1]
+        old_digest = target["evidence_sha256"]
+        value = json.loads(artifacts.pop(old_digest))
+        if mutation == "noncanonical":
+            changed = json.dumps(value, indent=2).encode()
+        else:
+            first_value = json.loads(artifacts[changed_cases[0]["evidence_sha256"]])
+            value["transcript_sha256"] = first_value["transcript_sha256"]
+            changed = canonical(value)
+        new_digest = hashlib.sha256(changed).hexdigest()
+        target["evidence_sha256"] = new_digest
+        artifacts[new_digest] = changed
+        with pytest.raises(PositiveProofError):
+            verify_signed_matrix(
+                signed(changed_payload), pinned_public_key=PUBLIC,
+                expected_signer=SIGNER, expected_source_commit=SOURCE,
+                expected_tested_commit=TESTED, expected_postgres_major=16,
+                expected_challenge_sha256="1" * 64,
+                expected_harness_sha256=HARNESS,
+                expected_request_sha256=request_digest(), expected_policy_generation=7,
+                case_evidence=artifacts, now=NOW,
+            )
+
+
 def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
     bundles = {16: signed(proof_payload(16)), 17: signed(proof_payload(17))}
     result = verify_pg16_pg17_matrices(
@@ -372,4 +473,31 @@ def test_signed_matrices_are_bound_to_exact_request_digest():
     assert result["request_sha256"] == hashlib.sha256(raw).hexdigest()
     assert result["policy_generation"] == 7
     assert result["evidence_artifact_count"] == 2 * len(REQUIREMENTS)
+    assert result["transcript_count"] == 2 * len(REQUIREMENTS)
     assert result["admission_issued"] is False
+
+
+def test_dual_matrix_rejects_reused_transcript_across_postgres_majors():
+    p16, p17 = proof_payload(16), proof_payload(17)
+    evidence16, evidence17 = evidence_for_major(16), evidence_for_major(17)
+    cases17 = p17["cases"]
+    assert isinstance(cases17, list)
+    old_digest = cases17[0]["evidence_sha256"]
+    value = json.loads(evidence17.pop(old_digest))
+    value["transcript_sha256"] = json.loads(
+        evidence16[next(iter(evidence16))]
+    )["transcript_sha256"]
+    changed = canonical(value)
+    new_digest = hashlib.sha256(changed).hexdigest()
+    cases17[0]["evidence_sha256"] = new_digest
+    evidence17[new_digest] = changed
+    with pytest.raises(PositiveProofError, match="reused case transcripts"):
+        verify_pg16_pg17_matrices(
+            {16: signed(p16), 17: signed(p17)}, pinned_public_key=PUBLIC,
+            expected_signer=SIGNER, expected_source_commit=SOURCE,
+            expected_tested_commit=TESTED,
+            expected_challenges={16: "1" * 64, 17: "2" * 64},
+            expected_harness_sha256=HARNESS,
+            expected_request_sha256=request_digest(), expected_policy_generation=7,
+            case_evidence_by_major={16: evidence16, 17: evidence17}, now=NOW,
+        )

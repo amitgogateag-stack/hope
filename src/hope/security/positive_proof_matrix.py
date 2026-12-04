@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PROTOCOL = "hope-independent-positive-proof-matrix-v1"
 REQUEST_PROTOCOL = "hope-independent-positive-proof-request-v1"
+CASE_EVIDENCE_PROTOCOL = "hope-independent-positive-case-evidence-v1"
 DOMAIN = b"HOPE-INDEPENDENT-POSITIVE-PROOF-MATRIX-V1\x00"
 MAX_BUNDLE_BYTES = 1_048_576
 MAX_CASE_EVIDENCE_BYTES = 1_048_576
@@ -62,6 +63,11 @@ _PAYLOAD_KEYS = {
     "expires_at", "cases",
 }
 _CASE_KEYS = {"requirement", "status", "evidence_sha256", "case_nonce_sha256"}
+_CASE_EVIDENCE_KEYS = {
+    "protocol", "requirement", "result", "postgres_major", "request_sha256",
+    "challenge_sha256", "case_nonce_sha256", "source_commit", "tested_commit",
+    "harness_sha256", "policy_generation", "observed_at", "transcript_sha256",
+}
 _REQUEST_KEYS = {
     "protocol", "signer", "public_key_sha256", "source_commit",
     "tested_commit", "harness_sha256", "policy_generation", "requested_at",
@@ -362,6 +368,8 @@ def verify_signed_matrix(
     if set(case_evidence) != evidence_digests:
         raise PositiveProofError("case evidence artifact set mismatch")
     total_evidence_bytes = 0
+    transcript_digests: set[str] = set()
+    cases_by_digest = {item["evidence_sha256"]: item for item in cases}
     for digest in evidence_digests:
         artifact = case_evidence[digest]
         if type(artifact) is not bytes or not artifact:
@@ -373,6 +381,45 @@ def verify_signed_matrix(
             raise PositiveProofError("case evidence bundle too large")
         if _sha256(artifact) != digest:
             raise PositiveProofError("case evidence artifact digest mismatch")
+        try:
+            case_artifact = json.loads(
+                artifact.decode("utf-8"), object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant, parse_float=_reject_float,
+            )
+        except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+            raise PositiveProofError("invalid case evidence JSON") from exc
+        if (not isinstance(case_artifact, dict)
+                or set(case_artifact) != _CASE_EVIDENCE_KEYS
+                or _canonical(case_artifact) != artifact):
+            raise PositiveProofError("invalid or non-canonical case evidence")
+        signed_case = cases_by_digest[digest]
+        if case_artifact["protocol"] != CASE_EVIDENCE_PROTOCOL:
+            raise PositiveProofError("wrong case evidence protocol")
+        if (case_artifact["requirement"] != signed_case["requirement"]
+                or case_artifact["result"] != signed_case["status"]):
+            raise PositiveProofError("case evidence outcome binding mismatch")
+        if case_artifact["postgres_major"] != expected_postgres_major:
+            raise PositiveProofError("case evidence PostgreSQL binding mismatch")
+        expected_bindings = {
+            "request_sha256": request_digest,
+            "challenge_sha256": challenge,
+            "case_nonce_sha256": signed_case["case_nonce_sha256"],
+            "source_commit": source,
+            "tested_commit": tested,
+            "harness_sha256": harness,
+            "policy_generation": expected_policy_generation,
+        }
+        if any(case_artifact[field] != value for field, value in expected_bindings.items()):
+            raise PositiveProofError("case evidence identity binding mismatch")
+        observed_at = _timestamp(case_artifact["observed_at"], "case observation time")
+        if not observed_from <= observed_at <= observed_until:
+            raise PositiveProofError("case evidence observation outside signed interval")
+        transcript_digest = _require_hex(
+            case_artifact["transcript_sha256"], _HEX64, "case transcript digest"
+        )
+        if transcript_digest in transcript_digests:
+            raise PositiveProofError("reused case transcript digest")
+        transcript_digests.add(transcript_digest)
 
     return {
         "protocol": PROTOCOL,
@@ -391,6 +438,7 @@ def verify_signed_matrix(
         "expires_at": payload["expires_at"],
         "evidence_artifact_count": len(evidence_digests),
         "evidence_total_bytes": total_evidence_bytes,
+        "transcript_sha256s": sorted(transcript_digests),
         "admission_issued": False,
     }
 
@@ -435,6 +483,8 @@ def verify_pg16_pg17_matrices(
         raise PositiveProofError("PostgreSQL cluster identities must be distinct")
     if results[16]["policy_generation"] != results[17]["policy_generation"]:
         raise PositiveProofError("policy generation mismatch across matrices")
+    if set(results[16]["transcript_sha256s"]) & set(results[17]["transcript_sha256s"]):
+        raise PositiveProofError("PostgreSQL matrices reused case transcripts")
     return {
         "protocol": PROTOCOL,
         "matrix_complete": True,
@@ -446,6 +496,9 @@ def verify_pg16_pg17_matrices(
         "policy_generation": expected_policy_generation,
         "evidence_artifact_count": sum(
             result["evidence_artifact_count"] for result in results.values()
+        ),
+        "transcript_count": sum(
+            len(result["transcript_sha256s"]) for result in results.values()
         ),
         "signer": expected_signer,
         "admission_issued": False,
