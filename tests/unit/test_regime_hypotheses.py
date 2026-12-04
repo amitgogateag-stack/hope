@@ -221,6 +221,13 @@ def test_costed_holdout_folds_reconcile_and_report_insufficient_samples(market):
     assert receipt["study_sha256"] == study.digest and receipt["sample_sufficient"] is False
     assert receipt["folds"][0]["measurements"]["executed_slippage"] == str(first.executed_slippage)
     assert receipt["folds"][1]["measurements"]["net_profit_factor"] is None
+    missing = run(evidence=())
+    assert all(fold.fills == 0 and fold.missing_regime_decisions == 4 for fold in missing.folds)
+    for fold in json.loads(missing.evidence_json)["folds"]:
+        assert fold["measurements"]["missing_regime_decisions"] == "4"
+        assert len(fold["trace"]) == 4
+        assert all(row["reason"] == "REGIME_DECISION_UNAVAILABLE" and row["input_sha256"] is None
+                   for row in fold["trace"])
     assert run(bars=series[:-1]) == result
     changed_bars = (*series[:11], series[11].model_copy(update={"volume": D(900)}), series[12])
     changed = run(bars=changed_bars)

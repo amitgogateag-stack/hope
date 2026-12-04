@@ -406,6 +406,8 @@ def verify_signed_matrix(
     expected_execution_plan_sha256: str,
     expected_observer_host_sha256: str,
     expected_database_cluster_sha256: str,
+    expected_request_started_at: datetime,
+    expected_request_not_after: datetime,
     expected_policy_generation: int,
     case_evidence: Mapping[str, bytes],
     now: datetime,
@@ -418,6 +420,14 @@ def verify_signed_matrix(
     if now.tzinfo is None or now.utcoffset() is None:
         raise PositiveProofError("now must be timezone-aware")
     now = now.astimezone(timezone.utc)
+    if any(value.tzinfo is None or value.utcoffset() is None for value in (
+        expected_request_started_at, expected_request_not_after,
+    )):
+        raise PositiveProofError("request bounds must be timezone-aware")
+    request_started_at = expected_request_started_at.astimezone(timezone.utc)
+    request_not_after = expected_request_not_after.astimezone(timezone.utc)
+    if not request_started_at < request_not_after:
+        raise PositiveProofError("invalid proof request interval")
     try:
         envelope = json.loads(
             raw.decode("utf-8"), object_pairs_hook=_unique_object,
@@ -483,6 +493,8 @@ def verify_signed_matrix(
         raise PositiveProofError("invalid or stale evidence interval")
     if expires_at - issued_at > MAX_LIFETIME:
         raise PositiveProofError("evidence lifetime too long")
+    if observed_from < request_started_at or expires_at > request_not_after:
+        raise PositiveProofError("evidence outside proof request interval")
 
     cases = payload["cases"]
     if not isinstance(cases, list) or len(cases) != len(REQUIREMENTS):
@@ -611,6 +623,8 @@ def verify_pg16_pg17_matrices(
     expected_execution_plan_sha256: str,
     expected_observer_host_sha256: str,
     expected_database_clusters: Mapping[int, str],
+    expected_request_started_at: datetime,
+    expected_request_not_after: datetime,
     expected_policy_generation: int,
     case_evidence_by_major: Mapping[int, Mapping[str, bytes]],
     now: datetime,
@@ -639,6 +653,8 @@ def verify_pg16_pg17_matrices(
             expected_execution_plan_sha256=expected_execution_plan_sha256,
             expected_observer_host_sha256=expected_observer_host_sha256,
             expected_database_cluster_sha256=expected_database_clusters[major],
+            expected_request_started_at=expected_request_started_at,
+            expected_request_not_after=expected_request_not_after,
             expected_policy_generation=expected_policy_generation, now=now,
             case_evidence=case_evidence_by_major[major],
         )
@@ -705,6 +721,8 @@ def verify_matrices_from_request(
         expected_execution_plan_sha256=execution_plan_digest,
         expected_observer_host_sha256=request["observer_host_sha256"],
         expected_database_clusters=request["database_clusters"],
+        expected_request_started_at=_timestamp(request["requested_at"], "request time"),
+        expected_request_not_after=_timestamp(request["not_after"], "request deadline"),
         expected_policy_generation=request["policy_generation"],
         case_evidence_by_major=case_evidence_by_major, now=now,
     )

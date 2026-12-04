@@ -168,6 +168,8 @@ def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
         expected_execution_plan_sha256=execution_plan_digest(),
         expected_observer_host_sha256=OBSERVER_HOST,
         expected_database_cluster_sha256=DATABASE_CLUSTERS[major],
+        expected_request_started_at=REQUESTED_AT,
+        expected_request_not_after=NOT_AFTER,
         expected_policy_generation=7,
         case_evidence=evidence_for_major(major),
         now=now,
@@ -213,6 +215,22 @@ def test_payload_binding_mutations_fail_closed(field, value, message):
     payload[field] = value
     with pytest.raises(PositiveProofError, match=message):
         verify(signed(payload))
+
+
+def test_matrix_observation_and_expiry_must_stay_inside_request_interval():
+    before_request = proof_payload()
+    before_request["observed_from"] = "2026-12-04T07:44:59.999999Z"
+    with pytest.raises(PositiveProofError, match="outside proof request interval"):
+        verify(signed(before_request))
+
+    after_deadline = proof_payload()
+    after_deadline["issued_at"] = "2026-12-04T08:00:00.000002Z"
+    after_deadline["expires_at"] = "2026-12-04T08:15:00.000001Z"
+    with pytest.raises(PositiveProofError, match="outside proof request interval"):
+        verify(
+            signed(after_deadline),
+            now=datetime(2026, 12, 4, 8, 0, 1, tzinfo=timezone.utc),
+        )
 
 
 def test_signed_matrix_requires_execution_plan_binding_field():
@@ -315,6 +333,8 @@ def test_case_evidence_artifacts_are_complete_bounded_and_digest_verified(fault)
             expected_execution_plan_sha256=execution_plan_digest(),
             expected_observer_host_sha256=OBSERVER_HOST,
             expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=NOT_AFTER,
             case_evidence=artifacts, now=NOW,
         )
 
@@ -360,6 +380,8 @@ def test_case_artifact_fields_are_bound_to_signed_matrix(field, value, message):
             expected_execution_plan_sha256=execution_plan_digest(),
             expected_observer_host_sha256=OBSERVER_HOST,
             expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=NOT_AFTER,
             case_evidence=artifacts, now=NOW,
         )
 
@@ -396,6 +418,8 @@ def test_case_artifact_rejects_noncanonical_json_and_reused_transcript():
                 expected_execution_plan_sha256=execution_plan_digest(),
                 expected_observer_host_sha256=OBSERVER_HOST,
                 expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
+                expected_request_started_at=REQUESTED_AT,
+                expected_request_not_after=NOT_AFTER,
                 case_evidence=artifacts, now=NOW,
             )
 
@@ -411,6 +435,8 @@ def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
         expected_execution_plan_sha256=execution_plan_digest(),
         expected_observer_host_sha256=OBSERVER_HOST,
         expected_database_clusters=DATABASE_CLUSTERS,
+        expected_request_started_at=REQUESTED_AT,
+        expected_request_not_after=NOT_AFTER,
         case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         now=NOW,
     )
@@ -442,6 +468,8 @@ def test_dual_matrix_cross_binding_faults_fail_closed(fault):
             expected_execution_plan_sha256=execution_plan_digest(),
             expected_observer_host_sha256=OBSERVER_HOST,
             expected_database_clusters=DATABASE_CLUSTERS,
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=NOT_AFTER,
             case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         )
 
@@ -672,5 +700,7 @@ def test_dual_matrix_rejects_reused_transcript_across_postgres_majors():
             expected_execution_plan_sha256=execution_plan_digest(),
             expected_observer_host_sha256=OBSERVER_HOST,
             expected_database_clusters=DATABASE_CLUSTERS,
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=NOT_AFTER,
             case_evidence_by_major={16: evidence16, 17: evidence17}, now=NOW,
         )

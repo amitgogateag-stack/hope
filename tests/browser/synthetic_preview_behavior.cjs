@@ -52,6 +52,8 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  assert.match(el('holdout-research').textContent,/net -1 INR/);
  assert.match(el('holdout-research').textContent,/net -1 USD/);
  assert.match(el('holdout-research').textContent,/gross profit factor UNAVAILABLE/);
+ assert.match(el('holdout-research').textContent,/return on starting cash UNAVAILABLE · peak gross exposure UNAVAILABLE/);
+ assert.match(el('holdout-research').textContent,/missing regime decisions UNAVAILABLE/);
  withHoldouts.holdout_evidence.USA=bound({...sample('USA'),sample_sufficient:true});
  await assert.rejects(validate(withHoldouts),/HOLDOUT_SAMPLE_MISMATCH/);
  withHoldouts.holdout_evidence.USA=bound(sample('INDIA'));
@@ -66,9 +68,16 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
   ['RSI2_REVERSAL','SIDEWAYS','SHORT_TERM_REVERSAL'],
   ['RELATIVE_STRENGTH_RECOVERY','RECOVERY','CROSS_SECTIONAL_MOMENTUM'],
  ];
+ const measured=(market,hypothesis,regime,strategy_family)=>{
+  const study={...sample(market),hypothesis,regime,strategy_family};
+  const fold=study.folds[0];
+  Object.assign(fold.measurements,{return_over_cash:'-0.01',peak_gross_exposure:'40',missing_regime_decisions:'1'});
+  fold.trace=[{at:fold.start,reason:'REGIME_DECISION_UNAVAILABLE',input_sha256:null}];
+  return study;
+ };
  withHoldouts.holdout_evidence=Object.fromEntries(['INDIA','USA'].map(market=>[
   market,Object.fromEntries(hypotheses.map(([hypothesis,regime,strategy_family])=>[
-   hypothesis,bound({...sample(market),hypothesis,regime,strategy_family}),
+   hypothesis,bound(measured(market,hypothesis,regime,strategy_family)),
   ])),
  ]));
  const matrix=await validate(withHoldouts);
@@ -76,6 +85,23 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  api.render(matrix,el,now);
  assert.match(el('holdout-research').textContent,/USA · RSI2_REVERSAL · SIDEWAYS/);
  assert.match(el('holdout-research').textContent,/INDIA · RELATIVE_STRENGTH_RECOVERY · RECOVERY/);
+ assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 INR/);
+ assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 USD/);
+ assert.match(el('holdout-research').textContent,/missing regime decisions 1/);
+ const invalidMissing=measured('INDIA',...hypotheses[0]);
+ invalidMissing.folds[0].measurements.missing_regime_decisions='0';
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidMissing);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_MISSING_REGIME_INVALID/);
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(measured('INDIA',...hypotheses[0]));
+ const invalidExposure=measured('USA',...hypotheses[0]);
+ invalidExposure.folds[0].measurements.peak_gross_exposure='-1';
+ withHoldouts.holdout_evidence.USA.BREAKOUT=bound(invalidExposure);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_METRIC_INVALID/);
+ const invalidReturn=measured('INDIA',...hypotheses[0]);
+ invalidReturn.folds[0].measurements.return_over_cash='NaN';
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidReturn);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_METRIC_INVALID/);
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(measured('INDIA',...hypotheses[0]));
  const incomplete=sample('USA');
  delete incomplete.folds[0].bars_sha256;
  withHoldouts.holdout_evidence.USA.BREAKOUT=bound(incomplete);

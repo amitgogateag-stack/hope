@@ -67,12 +67,16 @@ def test_regime_portfolio_reconciles_signed_exposure_liquidity_and_sectors(marke
         )
 
 
-def test_regime_correlation_requires_aligned_and_causal_returns():
-    market = ResearchMarket.USA
+@pytest.mark.parametrize(("market", "other_market"), [
+    (ResearchMarket.INDIA, ResearchMarket.USA),
+    (ResearchMarket.USA, ResearchMarket.INDIA),
+])
+def test_regime_correlation_requires_aligned_and_causal_returns(market, other_market):
     regime = ResearchRegime.BEAR_TREND
     minutes = timedelta(minutes=1)
     returns = tuple(
-        StrategyPeriodReturn(strategy, market, decision(market, NOW + index * minutes),
+        StrategyPeriodReturn(strategy, market,
+                             replace(decision(market, NOW + index * minutes), input_sha256=str(index) * 64),
                              NOW + index * minutes, NOW + (index + 1) * minutes, D(value))
         for strategy, values in (("A", [1, 2, 3]), ("B", [3, 2, 1]), ("C", [0, 0]), ("D", [1]))
         for index, value in enumerate(values)
@@ -94,4 +98,7 @@ def test_regime_correlation_requires_aligned_and_causal_returns():
     with pytest.raises(ValueError, match="FROM_FUTURE"):
         correlations((replace(returns[0], decision=decision(market, NOW + minutes)), *returns[1:]))
     with pytest.raises(ValueError, match="CROSS_MARKET"):
-        correlations((replace(returns[0], market=ResearchMarket.INDIA), *returns[1:]))
+        correlations((replace(returns[0], market=other_market), *returns[1:]))
+    with pytest.raises(ValueError, match="CORRELATION_REGIME_EVIDENCE_MISMATCH"):
+        alternate_evidence = replace(returns[0].decision, input_sha256="c" * 64)
+        correlations((replace(returns[0], decision=alternate_evidence), *returns[1:]))

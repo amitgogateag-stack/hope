@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
@@ -30,5 +30,5 @@ class Signal(BaseModel):
     def assert_point_in_time(self, available_time: datetime) -> None:
         if available_time.tzinfo is None or available_time.utcoffset() is None:
             raise ValueError("signal and available timestamps must be timezone-aware")
-        if self.decision_time < available_time:
+        if self.decision_time.astimezone(UTC) < available_time.astimezone(UTC):
             raise ValueError("SIGNAL_USES_UNAVAILABLE_INFORMATION")
