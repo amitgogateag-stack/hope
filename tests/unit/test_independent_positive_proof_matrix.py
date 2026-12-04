@@ -474,6 +474,14 @@ def test_signed_matrices_are_bound_to_exact_request_digest():
     assert result["policy_generation"] == 7
     assert result["evidence_artifact_count"] == 2 * len(REQUIREMENTS)
     assert result["transcript_count"] == 2 * len(REQUIREMENTS)
+    assert len(result["verification_input_sha256"]) == 64
+    assert result["verification_input_sha256"] == verify_matrices_from_request(
+        {16: signed(proof_payload(16)), 17: signed(proof_payload(17))}, raw,
+        expected_request_sha256=hashlib.sha256(raw).hexdigest(),
+        pinned_public_key=PUBLIC,
+        case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
+        now=NOW,
+    )["verification_input_sha256"]
     assert result["admission_issued"] is False
 
 

@@ -519,7 +519,7 @@ def verify_matrices_from_request(
         request_raw, expected_request_sha256=expected_request_sha256,
         pinned_public_key=pinned_public_key, now=now,
     )
-    return verify_pg16_pg17_matrices(
+    result = verify_pg16_pg17_matrices(
         bundles, pinned_public_key=pinned_public_key,
         expected_signer=request["signer"],
         expected_source_commit=request["source_commit"],
@@ -530,3 +530,18 @@ def verify_matrices_from_request(
         expected_policy_generation=request["policy_generation"],
         case_evidence_by_major=case_evidence_by_major, now=now,
     )
+    input_manifest = {
+        "protocol": "hope-independent-positive-verification-input-v1",
+        "request_sha256": request["request_sha256"],
+        "public_key_sha256": _sha256(pinned_public_key),
+        "matrices": [
+            {
+                "postgres_major": major,
+                "matrix_sha256": _sha256(bundles[major]),
+                "evidence_sha256s": sorted(case_evidence_by_major[major]),
+            }
+            for major in (16, 17)
+        ],
+    }
+    result["verification_input_sha256"] = _sha256(_canonical(input_manifest))
+    return result

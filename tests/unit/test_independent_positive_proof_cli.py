@@ -124,6 +124,7 @@ def test_cli_validates_complete_archive_without_admission(tmp_path, capsys):
     assert result["matrix_complete"] is True
     assert result["evidence_artifact_count"] == 40
     assert result["transcript_count"] == 40
+    assert len(result["verification_input_sha256"]) == 64
     assert result["admission_issued"] is False
     assert captured.err == ""
 
@@ -141,6 +142,41 @@ def test_module_entrypoint_emits_canonical_non_admission_summary(tmp_path):
     assert result["matrix_complete"] is True
     assert result["admission_issued"] is False
     assert completed.stdout == canonical(result) + b"\n"
+
+
+@pytest.mark.parametrize("args", [[], ["--unknown"], ["--request"]])
+def test_argument_errors_use_sanitized_failure_contract(args, capsys):
+    assert main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_VALIDATION_FAILED\n"
+
+
+def test_cli_requires_posix_nofollow_primitives(tmp_path, capsys, monkeypatch):
+    args, _ = prepare(tmp_path)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0)
+    assert main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_VALIDATION_FAILED\n"
+
+
+def test_cli_rejects_directory_inventory_race(tmp_path, capsys, monkeypatch):
+    args, _ = prepare(tmp_path)
+    original = os.listdir
+    calls = 0
+
+    def changing_listdir(path):
+        nonlocal calls
+        calls += 1
+        names = original(path)
+        return names if calls != 2 else [*names, "0" * 64 + ".json"]
+
+    monkeypatch.setattr(os, "listdir", changing_listdir)
+    assert main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_VALIDATION_FAILED\n"
 
 
 @pytest.mark.parametrize("fault", [

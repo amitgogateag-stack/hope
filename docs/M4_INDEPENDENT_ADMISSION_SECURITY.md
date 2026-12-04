@@ -104,7 +104,11 @@ pinned request/digest, raw reviewer public key, two signed matrices and two 20-f
 evidence directories. Files and directories are opened read-only with POSIX no-follow
 semantics, regular-file checks and bounded reads; evidence names must be lowercase
 SHA-256 plus `.json`, with exactly 20 entries per major. Success prints one canonical
-summary with `admission_issued:false`. Any data, path, signature, freshness or contract
+summary with `admission_issued:false` and a reproducible `verification_input_sha256`
+over the request, public key, both signed matrices and both exact artifact-digest sets.
+The directory inventory is re-read after bounded file loading to reject concurrent name
+changes. Missing/unknown arguments and unavailable POSIX no-follow primitives use the
+same fail-closed path. Any data, path, signature, freshness or contract
 failure emits only `POSITIVE_PROOF_VALIDATION_FAILED` and exits 65. Exit zero validates
 archive completeness only and must never be interpreted as PAPER admission.
 

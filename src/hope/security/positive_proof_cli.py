@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import stat
 import sys
-from typing import Sequence
+from typing import Never, Sequence
 
 from hope.security.positive_proof_matrix import (
     MAX_BUNDLE_BYTES,
@@ -24,6 +24,11 @@ from hope.security.positive_proof_matrix import (
 
 _DIGEST_FILE = re.compile(r"[0-9a-f]{64}\.json\Z")
 _FAILURE = b"POSITIVE_PROOF_VALIDATION_FAILED\n"
+
+
+class _FailClosedParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise PositiveProofError("invalid command arguments")
 
 
 def _read_fd(fd: int, maximum: int) -> bytes:
@@ -74,13 +79,15 @@ def _read_evidence_directory(path: Path) -> dict[str, bytes]:
                 result[name[:-5]] = _read_fd(fd, MAX_CASE_EVIDENCE_BYTES)
             finally:
                 os.close(fd)
+        if sorted(os.listdir(directory_fd)) != sorted(names):
+            raise PositiveProofError("evidence directory changed during validation")
         return result
     finally:
         os.close(directory_fd)
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _FailClosedParser(
         description="Validate signed HOPE positive-proof evidence; never issue admission"
     )
     parser.add_argument("--request", required=True, type=Path)
@@ -96,6 +103,8 @@ def _parser() -> argparse.ArgumentParser:
 def run(argv: Sequence[str]) -> dict[str, object]:
     if os.name != "posix":
         raise PositiveProofError("independent verifier requires POSIX no-follow semantics")
+    if not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0):
+        raise PositiveProofError("independent verifier requires no-follow directory opens")
     args = _parser().parse_args(argv)
     public_key = _read_regular(args.public_key, 32)
     request = _read_regular(args.request, MAX_BUNDLE_BYTES)
