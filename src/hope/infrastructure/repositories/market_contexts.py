@@ -139,6 +139,7 @@ class PITMarketContextRepository:
         dataset_version_id: UUID,
         *,
         universe_version_id: UUID,
+        required_interval_seconds: int | None = None,
     ) -> str:
         """Resolve and verify immutable sealed market-data identity without reading bars."""
         if not isinstance(dataset_version_id, UUID):
@@ -174,6 +175,11 @@ class PITMarketContextRepository:
 
         _verify_read_side_evidence(dataset)
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
+        if required_interval_seconds is not None and any(
+            window["interval_seconds"] != required_interval_seconds
+            for window in dataset["manifest"]["windows"]
+        ):
+            raise ValueError("PIT_MARKET_CONTEXT_MANIFEST_CADENCE_MISMATCH")
         manifest_hash = dataset["manifest_hash"]
         if not isinstance(manifest_hash, str):
             raise ValueError("PIT_MARKET_CONTEXT_MANIFEST_CHECKSUM_MISMATCH")
