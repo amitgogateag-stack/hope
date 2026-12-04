@@ -63,8 +63,10 @@ identity, observer-host identity, distinct PostgreSQL 16/17 cluster identities,
 per-major random challenges, source/tested commits and harness digest outside the
 bundle. Signed evidence binds the observer host, PostgreSQL cluster, policy
 generation, precise UTC interval, a short expiry and distinct evidence/derived nonce for
-every one of the 20 mandatory scenarios. A complete PostgreSQL 16+17 pair requires
-distinct challenges and clusters with the same policy generation. Unknown fields,
+every one of the 20 mandatory scenarios. Matrix observation cannot begin before the
+operator request and matrix expiry cannot extend beyond the request deadline. A complete
+PostgreSQL 16+17 pair requires distinct challenges and clusters with the same policy
+generation. Unknown fields,
 duplicate JSON keys, stale or replayed challenges, reused case evidence, reordered or
 failed cases, key/commit/harness drift and signature changes fail closed. Validation
 returns `admission_issued: false`: this is an evidence transport boundary, not an issuer,
