@@ -18,12 +18,14 @@ import runtime  # noqa: E402
 from operational_health import (  # noqa: E402
     PUBLICATION_PATH,
     RECEIPTS,
+    UNIT,
     cluster_storage,
     failed_teardown_names,
     inventory_baseline_status,
     inventory_status,
     observe_publication,
     publication_status,
+    refresh_resource_accounting,
     runtime_acceptance,
     summarize,
 )
@@ -83,6 +85,36 @@ def test_marked_runtime_publication_is_counted():
 
     assert result["successful_slots"] == 1
     assert result["publication_sha256_by_slot"] == {"10": [digest]}
+
+
+def test_resource_accounting_binds_to_a_single_publication_and_trusted_manager_record():
+    publication_row = {
+        "MESSAGE": json.dumps(journal_event(state="CURRENT", slot=10)),
+        "_SYSTEMD_INVOCATION_ID": "refresh", "__REALTIME_TIMESTAMP": "3000000001",
+    }
+    accounting_row = {
+        "MESSAGE_ID": "ae8f7b866b0347b9af31fe1c80b127c0", "UNIT": UNIT, "_PID": "1",
+        "INVOCATION_ID": "refresh", "__REALTIME_TIMESTAMP": "3000000002", "CPU_USAGE_NSEC": "7000000000",
+    }
+    assert refresh_resource_accounting([publication_row, accounting_row], 10, 11) == {
+        "successful_slots": 1,
+        "cpu_nanoseconds": {"measured_slots": 1, "unmeasured_slots": [], "by_slot": {"10": 7000000000}},
+        "memory_peak_bytes": {"measured_slots": 0, "unmeasured_slots": [10], "by_slot": {}},
+    }
+    result = refresh_resource_accounting([publication_row, dict(accounting_row, MEMORY_PEAK="4812800")], 10, 11)
+    assert result["memory_peak_bytes"] == {"measured_slots": 1, "unmeasured_slots": [], "by_slot": {"10": 4812800}}
+    result = refresh_resource_accounting([publication_row, dict(accounting_row, MEMORY_PEAK="invalid")], 10, 11)
+    assert result["memory_peak_bytes"]["unmeasured_slots"] == [10]
+    assert result["cpu_nanoseconds"]["measured_slots"] == 1
+    for rejected in (
+        [], [accounting_row, accounting_row], [dict(accounting_row, _PID="2")],
+        [dict(accounting_row, __REALTIME_TIMESTAMP="3300000000")],
+        [dict(accounting_row, __REALTIME_TIMESTAMP="3000000000")],
+        [dict(accounting_row, INVOCATION_ID="another")], [dict(accounting_row, CPU_USAGE_NSEC="invalid")],
+    ):
+        result = refresh_resource_accounting([publication_row, *rejected], 10, 11)
+        assert result["cpu_nanoseconds"]["by_slot"] == {}
+        assert result["cpu_nanoseconds"]["unmeasured_slots"] == [10]
 
 
 def test_observer_accepts_a_publication_finished_earlier_in_the_same_second(tmp_path, monkeypatch):

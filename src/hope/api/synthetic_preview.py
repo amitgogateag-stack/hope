@@ -71,8 +71,32 @@ def _holdout_evidence(directory: Path, *, source: str, tested: str) -> dict:
                 or study.get("hypothesis") != hypothesis
                 or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
             raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
+        _verify_missing_regime_windows(study.get("folds"))
         studies[market][hypothesis] = receipt
     return studies
+
+
+def _verify_missing_regime_windows(folds: object) -> None:
+    if not isinstance(folds, list):
+        raise ValueError("HOLDOUT_WINDOW_INVALID")
+    for fold in folds:
+        if not isinstance(fold, dict):
+            raise ValueError("HOLDOUT_WINDOW_INVALID")
+        trace = fold.get("trace", [])
+        if not isinstance(trace, list):
+            raise ValueError("HOLDOUT_MISSING_REGIME_INVALID")
+        for entry in trace:
+            if not isinstance(entry, dict) or entry.get("reason") != "REGIME_DECISION_UNAVAILABLE":
+                continue
+            try:
+                start = datetime.fromisoformat(fold["start"])
+                end = datetime.fromisoformat(fold["end"])
+                decision = datetime.fromisoformat(entry["at"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("HOLDOUT_MISSING_REGIME_INVALID") from error
+            if (any(value.utcoffset() is None for value in (start, end, decision))
+                    or not start <= decision < end):
+                raise ValueError("HOLDOUT_MISSING_REGIME_INVALID")
 
 
 def build_preview(directory: Path, output: Path, *, source: str, tested: str,

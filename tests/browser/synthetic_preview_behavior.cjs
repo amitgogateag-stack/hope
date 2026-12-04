@@ -99,6 +99,13 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  invalidMissing.folds[0].measurements.missing_regime_decisions='0';
  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidMissing);
  await assert.rejects(validate(withHoldouts),/HOLDOUT_MISSING_REGIME_INVALID/);
+ const wrongWindow=measured('INDIA',...hypotheses[0]);
+ const wrongFold=wrongWindow.folds[0];
+ for(const at of [new Date(Date.parse(wrongFold.start)-1000).toISOString(),wrongFold.end]){
+  wrongFold.trace[0].at=at;
+  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(wrongWindow);
+  await assert.rejects(validate(withHoldouts),/HOLDOUT_MISSING_REGIME_INVALID/);
+ }
  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(measured('INDIA',...hypotheses[0]));
  const invalidExposure=measured('USA',...hypotheses[0]);
  invalidExposure.folds[0].measurements.peak_gross_exposure='-1';
