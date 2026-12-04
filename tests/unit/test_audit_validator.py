@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 import pytest
 from hope.domain.audit import AuditEvent, AuditEventType, AuditSequenceError, validate_audit_sequence
 
@@ -7,6 +8,31 @@ from hope.domain.audit import AuditEvent, AuditEventType, AuditSequenceError, va
 def event(kind, t, **refs):
     return AuditEvent(event_id=uuid4(), event_type=kind, event_time=t,
                       environment="PAPER", payload_hash="a" * 64, **refs)
+
+
+@pytest.mark.parametrize("first_minute,first_fold,second_minute,second_fold,regression", [
+    (45, 0, 15, 1, False),
+    (15, 1, 45, 0, True),
+    (15, 1, 15, 0, True),
+    (15, 0, 15, 1, False),
+])
+def test_audit_sequence_uses_utc_instants_during_repeated_hour(
+    first_minute, first_fold, second_minute, second_fold, regression
+):
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, first_minute, fold=first_fold, tzinfo=zone)
+    second = datetime(2026, 11, 1, 1, second_minute, fold=second_fold, tzinfo=zone)
+    sid, iid = uuid4(), uuid4()
+    events = (
+        event(AuditEventType.SIGNAL_ACCEPTED, first, signal_id=sid, instrument_id=iid),
+        event(AuditEventType.RISK_REJECTED, second, signal_id=sid, instrument_id=iid),
+    )
+    assert (second.astimezone(timezone.utc) < first.astimezone(timezone.utc)) is regression
+    if regression:
+        with pytest.raises(AuditSequenceError, match="AUDIT_EVENT_TIME_REGRESSION"):
+            validate_audit_sequence(events)
+    else:
+        validate_audit_sequence(events)
 
 
 def test_audit_event_requires_timezone_aware_time():

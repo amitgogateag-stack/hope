@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import IntEnum, StrEnum
 from uuid import UUID
 
@@ -89,9 +89,12 @@ class MarketIntelligenceEvent(BaseModel):
         for value in (self.event_time, self.available_time, self.ingestion_time):
             if value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError("INTELLIGENCE_TIMESTAMP_MUST_BE_TIMEZONE_AWARE")
-        if self.available_time < self.event_time:
+        event_instant = self.event_time.astimezone(UTC)
+        available_instant = self.available_time.astimezone(UTC)
+        ingestion_instant = self.ingestion_time.astimezone(UTC)
+        if available_instant < event_instant:
             raise ValueError("INTELLIGENCE_AVAILABLE_TIME_PRECEDES_EVENT")
-        if self.ingestion_time < self.available_time:
+        if ingestion_instant < available_instant:
             raise ValueError("INTELLIGENCE_INGESTION_TIME_PRECEDES_AVAILABLE")
         if self.scope is IntelligenceScope.COMPANY and self.instrument_id is None:
             raise ValueError("INTELLIGENCE_COMPANY_INSTRUMENT_REQUIRED")
