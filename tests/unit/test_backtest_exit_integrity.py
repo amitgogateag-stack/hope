@@ -52,7 +52,8 @@ def approve(signal: Signal, quantity: str = "1") -> RiskAssessment:
     )
 
 
-def test_backtest_exit_requires_an_open_position():
+@pytest.mark.parametrize("entry_side", list(OrderSide))
+def test_backtest_exit_requires_an_open_position(entry_side):
     first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
     exit_signal = make_signal(
         "11111111-2222-3333-4444-555555555555",
@@ -65,11 +66,12 @@ def test_backtest_exit_requires_an_open_position():
             (make_bar(first),),
             lambda context: exit_signal if context.as_of == first else None,
             lambda signal: approve(signal),
-            OrderSide.BUY,
+            entry_side,
         )
 
 
-def test_backtest_exit_quantity_cannot_exceed_open_position():
+@pytest.mark.parametrize("entry_side", list(OrderSide))
+def test_backtest_exit_quantity_cannot_exceed_open_position(entry_side):
     first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
     second = first + timedelta(minutes=1)
     entry = make_signal(
@@ -98,11 +100,12 @@ def test_backtest_exit_quantity_cannot_exceed_open_position():
             (make_bar(first, "100"), make_bar(second, "101")),
             strategy,
             risk,
-            OrderSide.BUY,
+            entry_side,
         )
 
 
-def test_concurrent_exit_orders_are_rechecked_at_fill_time():
+@pytest.mark.parametrize("entry_side", list(OrderSide))
+def test_concurrent_exit_orders_are_rechecked_at_fill_time(entry_side):
     first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
     second = first + timedelta(minutes=1)
     third = second + timedelta(minutes=1)
@@ -134,5 +137,5 @@ def test_concurrent_exit_orders_are_rechecked_at_fill_time():
             (make_bar(first, "100"), make_bar(second, "101"), make_bar(third, "102")),
             strategy,
             lambda signal: approve(signal),
-            OrderSide.BUY,
+            entry_side,
         )
