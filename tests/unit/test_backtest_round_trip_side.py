@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from hope.application.backtests.engine import DeterministicBacktest
+from hope.application.backtests.evidence import project_backtest_result, read_backtest_result_projection
 from hope.domain.execution.models import OrderSide
 from hope.domain.execution.simulator import CostModel
 from hope.domain.market_data.models import MarketBar
@@ -92,3 +93,9 @@ def test_backtest_exit_uses_opposite_side_and_closes_round_trip(
     assert position.quantity == Decimal("0")
     assert position.realized_pnl == Decimal("10")
     assert result.final_state.cash == Decimal("10010")
+    assert result.trade_metrics.completed_trades == 1
+    assert result.trade_metrics.gross_profit == result.trade_metrics.net_profit == Decimal("10")
+    assert result.trade_metrics.net_loss == Decimal("0")
+    assert result.trade_metrics.net_profit_factor is None
+    projection = project_backtest_result(result)
+    assert read_backtest_result_projection(projection).trade_metrics == result.trade_metrics

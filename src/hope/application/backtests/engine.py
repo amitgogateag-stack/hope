@@ -19,6 +19,7 @@ from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.application.market_data.quality import DataQualityReport, validate_bars
 from hope.application.trading.service import TradingKernel, TradingKernelResult
 from hope.application.backtests.analytics import BacktestMetrics, calculate_metrics
+from hope.application.backtests.trades import TradeMetrics, calculate_trade_metrics
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,11 @@ class BacktestResult:
     metrics: BacktestMetrics
     unfilled_order_ids: tuple[UUID, ...] = ()
     decisions: tuple[BacktestDecision, ...] = ()
+
+    @property
+    def trade_metrics(self) -> TradeMetrics:
+        """Derive trade analytics from the chronological execution events."""
+        return calculate_trade_metrics(fill for event in self.events if (fill := event.result.fill) is not None)
 
 
 @dataclass(frozen=True)
