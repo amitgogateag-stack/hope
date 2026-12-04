@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, tzinfo
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -8,6 +9,48 @@ from hope.domain.universe.models import UniverseMember, UniverseVersion
 
 
 UTC = timezone.utc
+
+
+def _repeated_hour(minute: int, fold: int) -> datetime:
+    return datetime(2026, 11, 1, 1, minute, fold=fold, tzinfo=ZoneInfo("America/New_York"))
+
+
+def test_universe_member_accepts_forward_instant_interval_across_repeated_hour() -> None:
+    start, end = _repeated_hour(45, 0), _repeated_hour(15, 1)
+    assert start.astimezone(UTC) < end.astimezone(UTC)
+    member = UniverseMember(
+        instrument_id=UUID(int=1), valid_from=start, valid_to=end,
+    )
+    assert member.valid_from == start and member.valid_to == end
+
+
+def test_universe_member_rejects_reversed_instants_despite_increasing_wall_time() -> None:
+    start, end = _repeated_hour(15, 1), _repeated_hour(45, 0)
+    assert start.astimezone(UTC) > end.astimezone(UTC)
+    with pytest.raises(ValueError, match="valid_to must be after valid_from"):
+        UniverseMember(instrument_id=UUID(int=1), valid_from=start, valid_to=end)
+
+
+@pytest.mark.parametrize("minute,fold", [(10, 0), (30, 0), (50, 0), (10, 1), (30, 1), (45, 1)])
+def test_membership_selection_is_identical_for_local_and_utc_instants(minute, fold) -> None:
+    member = UniverseMember(
+        instrument_id=UUID(int=1),
+        valid_from=_repeated_hour(15, 0), valid_to=_repeated_hour(45, 1),
+    )
+    snapshot = UniverseSnapshot(UUID(int=2), _version(declared_member_count=1), (member,))
+    local = _repeated_hour(minute, fold)
+    utc = local.astimezone(UTC)
+    expected = (member,) if member.valid_from.astimezone(UTC) <= utc < member.valid_to.astimezone(UTC) else ()
+    assert snapshot.active_members(local) == expected
+    assert snapshot.active_members(utc) == expected
+    assert snapshot.active_instrument_ids(local) == tuple(m.instrument_id for m in expected)
+
+
+def test_membership_cannot_become_visible_in_the_earlier_repeated_hour() -> None:
+    member = UniverseMember(instrument_id=UUID(int=1), valid_from=_repeated_hour(15, 1))
+    snapshot = UniverseSnapshot(UUID(int=2), _version(declared_member_count=1), (member,))
+    assert snapshot.active_members(_repeated_hour(30, 0)) == ()
+    assert snapshot.active_members(_repeated_hour(15, 1)) == (member,)
 
 
 def _version(*, declared_member_count: int = 2) -> UniverseVersion:

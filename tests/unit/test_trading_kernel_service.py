@@ -1,6 +1,7 @@
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,6 +20,96 @@ def make_signal():
         decision_time=datetime(2026, 8, 29, 13, 30, tzinfo=timezone.utc),
         signal_type=SignalType.ENTRY, conviction=Decimal("0.8"), inputs_hash="a" * 64,
     )
+
+
+def test_kernel_allows_forward_fill_when_local_clock_repeats():
+    zone = ZoneInfo("America/New_York")
+    decision = datetime(2026, 11, 1, 1, 45, fold=0, tzinfo=zone)
+    signal = make_signal().model_copy(update={"decision_time": decision})
+    timeline = ExecutionTimeline.from_decision(decision, latency=timedelta(minutes=30))
+    quote = ExecutionQuote(signal.instrument_id, timeline.fill_eligible_time,
+                           Decimal("99"), Decimal("100"))
+    risk = RiskAssessment(signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
+                          reason_code="FIXTURE", approved_quantity=Decimal("1"))
+    result = TradingKernel(PortfolioLedger(Decimal("10000"))).process(
+        signal, risk, OrderSide.BUY, Environment.PAPER, quote, CostModel("fixture"),
+        timeline=timeline,
+    )
+    assert result.fill is not None
+    assert result.fill.fill_time.astimezone(timezone.utc) == decision.astimezone(timezone.utc) + timedelta(minutes=30)
+    assert result.portfolio_state.cash == Decimal("9900")
+
+
+def test_kernel_rejects_borrowed_repeated_hour_timeline_before_ledger_effect():
+    zone = ZoneInfo("America/New_York")
+    decision = datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=zone)
+    signal = make_signal().model_copy(update={"decision_time": decision})
+    borrowed = ExecutionTimeline.from_decision(decision.replace(fold=0), latency=timedelta(minutes=30))
+    quote = ExecutionQuote(signal.instrument_id, decision.replace(minute=20),
+                           Decimal("99"), Decimal("100"))
+    risk = RiskAssessment(signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
+                          reason_code="FIXTURE", approved_quantity=Decimal("1"))
+    ledger = PortfolioLedger(Decimal("10000"))
+    kernel = TradingKernel(ledger)
+    with pytest.raises(ValueError) as failure:
+        kernel.process(signal, risk, OrderSide.BUY, Environment.PAPER, quote,
+                       CostModel("fixture"), timeline=borrowed)
+    assert ledger.state.cash == Decimal("10000")
+    assert ledger.state.positions == {}
+    assert str(failure.value) == "TIMELINE_SIGNAL_DECISION_MISMATCH"
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+def test_kernel_binds_equivalent_utc_timeline_for_ambiguous_local_decision(fold):
+    decision = datetime(2026, 11, 1, 1, 15, fold=fold, tzinfo=ZoneInfo("America/New_York"))
+    signal = make_signal().model_copy(update={"decision_time": decision})
+    timeline = ExecutionTimeline.from_decision(
+        decision.astimezone(timezone.utc), latency=timedelta(minutes=10),
+    )
+    quote = ExecutionQuote(signal.instrument_id, timeline.fill_eligible_time,
+                           Decimal("99"), Decimal("100"))
+    risk = RiskAssessment(signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
+                          reason_code="FIXTURE", approved_quantity=Decimal("1"))
+    result = TradingKernel(PortfolioLedger(Decimal("10000"))).process(
+        signal, risk, OrderSide.BUY, Environment.PAPER, quote,
+        CostModel("fixture"), timeline=timeline,
+    )
+    assert result.fill is not None
+    assert result.portfolio_state.cash == Decimal("9900")
+    assert result.fill.fill_time == timeline.fill_eligible_time
+
+
+@pytest.mark.parametrize("action", ["reject", "cancel"])
+@pytest.mark.parametrize("regresses", [False, True])
+def test_kernel_terminal_event_uses_instants_before_changing_lifecycle(action, regresses):
+    zone = ZoneInfo("America/New_York")
+    decision = datetime(2026, 11, 1, 1, 0 if regresses else 45, fold=0, tzinfo=zone)
+    signal = make_signal().model_copy(update={"decision_time": decision})
+    timeline = ExecutionTimeline.from_decision(
+        decision, latency=timedelta(0),
+        order_submission_delay=timedelta(minutes=75 if regresses else 0),
+    )
+    risk = RiskAssessment(signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
+                          reason_code="FIXTURE", approved_quantity=Decimal("1"))
+    ledger = PortfolioLedger(Decimal("10000"))
+    kernel = TradingKernel(ledger)
+    submission = kernel.process(signal, risk, OrderSide.BUY, Environment.BACKTEST,
+                                None, None, timeline=timeline)
+    method = kernel.reject_order if action == "reject" else kernel.cancel_order
+    time_field = "rejection_time" if action == "reject" else "cancellation_time"
+    terminal = datetime(2026, 11, 1, 1, 30 if regresses else 15,
+                        fold=0 if regresses else 1, tzinfo=zone)
+    common = dict(decision_time=decision, timeline=timeline, reason_code="FIXTURE")
+    if regresses:
+        error = "EXECUTION_REJECTION_PRECEDES_ORDER_TIME" if action == "reject" else "EXECUTION_CANCELLATION_PRECEDES_ORDER_TIME"
+        with pytest.raises(ValueError, match=error):
+            method(submission.intent, submission.order_id, **common, **{time_field: terminal})
+        # A denied timestamp must leave the order open for a legitimate terminal event.
+        terminal = timeline.order_time.astimezone(timezone.utc) + timedelta(minutes=1)
+    result = method(submission.intent, submission.order_id, **common, **{time_field: terminal})
+    assert result.fill is None
+    assert result.audit_events[0].event_time == terminal
+    assert ledger.state.cash == Decimal("10000") and ledger.state.positions == {}
 
 
 def test_end_to_end_paper_kernel_preserves_attribution_and_updates_ledger():
