@@ -57,6 +57,91 @@ revocation before issuing anything. A session-bound channel and single-use datab
 consumption must prevent borrowing; migration 237 approvals currently do not provide
 that session binding. Do not enable issuance using the proposed transcript alone.
 
+`hope.security.positive_proof_matrix` now defines a strict offline handoff contract for
+that future independent observer. The operator must pin the Ed25519 public key, signer
+identity, observer-host identity, distinct PostgreSQL 16/17 cluster identities,
+per-major random challenges, source/tested commits and harness digest outside the
+bundle. Signed evidence binds the observer host, PostgreSQL cluster, policy
+generation, precise UTC interval, a short expiry and distinct evidence/derived nonce for
+every one of the 20 mandatory scenarios. A complete PostgreSQL 16+17 pair requires
+distinct challenges and clusters with the same policy generation. Unknown fields,
+duplicate JSON keys, stale or replayed challenges, reused case evidence, reordered or
+failed cases, key/commit/harness drift and signature changes fail closed. Validation
+returns `admission_issued: false`: this is an evidence transport boundary, not an issuer,
+session proxy, proof executor, database approval or substitute for an independent host.
+The canonical request manifest additionally binds the exact expected policy generation,
+source/tested commits, harness, pinned observer key, observer host, distinct cluster
+identities and separate PG16/17 challenges to an operator-pinned request digest. Each
+signed matrix must carry that digest and match its requested host and cluster. This
+prevents a valid reviewer key from satisfying the request on an unintended execution
+host or database cluster, and prevents two mutually consistent but rolled-back matrices
+from satisfying a current request.
+Challenge generation, request-digest distribution, key custody and execution remain
+external operator/reviewer responsibilities; HOPE neither generates nor stores private
+keys and the manifest's `admission_authority` is always false.
+
+Operator custody sequence (not yet production-qualified):
+1. The independent reviewer supplies its managed-host identity, raw Ed25519 public key,
+   reviewer identity and separate PostgreSQL 16/17 cluster identities. The private key
+   never enters the HOPE repository, worker host, request or verifier process.
+2. A trusted operator creates two unpredictable challenges outside the HOPE worker,
+   independently confirms the supplied host/cluster identities, builds the canonical
+   request and records/distributes its SHA-256 over an authenticated channel. The worker
+   must not choose the expected digest or execution identities used for verification.
+3. The reviewer verifies that exact request digest, checks out the pinned source/tested
+   commits and runs the separately pinned harness on both independently managed clusters.
+4. The reviewer signs each complete matrix. The operator validates both signed responses
+   with `verify_matrices_from_request`, the pinned public key and the original request
+   digest before its deadline. Validation also requires all 20 content-addressed case
+   artifacts for each PostgreSQL major; missing, extra, empty, non-byte, oversized or
+   digest-mismatched artifacts fail closed under per-artifact and aggregate byte limits.
+   Each artifact is canonical JSON that repeats and binds the requirement/outcome,
+   PostgreSQL major, request/execution-plan/challenge/case nonce, commits, harness,
+   observer host, database cluster, policy generation, in-window observation time and a
+   unique transcript digest. A case artifact produced for another plan, host or cluster
+   cannot be substituted under a signed matrix. Cross-major transcript reuse is rejected.
+   These are evidence identities, not proof that a transcript is true; the independent
+   reviewer's signature and custody remain indispensable.
+5. A complete result remains evidence only. No current function converts it into a
+   migration-237 approval, session binding or financial authority; that issuer and its
+   independent review remain mandatory future work.
+
+On the independent Linux verifier, `python -m hope.security.positive_proof_cli` reads the
+pinned request/digest, raw reviewer public key, two signed matrices and two 20-file
+evidence directories. Every path component is traversed through pinned read-only POSIX
+directory descriptors with no-follow semantics; parent traversal, intermediate and final
+symlinks are rejected. Regular-file checks and bounded reads apply; evidence names must
+be lowercase SHA-256 plus `.json`, with exactly 20 entries per major. Success prints one
+canonical summary with `admission_issued:false` and a reproducible
+`verification_input_sha256`
+over the request, public key, both signed matrices and both exact artifact-digest sets.
+The directory inventory is re-read after bounded file loading to reject concurrent name
+changes. Missing/unknown arguments and unavailable POSIX no-follow primitives use the
+same fail-closed path. Any data, path, signature, freshness or contract
+failure emits only `POSITIVE_PROOF_VALIDATION_FAILED` and exits 65. Exit zero validates
+archive completeness only and must never be interpreted as PAPER admission.
+
+Before execution, `python -m hope.security.positive_proof_plan_cli` can derive one
+canonical, content-digested PG16/17 work plan from the pinned request, digest and reviewer
+public key. The plan enumerates all 20 ordered requirement/nonces per major and repeats
+the exact commits, harness, policy generation, observer host, per-major cluster and
+deadline. It generates no challenge,
+holds no private key, connects to no database, executes no proof and always declares
+`admission_authority:false`. The independent reviewer must still run the pinned harness
+on its separately managed host and sign the resulting evidence matrices. Each matrix
+must repeat the exact execution-plan digest; missing or substituted plan bindings fail
+before a complete PG16/17 pair can be reported.
+
+The reviewer can validate a received plan before execution with
+`python -m hope.security.positive_proof_plan_verify_cli --request REQUEST
+--request-sha256 DIGEST --public-key REVIEWER_PUB --plan PLAN`. The verifier traverses
+every path with the same POSIX component-wise no-follow and bounded-read contract as the
+archive verifier, recomputes the entire canonical plan from the operator-pinned request
+and key, and requires byte-for-byte equality. Reordered cases, altered fields or digests,
+non-canonical encoding, stale requests and unsafe paths fail with one sanitized error.
+Exit zero reports only a matching work inventory with `admission_issued:false`; it does
+not execute or attest any proof and does not grant admission authority.
+
 ## Database privileges and COMMIT limitations
 
 Disposable CI role matrix:
