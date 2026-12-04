@@ -8,6 +8,18 @@ from pathlib import Path
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
+from hope.application.backtests.evidence import read_backtest_result_projection
+from hope.application.experiments.research_runs import research_result_fingerprint
+
+EQUITY_POINT_LIMIT = 32
+
+
+def equity_curve(valuations):
+    count = len(valuations)
+    points = min(EQUITY_POINT_LIMIT, count)
+    indices = range(count) if count <= points else (i * (count - 1) // (points - 1) for i in range(points))
+    return {"valuation_count": count, "points": [[valuations[i]["as_of"], valuations[i]["equity"]] for i in indices]}
+
 
 def pytest_runtest_setup(item):
     module = item.module
@@ -62,7 +74,12 @@ def read_metrics(database_url, expected):
             outcome = connection.execute(text("SELECT outcome, reason_code FROM paper_certified_outcomes")).one()
     finally:
         engine.dispose()
-    created = row.canonical_result["backtest"]["result"]
+    canonical, digest = research_result_fingerprint(row.canonical_result)
+    if digest != row.result_fingerprint:
+        raise ValueError("stored synthetic backtest fingerprint mismatch")
+    projection = canonical["backtest"]
+    trade = read_backtest_result_projection(projection).trade_metrics
+    created = projection["result"]
     valuation = created["valuations"][-1] if created["valuations"] else {}
     return {
         "research_evidence_recorded_at": row.created_at.isoformat(),
@@ -73,6 +90,16 @@ def read_metrics(database_url, expected):
         "backtest_realized_pnl": valuation.get("realized_pnl"),
         "backtest_unrealized_pnl": valuation.get("unrealized_pnl"),
         "backtest_commissions": valuation.get("commissions"),
+        "equity_curve": equity_curve(created["valuations"]),
+        "trade_analytics": {
+            "completed_trades": trade.completed_trades,
+            "gross_profit": str(trade.gross_profit),
+            "gross_loss": str(trade.gross_loss),
+            "net_profit": str(trade.net_profit),
+            "net_loss": str(trade.net_loss),
+            "net_profit_factor": None if trade.net_profit_factor is None else str(trade.net_profit_factor),
+            "turnover": str(trade.turnover),
+        },
         "unfilled_orders": len(created["unfilled_order_ids"]),
         "simulated_outcome": outcome.outcome,
         "simulated_reason": outcome.reason_code if re.fullmatch("[A-Z_]{1,60}", outcome.reason_code or "") else None,
