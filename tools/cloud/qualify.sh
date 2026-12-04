@@ -29,7 +29,7 @@ printf 'commit %s\ntree %s\n' "$expected_commit" "$expected_tree"
 python3.13 -c 'import sys; assert sys.version_info[:2] == (3, 13); print(sys.version.split()[0])'     || die 'Python 3.13 is required.'
 [[ $(node -p 'process.versions.node.split(".")[0]') == 22 ]] || die 'Node 22 is required.'
 node --version
-sha256sum constraints/ci-test.txt constraints/type-review.txt constraints/security-review.txt
+sha256sum constraints/ci-test.txt constraints/type-review.txt constraints/security-review.txt tools/cloud/toolchain.txt
 
 scratch=$(mktemp -d)
 cleanup() {
@@ -39,8 +39,9 @@ trap cleanup EXIT
 export PYTHONDONTWRITEBYTECODE=1
 python3.13 -m venv "$scratch/test"
 py=$scratch/test/bin/python
-"$py" -m pip --disable-pip-version-check install -c constraints/ci-test.txt -e '.[test]'
-"$py" -m pip --disable-pip-version-check install -r constraints/type-review.txt
+"$py" -m pip --disable-pip-version-check install --only-binary=:all: -c tools/cloud/toolchain.txt setuptools wheel
+"$py" -m pip --disable-pip-version-check install --only-binary=:all: --no-build-isolation \
+    -c constraints/ci-test.txt -c tools/cloud/toolchain.txt -r constraints/type-review.txt -e '.[test]'
 "$py" -m pip check
 "$py" -m pip freeze --exclude-editable | sort > "$scratch/requirements-resolved.txt"
 printf 'Resolved test/type toolchain SHA-256 '
@@ -52,7 +53,8 @@ node tests/browser/synthetic_runtime_freshness.cjs
 node tests/browser/synthetic_runtime_publication_identity.cjs
 python3.13 -m venv "$scratch/security"
 security_py=$scratch/security/bin/python
-"$security_py" -m pip --disable-pip-version-check install -r constraints/security-review.txt
+"$security_py" -m pip --disable-pip-version-check install --only-binary=:all: -r constraints/security-review.txt
+"$security_py" -m pip check
 "$security_py" -m bandit -q -r src/hope --severity-level high
 if command -v chromium >/dev/null; then
     chromium --version
