@@ -54,6 +54,7 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  assert.match(el('holdout-research').textContent,/gross profit factor UNAVAILABLE/);
  assert.match(el('holdout-research').textContent,/return on starting cash UNAVAILABLE · peak gross exposure UNAVAILABLE/);
  assert.match(el('holdout-research').textContent,/missing regime decisions UNAVAILABLE/);
+ assert.match(el('holdout-research').textContent,/open quantity UNAVAILABLE · pending orders UNAVAILABLE/);
  withHoldouts.holdout_evidence.USA=bound({...sample('USA'),sample_sufficient:true});
  await assert.rejects(validate(withHoldouts),/HOLDOUT_SAMPLE_MISMATCH/);
  withHoldouts.holdout_evidence.USA=bound(sample('INDIA'));
@@ -71,7 +72,8 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  const measured=(market,hypothesis,regime,strategy_family)=>{
   const study={...sample(market),hypothesis,regime,strategy_family};
   const fold=study.folds[0];
-  Object.assign(fold.measurements,{return_over_cash:'-0.01',peak_gross_exposure:'40',missing_regime_decisions:'1'});
+  Object.assign(fold.measurements,{return_over_cash:'-0.01',peak_gross_exposure:'40',missing_regime_decisions:'1',
+   open_quantity:'2',pending_orders:'1',completed_trades:'0'});
   fold.trace=[{at:fold.start,reason:'REGIME_DECISION_UNAVAILABLE',input_sha256:null}];
   return study;
  };
@@ -88,6 +90,11 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 INR/);
  assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 USD/);
  assert.match(el('holdout-research').textContent,/missing regime decisions 1/);
+ assert.match(el('holdout-research').textContent,/open quantity 2 · pending orders 1 · net P&L includes open-position marks/);
+ const invalidPending=measured('INDIA',...hypotheses[0]);
+ invalidPending.folds[0].measurements.pending_orders='1.5';
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidPending);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_PENDING_ORDERS_INVALID/);
  const invalidMissing=measured('INDIA',...hypotheses[0]);
  invalidMissing.folds[0].measurements.missing_regime_decisions='0';
  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidMissing);

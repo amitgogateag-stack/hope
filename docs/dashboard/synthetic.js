@@ -163,6 +163,11 @@ const SyntheticPreview = (() => {
         if(metrics.return_over_cash!==undefined)number(metrics.return_over_cash,'HOLDOUT_METRIC_INVALID');
         if(metrics.peak_gross_exposure!==undefined)
           require(number(metrics.peak_gross_exposure,'HOLDOUT_METRIC_INVALID')>=0,'HOLDOUT_METRIC_INVALID');
+        if(metrics.open_quantity!==undefined)number(metrics.open_quantity,'HOLDOUT_OPEN_QUANTITY_INVALID');
+        if(metrics.pending_orders!==undefined){
+          const pending=number(metrics.pending_orders,'HOLDOUT_PENDING_ORDERS_INVALID');
+          require(Number.isSafeInteger(pending)&&pending>=0,'HOLDOUT_PENDING_ORDERS_INVALID');
+        }
         if(metrics.missing_regime_decisions!==undefined){
           const count=number(metrics.missing_regime_decisions,'HOLDOUT_MISSING_REGIME_INVALID');
           require(Number.isSafeInteger(count)&&count>=0&&Array.isArray(row.trace),'HOLDOUT_MISSING_REGIME_INVALID');
@@ -265,7 +270,9 @@ const SyntheticPreview = (() => {
           ' · net profit factor '+(m.net_profit_factor??'UNAVAILABLE')+
           ' · return on starting cash '+(m.return_over_cash??'UNAVAILABLE')+
           ' · peak gross exposure '+(m.peak_gross_exposure===undefined?'UNAVAILABLE':m.peak_gross_exposure+' '+currency)+
-          ' · missing regime decisions '+(m.missing_regime_decisions??'UNAVAILABLE')).join('\n');
+          ' · missing regime decisions '+(m.missing_regime_decisions??'UNAVAILABLE')+
+          ' · open quantity '+(m.open_quantity??'UNAVAILABLE')+' · pending orders '+(m.pending_orders??'UNAVAILABLE')+
+          (m.open_quantity!==undefined&&Number(m.open_quantity)!==0?' · net P&L includes open-position marks':'')).join('\n');
     }).join('\n\n')||'UNAVAILABLE';
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
