@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 PROTOCOL = "hope-independent-positive-proof-matrix-v1"
 REQUEST_PROTOCOL = "hope-independent-positive-proof-request-v1"
 CASE_EVIDENCE_PROTOCOL = "hope-independent-positive-case-evidence-v1"
+EXECUTION_PLAN_PROTOCOL = "hope-independent-positive-execution-plan-v1"
 DOMAIN = b"HOPE-INDEPENDENT-POSITIVE-PROOF-MATRIX-V1\x00"
 MAX_BUNDLE_BYTES = 1_048_576
 MAX_CASE_EVIDENCE_BYTES = 1_048_576
@@ -255,6 +256,55 @@ def verify_proof_request(
         raise PositiveProofError("PostgreSQL challenges must be distinct")
     return {**request, "request_sha256": expected_digest,
             "challenges": challenges, "admission_authority": False}
+
+
+def build_execution_plan(
+    request_raw: bytes,
+    *,
+    expected_request_sha256: str,
+    pinned_public_key: bytes,
+    now: datetime,
+) -> bytes:
+    """Derive the exact non-authorizing PG16/17 reviewer work inventory."""
+    request = verify_proof_request(
+        request_raw,
+        expected_request_sha256=expected_request_sha256,
+        pinned_public_key=pinned_public_key,
+        now=now,
+    )
+    core = {
+        "protocol": EXECUTION_PLAN_PROTOCOL,
+        "request_sha256": request["request_sha256"],
+        "public_key_sha256": request["public_key_sha256"],
+        "signer": request["signer"],
+        "source_commit": request["source_commit"],
+        "tested_commit": request["tested_commit"],
+        "harness_sha256": request["harness_sha256"],
+        "policy_generation": request["policy_generation"],
+        "not_after": request["not_after"],
+        "matrices": [
+            {
+                "postgres_major": major,
+                "challenge_sha256": request["challenges"][major],
+                "cases": [
+                    {
+                        "ordinal": ordinal,
+                        "requirement": requirement,
+                        "case_nonce_sha256": _case_nonce(
+                            request["challenges"][major], requirement,
+                        ),
+                    }
+                    for ordinal, requirement in enumerate(REQUIREMENTS, start=1)
+                ],
+            }
+            for major in (16, 17)
+        ],
+        "admission_authority": False,
+    }
+    return _canonical({
+        **core,
+        "execution_plan_sha256": _sha256(_canonical(core)),
+    })
 
 
 def verify_signed_matrix(

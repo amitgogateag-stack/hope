@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
 from hope.security.positive_proof_cli import main
+from hope.security.positive_proof_plan_cli import main as plan_main
 from hope.security.positive_proof_matrix import (
     CASE_EVIDENCE_PROTOCOL,
     DOMAIN,
@@ -142,6 +143,58 @@ def test_module_entrypoint_emits_canonical_non_admission_summary(tmp_path):
     assert result["matrix_complete"] is True
     assert result["admission_issued"] is False
     assert completed.stdout == canonical(result) + b"\n"
+
+
+def test_plan_cli_emits_deterministic_non_authorizing_pg16_pg17_inventory(
+    tmp_path, capsys,
+):
+    args, _ = prepare(tmp_path)
+    plan_args = args[:6]
+    assert plan_main(plan_args) == 0
+    first = capsys.readouterr()
+    assert first.err == ""
+    plan = json.loads(first.out)
+    assert plan["admission_authority"] is False
+    assert len(plan["execution_plan_sha256"]) == 64
+    assert [item["postgres_major"] for item in plan["matrices"]] == [16, 17]
+    assert all(len(item["cases"]) == 20 for item in plan["matrices"])
+    assert plan_main(plan_args) == 0
+    second = capsys.readouterr()
+    assert second.err == ""
+    assert second.out == first.out
+
+
+def test_plan_module_entrypoint_emits_canonical_inventory(tmp_path):
+    args, _ = prepare(tmp_path)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+    completed = subprocess.run(
+        [sys.executable, "-m", "hope.security.positive_proof_plan_cli", *args[:6]],
+        capture_output=True, timeout=10, check=False, env=env,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == b""
+    plan = json.loads(completed.stdout)
+    assert plan["admission_authority"] is False
+    assert sum(len(item["cases"]) for item in plan["matrices"]) == 40
+    assert completed.stdout == canonical(plan) + b"\n"
+
+
+@pytest.mark.parametrize("args", [[], ["--unknown"], ["--request"]])
+def test_plan_cli_argument_errors_use_sanitized_failure_contract(args, capsys):
+    assert plan_main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_PLAN_FAILED\n"
+
+
+def test_plan_cli_rejects_wrong_operator_request_digest(tmp_path, capsys):
+    args, _ = prepare(tmp_path)
+    plan_args = args[:6]
+    plan_args[3] = "0" * 64
+    assert plan_main(plan_args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_PLAN_FAILED\n"
 
 
 @pytest.mark.parametrize("args", [[], ["--unknown"], ["--request"]])

@@ -114,6 +114,14 @@ same fail-closed path. Any data, path, signature, freshness or contract
 failure emits only `POSITIVE_PROOF_VALIDATION_FAILED` and exits 65. Exit zero validates
 archive completeness only and must never be interpreted as PAPER admission.
 
+Before execution, `python -m hope.security.positive_proof_plan_cli` can derive one
+canonical, content-digested PG16/17 work plan from the pinned request, digest and reviewer
+public key. The plan enumerates all 20 ordered requirement/nonces per major and repeats
+the exact commits, harness, policy generation and deadline. It generates no challenge,
+holds no private key, connects to no database, executes no proof and always declares
+`admission_authority:false`. The independent reviewer must still run the pinned harness
+on its separately managed host and sign the resulting evidence matrices.
+
 ## Database privileges and COMMIT limitations
 
 Disposable CI role matrix:

@@ -15,11 +15,13 @@ import pytest
 from hope.security.positive_proof_matrix import (
     DOMAIN,
     CASE_EVIDENCE_PROTOCOL,
+    EXECUTION_PLAN_PROTOCOL,
     PROTOCOL,
     REQUEST_PROTOCOL,
     REQUIREMENTS,
     MAX_CASE_EVIDENCE_BYTES,
     PositiveProofError,
+    build_execution_plan,
     build_proof_request,
     verify_matrices_from_request,
     verify_pg16_pg17_matrices,
@@ -483,6 +485,32 @@ def test_signed_matrices_are_bound_to_exact_request_digest():
         now=NOW,
     )["verification_input_sha256"]
     assert result["admission_issued"] is False
+
+
+def test_execution_plan_is_exact_deterministic_non_authorizing_inventory():
+    raw = request_bytes()
+    plan_raw = build_execution_plan(
+        raw, expected_request_sha256=hashlib.sha256(raw).hexdigest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    plan = json.loads(plan_raw)
+    assert canonical(plan) == plan_raw
+    assert plan["protocol"] == EXECUTION_PLAN_PROTOCOL
+    assert plan["request_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert plan["admission_authority"] is False
+    assert [item["postgres_major"] for item in plan["matrices"]] == [16, 17]
+    for major, matrix in zip((16, 17), plan["matrices"], strict=True):
+        assert len(matrix["cases"]) == len(REQUIREMENTS)
+        assert [case["ordinal"] for case in matrix["cases"]] == list(range(1, 21))
+        assert [case["requirement"] for case in matrix["cases"]] == list(REQUIREMENTS)
+        assert len({case["case_nonce_sha256"] for case in matrix["cases"]}) == 20
+        assert matrix["challenge_sha256"] == ("1" if major == 16 else "2") * 64
+    digest = plan.pop("execution_plan_sha256")
+    assert digest == hashlib.sha256(canonical(plan)).hexdigest()
+    assert plan_raw == build_execution_plan(
+        raw, expected_request_sha256=hashlib.sha256(raw).hexdigest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
 
 
 def test_dual_matrix_rejects_reused_transcript_across_postgres_majors():
