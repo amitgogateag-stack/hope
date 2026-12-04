@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Iterable
 from uuid import UUID, NAMESPACE_URL, uuid5
@@ -78,7 +78,7 @@ def replay_rejected_entry_acceptance(
         raise ValueError("COUNTERFACTUAL_SOURCE_RISK_SIGNAL_MISMATCH")
     if source_decision.result.intent is not None or source_decision.result.order_id is not None:
         raise ValueError("COUNTERFACTUAL_SOURCE_DECISION_WAS_EXECUTABLE")
-    if source_decision.decision_time != signal.decision_time:
+    if source_decision.decision_time.astimezone(UTC) != signal.decision_time.astimezone(UTC):
         raise ValueError("COUNTERFACTUAL_SOURCE_DECISION_TIME_MISMATCH")
     if initial_cash <= 0:
         raise ValueError("COUNTERFACTUAL_INITIAL_CASH_MUST_BE_POSITIVE")
@@ -89,15 +89,20 @@ def replay_rejected_entry_acceptance(
     if provenance.environment is not Environment.BACKTEST:
         raise ValueError("COUNTERFACTUAL_PROVENANCE_ENVIRONMENT_MUST_BE_BACKTEST")
 
-    horizon = signal.decision_time + policy.holding_period
+    horizon_instant = signal.decision_time.astimezone(UTC) + policy.holding_period
+    horizon = horizon_instant.astimezone(signal.decision_time.tzinfo)
     source_bars = tuple(bars)
     bounded_bars = tuple(
         bar
         for bar in source_bars
-        if bar.event_time <= horizon and bar.available_time <= horizon
+        if all(
+            timestamp.astimezone(UTC) <= horizon_instant
+            for timestamp in (bar.event_time, bar.available_time, bar.ingestion_time, bar.effective_time)
+            if timestamp is not None
+        )
     )
     if not any(
-        bar.event_time == signal.decision_time
+        bar.event_time.astimezone(UTC) == signal.decision_time.astimezone(UTC)
         and bar.instrument_id == str(signal.instrument_id)
         for bar in bounded_bars
     ):
@@ -109,7 +114,7 @@ def replay_rejected_entry_acceptance(
     )
 
     def strategy(context):
-        if context.as_of == counterfactual_signal.decision_time:
+        if context.as_of.astimezone(UTC) == counterfactual_signal.decision_time.astimezone(UTC):
             return counterfactual_signal
         return None
 
@@ -182,7 +187,7 @@ def _mark_replay_to_horizon(
         raise ValueError("COUNTERFACTUAL_HORIZON_MARK_REQUIRED")
     mark_bar = max(
         visible_marks,
-        key=lambda bar: (bar.event_time, bar.available_time, bar.ingestion_time),
+        key=lambda bar: (bar.event_time.astimezone(UTC), bar.available_time.astimezone(UTC), bar.ingestion_time.astimezone(UTC)),
     )
 
     ledger = PortfolioLedger(initial_cash)
