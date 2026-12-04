@@ -46,10 +46,33 @@ def _read_fd(fd: int, maximum: int) -> bytes:
     return value
 
 
+def _open_no_symlink_components(path: Path, final_flags: int) -> int:
+    """Open a path through pinned descriptors without following any component."""
+    parts = path.parts
+    if not parts or any(part in {".", ".."} for part in parts):
+        raise PositiveProofError("invalid evidence path")
+    absolute = path.is_absolute()
+    components = parts[1:] if absolute else parts
+    if not components:
+        raise PositiveProofError("invalid evidence path")
+    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory_fd = os.open(os.sep if absolute else ".", directory_flags)
+    try:
+        for component in components[:-1]:
+            next_fd = os.open(component, directory_flags, dir_fd=directory_fd)
+            previous_fd = directory_fd
+            directory_fd = next_fd
+            os.close(previous_fd)
+        return os.open(
+            components[-1], final_flags | os.O_NOFOLLOW, dir_fd=directory_fd,
+        )
+    finally:
+        os.close(directory_fd)
+
+
 def _read_regular(path: Path, maximum: int) -> bytes:
     flags = os.O_RDONLY | os.O_CLOEXEC
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags | nofollow)
+    fd = _open_no_symlink_components(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise PositiveProofError("evidence path is not a regular file")
@@ -59,9 +82,8 @@ def _read_regular(path: Path, maximum: int) -> bytes:
 
 
 def _read_evidence_directory(path: Path) -> dict[str, bytes]:
-    flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_DIRECTORY", 0)
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory_fd = os.open(path, flags | nofollow)
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY
+    directory_fd = _open_no_symlink_components(path, flags)
     try:
         if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
             raise PositiveProofError("evidence path is not a directory")
@@ -72,7 +94,10 @@ def _read_evidence_directory(path: Path) -> dict[str, bytes]:
         for name in names:
             if _DIGEST_FILE.fullmatch(name) is None:
                 raise PositiveProofError("invalid evidence artifact filename")
-            fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | nofollow, dir_fd=directory_fd)
+            fd = os.open(
+                name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                dir_fd=directory_fd,
+            )
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise PositiveProofError("evidence artifact is not a regular file")

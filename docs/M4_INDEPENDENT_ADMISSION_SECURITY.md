@@ -101,10 +101,12 @@ Operator custody sequence (not yet production-qualified):
 
 On the independent Linux verifier, `python -m hope.security.positive_proof_cli` reads the
 pinned request/digest, raw reviewer public key, two signed matrices and two 20-file
-evidence directories. Files and directories are opened read-only with POSIX no-follow
-semantics, regular-file checks and bounded reads; evidence names must be lowercase
-SHA-256 plus `.json`, with exactly 20 entries per major. Success prints one canonical
-summary with `admission_issued:false` and a reproducible `verification_input_sha256`
+evidence directories. Every path component is traversed through pinned read-only POSIX
+directory descriptors with no-follow semantics; parent traversal, intermediate and final
+symlinks are rejected. Regular-file checks and bounded reads apply; evidence names must
+be lowercase SHA-256 plus `.json`, with exactly 20 entries per major. Success prints one
+canonical summary with `admission_issued:false` and a reproducible
+`verification_input_sha256`
 over the request, public key, both signed matrices and both exact artifact-digest sets.
 The directory inventory is re-read after bounded file loading to reject concurrent name
 changes. Missing/unknown arguments and unavailable POSIX no-follow primitives use the

@@ -181,7 +181,8 @@ def test_cli_rejects_directory_inventory_race(tmp_path, capsys, monkeypatch):
 
 @pytest.mark.parametrize("fault", [
     "wrong-request-digest", "missing-artifact", "extra-file", "bad-filename",
-    "tampered-artifact", "symlink-artifact", "symlink-request", "wrong-key-size",
+    "tampered-artifact", "symlink-artifact", "symlink-request",
+    "symlink-request-parent", "parent-traversal", "wrong-key-size",
 ])
 def test_cli_fails_closed_with_sanitized_output(tmp_path, capsys, fault):
     args, evidence_dirs = prepare(tmp_path)
@@ -201,6 +202,14 @@ def test_cli_fails_closed_with_sanitized_output(tmp_path, capsys, fault):
     elif fault == "symlink-request":
         request = Path(args[1]); data = tmp_path / "request-target"; data.write_bytes(request.read_bytes())
         request.unlink(); request.symlink_to(data)
+    elif fault == "symlink-request-parent":
+        request = Path(args[1]); real = tmp_path / "real"; real.mkdir()
+        moved = real / request.name; request.rename(moved)
+        link = tmp_path / "linked"; link.symlink_to(real, target_is_directory=True)
+        args[1] = str(link / request.name)
+    elif fault == "parent-traversal":
+        request = Path(args[1]); child = tmp_path / "child"; child.mkdir()
+        args[1] = str(child / ".." / request.name)
     else:
         Path(args[5]).write_bytes(b"short")
     assert main(args) == 65
