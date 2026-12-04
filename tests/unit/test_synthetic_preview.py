@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -5,6 +6,7 @@ from synthetic_receipt_bundle import verify_and_manifest
 from test_synthetic_receipt_bundle import SOURCE, TESTED, _bundle
 
 from hope.api.synthetic_preview import build_preview
+from hope.application.experiments.regime_hypotheses import ResearchHypothesis
 
 
 def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_path):
@@ -28,8 +30,6 @@ def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_pat
     assert not (tmp_path / "bad").exists()
 
 def test_preview_binds_both_regime_receipts_without_rewriting_base_bundle(tmp_path):
-    import hashlib
-
     original = tmp_path / "receipts"
     original.mkdir()
     _bundle(original)
@@ -66,3 +66,31 @@ def test_preview_binds_both_regime_receipts_without_rewriting_base_bundle(tmp_pa
         build_preview(original, tmp_path / "wrong-major", source=SOURCE, tested=TESTED,
                       regime_directory=directory, postgres_major=17)
     assert not (tmp_path / "wrong-major").exists()
+
+
+def test_preview_refuses_missing_regime_observations_outside_the_holdout_fold(tmp_path):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    holdouts = tmp_path / "holdouts"
+    holdouts.mkdir()
+    start = "2026-10-12T10:00:00+00:00"
+    finish = "2026-10-12T11:00:00+00:00"
+    for market in ("INDIA", "USA"):
+        for hypothesis in ResearchHypothesis:
+            evidence = json.dumps({
+                "schema": "hope.research.synthetic-hypothesis-evidence.v1",
+                "market": market, "hypothesis": hypothesis.value,
+                "folds": [{"start": start, "end": finish, "measurements": {"missing_regime_decisions": "1"},
+                           "trace": [{"at": finish if market == "INDIA" else start,
+                                      "reason": "REGIME_DECISION_UNAVAILABLE", "input_sha256": None}]}],
+            })
+            receipt = {"source_commit": SOURCE, "tested_commit": TESTED, "evidence": evidence,
+                       "sha256": hashlib.sha256(evidence.encode()).hexdigest()}
+            (holdouts / f"SYNTHETIC_HOLDOUT_{market}_{hypothesis.value}.json").write_text(json.dumps(receipt))
+
+    output = tmp_path / "preview"
+    with pytest.raises(ValueError, match="HOLDOUT_MISSING_REGIME_INVALID"):
+        build_preview(original, output, source=SOURCE, tested=TESTED, holdout_directory=holdouts)
+    assert not output.exists()

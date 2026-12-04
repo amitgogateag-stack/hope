@@ -174,7 +174,10 @@ const SyntheticPreview = (() => {
           const observations=row.trace.filter(entry=>entry?.reason==='REGIME_DECISION_UNAVAILABLE');
           const times=observations.map(entry=>entry.at);
           require(count===times.length&&new Set(times).size===count&&
-            observations.every(entry=>entry.input_sha256===null&&Number.isFinite(stamp(entry.at))),
+            observations.every(entry=>{
+              const decisionAt=stamp(entry.at);
+              return entry.input_sha256===null&&decisionAt>=start&&decisionAt<finish;
+            }),
             'HOLDOUT_MISSING_REGIME_INVALID');
         }
         const [gross,net,commission]=[metrics.gross_pnl,metrics.net_pnl,metrics.commissions].map(Number);
