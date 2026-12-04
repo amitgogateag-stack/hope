@@ -24,6 +24,7 @@ from hope.security.positive_proof_matrix import (
     build_execution_plan,
     build_proof_request,
     verify_matrices_from_request,
+    verify_execution_plan,
     verify_pg16_pg17_matrices,
     verify_proof_request,
     verify_signed_matrix,
@@ -535,6 +536,77 @@ def test_execution_plan_is_exact_deterministic_non_authorizing_inventory():
         raw, expected_request_sha256=hashlib.sha256(raw).hexdigest(),
         pinned_public_key=PUBLIC, now=NOW,
     )
+
+
+def test_execution_plan_verifier_recomputes_exact_non_authorizing_inventory():
+    raw = request_bytes()
+    plan_raw = build_execution_plan(
+        raw, expected_request_sha256=request_digest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    result = verify_execution_plan(
+        plan_raw, raw, expected_request_sha256=request_digest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    assert result == {
+        "protocol": EXECUTION_PLAN_PROTOCOL,
+        "plan_complete": True,
+        "request_sha256": request_digest(),
+        "execution_plan_sha256": execution_plan_digest(),
+        "public_key_sha256": hashlib.sha256(PUBLIC).hexdigest(),
+        "source_commit": SOURCE,
+        "tested_commit": TESTED,
+        "harness_sha256": HARNESS,
+        "policy_generation": 7,
+        "postgres_majors": [16, 17],
+        "requirement_count": 40,
+        "admission_authority": False,
+        "admission_issued": False,
+    }
+
+
+@pytest.mark.parametrize("mutation", ["digest", "case_order", "extra_field", "newline"])
+def test_execution_plan_verifier_rejects_any_plan_mutation(mutation):
+    raw = request_bytes()
+    plan_raw = build_execution_plan(
+        raw, expected_request_sha256=request_digest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    plan = json.loads(plan_raw)
+    if mutation == "digest":
+        plan["execution_plan_sha256"] = "0" * 64
+        changed = canonical(plan)
+    elif mutation == "case_order":
+        plan["matrices"][0]["cases"].reverse()
+        changed = canonical(plan)
+    elif mutation == "extra_field":
+        plan["untrusted"] = True
+        changed = canonical(plan)
+    else:
+        changed = plan_raw + b"\n"
+    with pytest.raises(PositiveProofError, match="does not match pinned request"):
+        verify_execution_plan(
+            changed, raw, expected_request_sha256=request_digest(),
+            pinned_public_key=PUBLIC, now=NOW,
+        )
+
+
+def test_execution_plan_verifier_rejects_expired_request_and_wrong_key():
+    raw = request_bytes()
+    plan_raw = build_execution_plan(
+        raw, expected_request_sha256=request_digest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    with pytest.raises(PositiveProofError, match="expired or invalid proof request"):
+        verify_execution_plan(
+            plan_raw, raw, expected_request_sha256=request_digest(),
+            pinned_public_key=PUBLIC, now=datetime(2026, 12, 4, 8, 16, tzinfo=timezone.utc),
+        )
+    with pytest.raises(PositiveProofError, match="public key fingerprint mismatch"):
+        verify_execution_plan(
+            plan_raw, raw, expected_request_sha256=request_digest(),
+            pinned_public_key=b"z" * 32, now=NOW,
+        )
 
 
 def test_dual_matrix_rejects_reused_transcript_across_postgres_majors():

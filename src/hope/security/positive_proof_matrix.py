@@ -307,6 +307,47 @@ def build_execution_plan(
     })
 
 
+def verify_execution_plan(
+    plan_raw: bytes,
+    request_raw: bytes,
+    *,
+    expected_request_sha256: str,
+    pinned_public_key: bytes,
+    now: datetime,
+) -> dict[str, Any]:
+    """Verify an external work plan against the exact pinned request and key.
+
+    The plan is an inventory only.  Successful validation does not execute a proof,
+    attest an observation, verify a matrix signature, or grant admission authority.
+    """
+    if type(plan_raw) is not bytes or not plan_raw or len(plan_raw) > MAX_BUNDLE_BYTES:
+        raise PositiveProofError("invalid execution plan size")
+    expected = build_execution_plan(
+        request_raw,
+        expected_request_sha256=expected_request_sha256,
+        pinned_public_key=pinned_public_key,
+        now=now,
+    )
+    if plan_raw != expected:
+        raise PositiveProofError("execution plan does not match pinned request")
+    plan = json.loads(expected)
+    return {
+        "protocol": EXECUTION_PLAN_PROTOCOL,
+        "plan_complete": True,
+        "request_sha256": plan["request_sha256"],
+        "execution_plan_sha256": plan["execution_plan_sha256"],
+        "public_key_sha256": plan["public_key_sha256"],
+        "source_commit": plan["source_commit"],
+        "tested_commit": plan["tested_commit"],
+        "harness_sha256": plan["harness_sha256"],
+        "policy_generation": plan["policy_generation"],
+        "postgres_majors": [16, 17],
+        "requirement_count": 2 * len(REQUIREMENTS),
+        "admission_authority": False,
+        "admission_issued": False,
+    }
+
+
 def verify_signed_matrix(
     raw: bytes,
     *,

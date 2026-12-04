@@ -124,6 +124,16 @@ on its separately managed host and sign the resulting evidence matrices. Each ma
 must repeat the exact execution-plan digest; missing or substituted plan bindings fail
 before a complete PG16/17 pair can be reported.
 
+The reviewer can validate a received plan before execution with
+`python -m hope.security.positive_proof_plan_verify_cli --request REQUEST
+--request-sha256 DIGEST --public-key REVIEWER_PUB --plan PLAN`. The verifier traverses
+every path with the same POSIX component-wise no-follow and bounded-read contract as the
+archive verifier, recomputes the entire canonical plan from the operator-pinned request
+and key, and requires byte-for-byte equality. Reordered cases, altered fields or digests,
+non-canonical encoding, stale requests and unsafe paths fail with one sanitized error.
+Exit zero reports only a matching work inventory with `admission_issued:false`; it does
+not execute or attest any proof and does not grant admission authority.
+
 ## Database privileges and COMMIT limitations
 
 Disposable CI role matrix:

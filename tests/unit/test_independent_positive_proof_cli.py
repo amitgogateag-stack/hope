@@ -16,6 +16,7 @@ import pytest
 
 from hope.security.positive_proof_cli import main
 from hope.security.positive_proof_plan_cli import main as plan_main
+from hope.security.positive_proof_plan_verify_cli import main as plan_verify_main
 from hope.security.positive_proof_matrix import (
     CASE_EVIDENCE_PROTOCOL,
     DOMAIN,
@@ -123,6 +124,18 @@ def prepare(tmp_path: Path) -> tuple[list[str], dict[int, Path]]:
     return args, evidence_dirs
 
 
+def prepare_plan_verifier(tmp_path: Path, args: list[str]) -> list[str]:
+    request_path = Path(args[1])
+    public_key_path = Path(args[5])
+    plan = build_execution_plan(
+        request_path.read_bytes(), expected_request_sha256=args[3],
+        pinned_public_key=public_key_path.read_bytes(), now=datetime.now(timezone.utc),
+    )
+    plan_path = tmp_path / "execution-plan.json"
+    plan_path.write_bytes(plan)
+    return [*args[:6], "--plan", str(plan_path)]
+
+
 def test_cli_validates_complete_archive_without_admission(tmp_path, capsys):
     args, _ = prepare(tmp_path)
     assert main(args) == 0
@@ -201,6 +214,68 @@ def test_plan_cli_rejects_wrong_operator_request_digest(tmp_path, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "POSITIVE_PROOF_PLAN_FAILED\n"
+
+
+def test_plan_verifier_cli_accepts_only_exact_non_authorizing_plan(tmp_path, capsys):
+    args, _ = prepare(tmp_path)
+    verify_args = prepare_plan_verifier(tmp_path, args)
+    assert plan_verify_main(verify_args) == 0
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["plan_complete"] is True
+    assert result["postgres_majors"] == [16, 17]
+    assert result["requirement_count"] == 40
+    assert result["admission_authority"] is False
+    assert result["admission_issued"] is False
+    assert captured.out == canonical(result).decode("ascii") + "\n"
+    assert captured.err == ""
+
+
+def test_plan_verifier_module_entrypoint_emits_canonical_summary(tmp_path):
+    args, _ = prepare(tmp_path)
+    verify_args = prepare_plan_verifier(tmp_path, args)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+    completed = subprocess.run(
+        [sys.executable, "-m", "hope.security.positive_proof_plan_verify_cli",
+         *verify_args],
+        capture_output=True, timeout=10, check=False, env=env,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == b""
+    result = json.loads(completed.stdout)
+    assert result["plan_complete"] is True
+    assert completed.stdout == canonical(result) + b"\n"
+
+
+@pytest.mark.parametrize("args", [[], ["--unknown"], ["--plan"]])
+def test_plan_verifier_argument_errors_use_sanitized_failure_contract(args, capsys):
+    assert plan_verify_main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_PLAN_VALIDATION_FAILED\n"
+
+
+def test_plan_verifier_rejects_mutated_plan_and_symlink(tmp_path, capsys):
+    args, _ = prepare(tmp_path)
+    verify_args = prepare_plan_verifier(tmp_path, args)
+    plan_path = Path(verify_args[-1])
+    plan_path.write_bytes(plan_path.read_bytes() + b"\n")
+    assert plan_verify_main(verify_args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_PLAN_VALIDATION_FAILED\n"
+
+    plan_path.unlink()
+    real_plan = tmp_path / "real-plan.json"
+    real_plan.write_bytes(build_execution_plan(
+        Path(args[1]).read_bytes(), expected_request_sha256=args[3],
+        pinned_public_key=Path(args[5]).read_bytes(), now=datetime.now(timezone.utc),
+    ))
+    plan_path.symlink_to(real_plan)
+    assert plan_verify_main(verify_args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_PLAN_VALIDATION_FAILED\n"
 
 
 @pytest.mark.parametrize("args", [[], ["--unknown"], ["--request"]])
