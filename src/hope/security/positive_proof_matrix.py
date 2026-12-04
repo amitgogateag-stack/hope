@@ -66,8 +66,10 @@ _PAYLOAD_KEYS = {
 _CASE_KEYS = {"requirement", "status", "evidence_sha256", "case_nonce_sha256"}
 _CASE_EVIDENCE_KEYS = {
     "protocol", "requirement", "result", "postgres_major", "request_sha256",
-    "challenge_sha256", "case_nonce_sha256", "source_commit", "tested_commit",
-    "harness_sha256", "policy_generation", "observed_at", "transcript_sha256",
+    "execution_plan_sha256", "challenge_sha256", "case_nonce_sha256",
+    "source_commit", "tested_commit", "harness_sha256", "observer_host_sha256",
+    "database_cluster_sha256", "policy_generation", "observed_at",
+    "transcript_sha256",
 }
 _REQUEST_KEYS = {
     "protocol", "signer", "public_key_sha256", "source_commit",
@@ -551,11 +553,14 @@ def verify_signed_matrix(
             raise PositiveProofError("case evidence PostgreSQL binding mismatch")
         expected_bindings = {
             "request_sha256": request_digest,
+            "execution_plan_sha256": plan_digest,
             "challenge_sha256": challenge,
             "case_nonce_sha256": signed_case["case_nonce_sha256"],
             "source_commit": source,
             "tested_commit": tested,
             "harness_sha256": harness,
+            "observer_host_sha256": observer_host,
+            "database_cluster_sha256": database_cluster,
             "policy_generation": expected_policy_generation,
         }
         if any(case_artifact[field] != value for field, value in expected_bindings.items()):
