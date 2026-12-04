@@ -22,3 +22,9 @@ evidence means the clean-window acceptance check fails. Omitting it,
 changing it, or recreating the control database makes `runtime_acceptance`
 fail closed. A PASS is synthetic-runtime evidence only; it never authorizes
 operational PAPER or LIVE activity.
+
+The report includes `refresh_service_resources` from systemd completion records
+matched to successful publications in the same slot. It lists CPU time and peak
+memory coverage separately because some journals omit one of the fields. These
+measurements cover the refresh unit. PostgreSQL and disk use are measured
+separately. Resource coverage does not change clean-window acceptance.

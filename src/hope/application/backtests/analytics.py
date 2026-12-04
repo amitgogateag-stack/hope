@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC
 from decimal import Decimal
 from math import sqrt
 from typing import Sequence
@@ -58,7 +59,7 @@ def calculate_metrics(
     if not valuations:
         raise ValueError("VALUATIONS_REQUIRED")
     for previous, current in zip(valuations, valuations[1:]):
-        if current.as_of < previous.as_of:
+        if current.as_of.astimezone(UTC) < previous.as_of.astimezone(UTC):
             raise ValueError("VALUATIONS_MUST_BE_NON_DECREASING")
 
     initial = valuations[0].equity

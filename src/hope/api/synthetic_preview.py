@@ -7,10 +7,101 @@ import hashlib
 import json
 import runpy
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
+from hope.api.dashboard_regimes import verified_synthetic_regimes
+from hope.api.snapshot_contract import strict_json
+from hope.application.experiments.regime_hypotheses import ResearchHypothesis
 
-def build_preview(directory: Path, output: Path, *, source: str, tested: str) -> dict:
+
+def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_major: int) -> dict:
+    markets = ("INDIA", "USA")
+    names = {f"SYNTHETIC_REGIME_{market}.json" for market in markets}
+    if {path.name for path in directory.iterdir()} != names:
+        raise ValueError("REGIME_RECEIPT_SET_MISMATCH")
+    fields = {"schema", "market", "source_commit", "tested_commit", "postgres_major", "generated_at", "projection"}
+    evidence = {}
+    for market in markets:
+        with (directory / f"SYNTHETIC_REGIME_{market}.json").open("rb") as stream:
+            raw = stream.read(16385)
+        if len(raw) > 16384:
+            raise ValueError("REGIME_RECEIPT_TOO_LARGE")
+        receipt = strict_json(raw)
+        if (not isinstance(receipt, dict) or set(receipt) != fields
+                or receipt["schema"] != "hope.synthetic-regime-receipt.v1"
+                or receipt["market"] != market or receipt["source_commit"] != source
+                or receipt["tested_commit"] != tested or type(receipt["postgres_major"]) is not int
+                or receipt["postgres_major"] != postgres_major):
+            raise ValueError("REGIME_RECEIPT_IDENTITY_MISMATCH")
+        generated = datetime.fromisoformat(receipt["generated_at"])
+        if generated.utcoffset() is None:
+            raise ValueError("REGIME_RECEIPT_TIME_INVALID")
+        projection = verified_synthetic_regimes(receipt["projection"], generated=generated, observed_at=generated)
+        if (projection != receipt["projection"] or not projection["markets"][market]["history"]
+                or any(projection["markets"][other]["history"] for other in markets if other != market)):
+            raise ValueError("REGIME_RECEIPT_PROJECTION_MISMATCH")
+        evidence[market] = {"sha256": hashlib.sha256(raw).hexdigest(), "receipt": raw.decode("utf-8")}
+    return evidence
+
+
+def _holdout_evidence(directory: Path, *, source: str, tested: str) -> dict:
+    markets = ("INDIA", "USA")
+    filenames = {
+        (market, item.value): f"SYNTHETIC_HOLDOUT_{market}_{item.value}.json"
+        for market in markets for item in ResearchHypothesis
+    }
+    if {path.name for path in directory.iterdir()} != set(filenames.values()):
+        raise ValueError("HOLDOUT_RECEIPT_SET_MISMATCH")
+    studies: dict[str, dict] = {market: {} for market in markets}
+    for (market, hypothesis), name in filenames.items():
+        with (directory / name).open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("HOLDOUT_RECEIPT_TOO_LARGE")
+        receipt = strict_json(raw)
+        if (not isinstance(receipt, dict)
+                or set(receipt) != {"source_commit", "tested_commit", "evidence", "sha256"}
+                or receipt["source_commit"] != source or receipt["tested_commit"] != tested
+                or not isinstance(receipt["evidence"], str)
+                or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
+            raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
+        study = strict_json(receipt["evidence"].encode())
+        if (not isinstance(study, dict) or study.get("market") != market
+                or study.get("hypothesis") != hypothesis
+                or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
+            raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
+        _verify_missing_regime_windows(study.get("folds"))
+        studies[market][hypothesis] = receipt
+    return studies
+
+
+def _verify_missing_regime_windows(folds: object) -> None:
+    if not isinstance(folds, list):
+        raise ValueError("HOLDOUT_WINDOW_INVALID")
+    for fold in folds:
+        if not isinstance(fold, dict):
+            raise ValueError("HOLDOUT_WINDOW_INVALID")
+        trace = fold.get("trace", [])
+        if not isinstance(trace, list):
+            raise ValueError("HOLDOUT_MISSING_REGIME_INVALID")
+        for entry in trace:
+            if not isinstance(entry, dict) or entry.get("reason") != "REGIME_DECISION_UNAVAILABLE":
+                continue
+            try:
+                start = datetime.fromisoformat(fold["start"])
+                end = datetime.fromisoformat(fold["end"])
+                decision = datetime.fromisoformat(entry["at"])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError("HOLDOUT_MISSING_REGIME_INVALID") from error
+            if (any(value.utcoffset() is None for value in (start, end, decision))
+                    or not start <= decision < end):
+                raise ValueError("HOLDOUT_MISSING_REGIME_INVALID")
+
+
+def build_preview(directory: Path, output: Path, *, source: str, tested: str,
+                  regime_directory: Path | None = None, postgres_major: int | None = None,
+                  holdout_directory: Path | None = None) -> dict:
     root = Path(__file__).resolve().parents[3]
     verifier = runpy.run_path(str(root / "tests/synthetic_receipt_bundle.py"))
     names = verifier["EXPECTED_RECEIPTS"]
@@ -37,6 +128,14 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str) ->
         "manifest": raw_manifest.decode(),
         "receipts": {name: (directory / name).read_text() for name in sorted(names)},
     }
+    if regime_directory is not None:
+        if postgres_major not in (16, 17):
+            raise ValueError("REGIME_RECEIPT_POSTGRES_MAJOR_REQUIRED")
+        evidence["regime_evidence"] = _regime_evidence(
+            regime_directory, source=source, tested=tested, postgres_major=postgres_major,
+        )
+    if holdout_directory is not None:
+        evidence["holdout_evidence"] = _holdout_evidence(holdout_directory, source=source, tested=tested)
     payload = (
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()
@@ -64,11 +163,16 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--source", required=True)
     parser.add_argument("--tested", required=True)
+    parser.add_argument("--regime-directory", type=Path)
+    parser.add_argument("--holdout-directory", type=Path)
+    parser.add_argument("--postgres-major", type=int, choices=(16, 17))
     args = parser.parse_args()
     print(
         json.dumps(
             build_preview(
-                args.directory, args.output, source=args.source, tested=args.tested
+                args.directory, args.output, source=args.source, tested=args.tested,
+                regime_directory=args.regime_directory, postgres_major=args.postgres_major,
+                holdout_directory=args.holdout_directory,
             )
         )
     )

@@ -18,6 +18,8 @@ from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from hope.api.dashboard_m2_snapshot import readers as m2_readers
+from hope.api.dashboard_regimes import synthetic_regime_projection, verified_synthetic_regimes
+from hope.application.experiments.market_regime import RegimeDecision
 from hope.api.dashboard_projection import (
     EXPERIMENT_STATES,
     MARKET_DATA_UNAVAILABLE_REASONS,
@@ -70,6 +72,7 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
         .all()
     )
     observed_at = generated.astimezone(UTC)
+    retention_deadline: datetime | None = None
     for dataset in datasets:
         manifest = dataset["manifest"]
         if dataset["immutable"] is not True or dataset["vintage_label"] != "sealed":
@@ -105,10 +108,20 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
                 authorization.authorize(evidence, evaluated_at=observed_at)
             except (TypeError, ValueError):
                 return unavailable("PROVIDER_AUTHORIZATION_INVALID")
+            if retention_deadline is None or authorization.retain_until < retention_deadline:
+                retention_deadline = authorization.retain_until
 
     total, event, available = connection.execute(
         text("SELECT count(*), max(event_time), max(available_time) FROM market_bars")
     ).one()
+    if retention_deadline is not None:
+        # CURRENT_TIMESTAMP stays fixed during the snapshot transaction.
+        # Recheck the real database clock before exposing licensed metadata.
+        checked_at = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+        if not isinstance(checked_at, datetime) or checked_at.utcoffset() is None or checked_at < observed_at:
+            return unavailable("PROVIDER_AUTHORIZATION_INVALID")
+        if checked_at >= retention_deadline:
+            return unavailable("PROVIDER_RETENTION_EXPIRED")
     if any(
         value is not None
         and isinstance(value, datetime)
@@ -117,12 +130,15 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
         for value in (event, available)
     ):
         return unavailable("FUTURE_MARKET_TIMESTAMP")
-    return {
+    projection = {
         "bar_count": total,
         "latest_event_at": event.isoformat() if event else None,
         "latest_available_at": available.isoformat() if available else None,
         "freshness_policy": "UNKNOWN",
     }
+    if retention_deadline is not None:
+        projection["display_valid_until"] = retention_deadline.isoformat()
+    return projection
 
 
 def _optional_projections(connection: Connection, generated: datetime) -> dict:
@@ -179,9 +195,9 @@ def _optional_projections(connection: Connection, generated: datetime) -> dict:
         "experiments": research_experiments,
         "decisions": decisions,
         "paper_activity": paper_activity,
-        "market_data": lambda: _market_data_projection(connection, generated),
     }
     readers.update(m2_readers(connection, generated))
+    readers["market_data"] = lambda: _market_data_projection(connection, generated)
     result = {"portfolio": {"status": "UNAVAILABLE"}}
     for name, reader in readers.items():
         try:
@@ -204,6 +220,7 @@ def build_dashboard_snapshot(
     deployed_commit: str | None = None,
     data_classification: str | None = None,
     expected_database: str | None = None,
+    synthetic_regimes: tuple[RegimeDecision, ...] = (),
 ) -> dict[str, object]:
     """Read a transactionally consistent snapshot; fail closed on missing state."""
     # The first SQL statement establishes a read-only repeatable-read snapshot.
@@ -218,6 +235,8 @@ def build_dashboard_snapshot(
         raise ValueError("HOPE_DASHBOARD_PROVENANCE_INCOMPLETE")
     if data_classification not in {None, "DISPOSABLE_LAB", "PRODUCTION_READ_ONLY"}:
         raise ValueError("HOPE_DASHBOARD_DATA_CLASSIFICATION_INVALID")
+    if synthetic_regimes and data_classification != "DISPOSABLE_LAB":
+        raise ValueError("HOPE_DASHBOARD_REGIME_SYNTHETIC_PROVENANCE_REQUIRED")
     if expected_database is not None and (
         not isinstance(expected_database, str)
         or not re.fullmatch(r"[A-Za-z0-9_]{1,63}", expected_database)
@@ -323,6 +342,10 @@ def build_dashboard_snapshot(
     }
     if provenance is not None:
         snapshot["provenance"] = provenance
+    if synthetic_regimes:
+        snapshot["regime_research"] = verified_synthetic_regimes(
+            synthetic_regime_projection(synthetic_regimes), generated=timestamp, observed_at=timestamp,
+        )
     return snapshot
 
 

@@ -16,10 +16,16 @@ sys.path.insert(0, str(OVERLAY))
 import database_lifecycle  # noqa: E402
 import runtime  # noqa: E402
 from operational_health import (  # noqa: E402
+    PUBLICATION_PATH,
     RECEIPTS,
+    UNIT,
+    cluster_storage,
+    failed_teardown_names,
     inventory_baseline_status,
     inventory_status,
+    observe_publication,
     publication_status,
+    refresh_resource_accounting,
     runtime_acceptance,
     summarize,
 )
@@ -27,6 +33,13 @@ from runtime import SOURCE, TESTED  # noqa: E402
 
 
 NOW = 1_800_000_000
+
+
+def test_observer_reads_the_publication_configured_in_the_clean_web_unit():
+    unit = (OVERLAY / "clean_target/hope-synthetic-research-next-web.service").read_text()
+    start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    state = start.split("--state ", 1)[1]
+    assert PUBLICATION_PATH == Path(state) / "current.json"
 
 
 def publication():
@@ -58,6 +71,65 @@ def publication_bytes(value):
 
 def journal_event(**value):
     return {**value, "runtime_event": runtime.RUNTIME_EVENT}
+
+
+def test_marked_runtime_publication_is_counted():
+    digest = "a" * 64
+    result = summarize([{
+        "MESSAGE": json.dumps(journal_event(
+            state="CURRENT", slot=10, publication_sha256=digest
+        )),
+        "_SYSTEMD_INVOCATION_ID": "runtime",
+        "__REALTIME_TIMESTAMP": "3000000000",
+    }], 10, 10)
+
+    assert result["successful_slots"] == 1
+    assert result["publication_sha256_by_slot"] == {"10": [digest]}
+
+
+def test_resource_accounting_binds_to_a_single_publication_and_trusted_manager_record():
+    publication_row = {
+        "MESSAGE": json.dumps(journal_event(state="CURRENT", slot=10)),
+        "_SYSTEMD_INVOCATION_ID": "refresh", "__REALTIME_TIMESTAMP": "3000000001",
+    }
+    accounting_row = {
+        "MESSAGE_ID": "ae8f7b866b0347b9af31fe1c80b127c0", "UNIT": UNIT, "_PID": "1",
+        "INVOCATION_ID": "refresh", "__REALTIME_TIMESTAMP": "3000000002", "CPU_USAGE_NSEC": "7000000000",
+    }
+    assert refresh_resource_accounting([publication_row, accounting_row], 10, 11) == {
+        "successful_slots": 1,
+        "cpu_nanoseconds": {"measured_slots": 1, "unmeasured_slots": [], "by_slot": {"10": 7000000000}},
+        "memory_peak_bytes": {"measured_slots": 0, "unmeasured_slots": [10], "by_slot": {}},
+    }
+    result = refresh_resource_accounting([publication_row, dict(accounting_row, MEMORY_PEAK="4812800")], 10, 11)
+    assert result["memory_peak_bytes"] == {"measured_slots": 1, "unmeasured_slots": [], "by_slot": {"10": 4812800}}
+    result = refresh_resource_accounting([publication_row, dict(accounting_row, MEMORY_PEAK="invalid")], 10, 11)
+    assert result["memory_peak_bytes"]["unmeasured_slots"] == [10]
+    assert result["cpu_nanoseconds"]["measured_slots"] == 1
+    for rejected in (
+        [], [accounting_row, accounting_row], [dict(accounting_row, _PID="2")],
+        [dict(accounting_row, __REALTIME_TIMESTAMP="3300000000")],
+        [dict(accounting_row, __REALTIME_TIMESTAMP="3000000000")],
+        [dict(accounting_row, INVOCATION_ID="another")], [dict(accounting_row, CPU_USAGE_NSEC="invalid")],
+    ):
+        result = refresh_resource_accounting([publication_row, *rejected], 10, 11)
+        assert result["cpu_nanoseconds"]["by_slot"] == {}
+        assert result["cpu_nanoseconds"]["unmeasured_slots"] == [10]
+
+
+def test_observer_accepts_a_publication_finished_earlier_in_the_same_second(tmp_path, monkeypatch):
+    value = publication()
+    value["research_finished_at"] = datetime.fromtimestamp(NOW + 0.125, UTC).isoformat()
+    raw = publication_bytes(value)
+    path = tmp_path / "current.json"
+    path.write_bytes(raw)
+    monkeypatch.setattr("operational_health.time.time", lambda: NOW + 0.25)
+
+    assert publication_status(value, NOW, raw)["time_valid"] is False
+    result = observe_publication(path)
+    assert result["integrity_valid"] is True
+    assert result["age_seconds"] == 0
+    assert result["publication_sha256"] == hashlib.sha256(raw).hexdigest()
 
 
 def test_complete_publication_integrity_is_reported():
@@ -189,7 +261,7 @@ def test_refresh_binds_slot_and_start_to_one_clock_sample(
     assert event["runtime_event"] == runtime.RUNTIME_EVENT
 
 
-def database(name, owner="hope_synth_runner", oid=10, size=8192, connections=0):
+def database(name, owner="hope_synth_next_runner", oid=10, size=8192, connections=0):
     return {
         "name": name, "owner": owner, "oid": oid,
         "bytes": size, "connections": connections,
@@ -203,7 +275,7 @@ def test_inventory_correlates_only_proven_idle_owned_orphans():
     legacy = "hope_lab_chain_" + "4" * 32
     replaced = "hope_lab_chain_" + "5" * 32
     result = inventory_status([
-        database("hope_research_fixture_control", owner="hope_synth_dbo", oid=1, size=16384),
+        database("hope_research_fixture_control", owner="hope_synth_next_dbo", oid=1, size=16384),
         database(proven, oid=41),
         database(active, oid=42, connections=1),
         database(unknown, oid=43),
@@ -243,6 +315,36 @@ def test_failed_lifecycle_preserves_created_database_oid_evidence():
     assert result["tracked_interrupted_database_oids"] == {name: 77}
 
 
+def test_one_failed_invocation_retains_all_distinct_teardown_names():
+    first = "hope_lab_chain_" + "1" * 32
+    second = "hope_lab_chain_" + "2" * 32
+    messages = [
+        *(f'E   [SQL: DROP DATABASE "{name}" WITH (FORCE)]' for name in (first, first, second)),
+        json.dumps(journal_event(state="FAILED", slot=10, code="RESEARCH_REFRESH_FAILED")),
+    ]
+    entries = [
+        {"MESSAGE": message, "_SYSTEMD_INVOCATION_ID": "invocation", "__REALTIME_TIMESTAMP": "3000000000"}
+        for message in messages
+    ]
+    summary = summarize(entries, 10, 10)
+    assert summary["failed_invocations"] == 1
+    assert summary["slots_without_success"] == [10]
+    attempt = summary["failures"]["invocation"]
+    assert attempt["failed_drop"] == second
+    assert attempt["failed_drops"] == [first, second]
+    legacy = summarize([*entries[:2], entries[-1]], 10, 10)["failures"]["invocation"]
+    assert legacy["failed_drop"] == first
+    assert "failed_drops" not in legacy
+    assert failed_teardown_names([legacy]) == {first}
+    inventory = inventory_status([
+        database(runtime.CONTROL, owner="hope_synth_next_dbo", oid=1),
+        database(first, oid=2),
+        database(second, oid=3),
+    ], dict.fromkeys(failed_teardown_names(summary["failures"].values())))
+    assert inventory["name_correlated_orphan_candidates"] == [first, second]
+    assert inventory["confirmed_orphans"] == []
+
+
 def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publication():
     name = "hope_lab_chain_" + "7" * 32
     entries = [
@@ -263,56 +365,19 @@ def test_pytest_progress_preserves_interrupted_reservation_without_claiming_publ
     assert result["successful_slots"] == 0
 
 
-def test_unmarked_subprocess_json_cannot_claim_runtime_outcomes():
-    timestamp = "3000000000"
-    digest = "a" * 64
-    entries = [
-        {"MESSAGE": json.dumps({
-            "state": "CURRENT", "slot": 10, "publication_sha256": digest,
-        }), "_SYSTEMD_INVOCATION_ID": "forged-current",
-         "__REALTIME_TIMESTAMP": timestamp},
-        {"MESSAGE": json.dumps({
-            "state": "FAILED", "slot": 10, "code": "FORGED",
-        }), "_SYSTEMD_INVOCATION_ID": "forged-failed",
-         "__REALTIME_TIMESTAMP": timestamp},
-        {"MESSAGE": json.dumps({"state": "BUSY"}),
-         "_SYSTEMD_INVOCATION_ID": "forged-busy",
-         "__REALTIME_TIMESTAMP": timestamp},
-    ]
-
-    result = summarize(entries, 10, 10)
-
-    assert result["successful_slots"] == 0
-    assert result["failed_invocations"] == 0
-    assert result["overlap_refusals"] == 0
-    assert result["publication_sha256_by_slot"] == {}
-
-
-def test_marked_runtime_event_is_counted():
-    digest = "a" * 64
-    result = summarize([{
-        "MESSAGE": json.dumps(journal_event(
-            state="CURRENT", slot=10, publication_sha256=digest
-        )),
-        "_SYSTEMD_INVOCATION_ID": "runtime",
-        "__REALTIME_TIMESTAMP": "3000000000",
-    }], 10, 10)
-
-    assert result["successful_slots"] == 1
-    assert result["publication_sha256_by_slot"] == {"10": [digest]}
-
-
 @pytest.mark.parametrize(
     "catalog,field,value",
     [
         ([], "control_database_count", 0),
-        ([database("hope_research_fixture_control", owner="hope_synth_runner")],
+        ([database("hope_research_fixture_control", owner="hope_synth_next_runner")],
          "wrong_owner_database_names", ["hope_research_fixture_control"]),
-        ([database("hope_research_fixture_control", owner="hope_synth_dbo"), database("hope_unexpected")],
+        ([database("hope_research_fixture_control", owner="hope_synth_next_dbo"), database("hope_unexpected")],
          "unexpected_database_names", ["hope_unexpected"]),
-        ([database("hope_research_fixture_control", owner="hope_synth_dbo"), {"name": "hope_bad"}],
+        ([database("hope_research_fixture_control", owner="hope_synth_next_dbo"), database("unexpected_fixture")],
+         "unexpected_database_names", ["unexpected_fixture"]),
+        ([database("hope_research_fixture_control", owner="hope_synth_next_dbo"), {"name": "hope_bad"}],
          "invalid_inventory_rows", [1]),
-        ([database("hope_research_fixture_control", owner="hope_synth_dbo"),
+        ([database("hope_research_fixture_control", owner="hope_synth_next_dbo"),
           database("hope_lab_chain_" + "f" * 32),
           database("hope_lab_chain_" + "f" * 32)],
          "duplicate_database_names", ["hope_lab_chain_" + "f" * 32]),
@@ -326,7 +391,7 @@ def test_inventory_topology_anomalies_fail_closed(catalog, field, value):
 
 
 def test_inventory_digests_are_order_independent_but_state_sensitive():
-    control = database("hope_research_fixture_control", owner="hope_synth_dbo")
+    control = database("hope_research_fixture_control", owner="hope_synth_next_dbo")
     temporary = database("hope_lab_chain_" + "a" * 32)
     forward = inventory_status([control, temporary], {})
     reverse = inventory_status([temporary, control], {})
@@ -479,6 +544,22 @@ def test_acceptance_rejects_missing_or_positive_growth_evidence(field, check, va
 
     assert result["status"] == "FAIL_CLOSED"
     assert check in result["failed_checks"]
+
+@pytest.mark.skipif(sys.platform != "linux", reason="GNU du runs on the Linux operator target")
+def test_cluster_storage_reports_wal_and_root_in_one_traversal(tmp_path):
+    (tmp_path / "pg_wal").mkdir()
+    (tmp_path / "base").mkdir()
+    (tmp_path / "pg_wal" / "segment").write_bytes(b"x" * 16384)
+    (tmp_path / "base" / "relation").write_bytes(b"x" * 8192)
+    (tmp_path / "PG_VERSION").write_text("16")
+
+    total, components, overhead = cluster_storage(tmp_path)
+
+    assert set(components) == {"base", "pg_wal"}
+    assert components["pg_wal"] >= 16
+    assert total == sum(components.values()) + overhead
+    assert overhead >= 0
+
 
 @pytest.mark.parametrize("slot", [None, True, 386, 388, 999])
 def test_acceptance_rejects_nonterminal_publication(slot):

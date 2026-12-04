@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -37,6 +38,30 @@ def _event(**overrides):
     )
     base.update(overrides)
     return MarketIntelligenceEvent(**base)
+
+
+@pytest.mark.parametrize("times,error", [
+    (((45, 0), (15, 1), (16, 1)), None),
+    (((5, 0), (45, 0), (15, 1)), None),
+    (((15, 1), (45, 0), (50, 1)), "AVAILABLE_TIME_PRECEDES_EVENT"),
+    (((15, 1), (15, 0), (50, 1)), "AVAILABLE_TIME_PRECEDES_EVENT"),
+    (((5, 0), (15, 1), (45, 0)), "INGESTION_TIME_PRECEDES_AVAILABLE"),
+    (((5, 0), (15, 1), (15, 0)), "INGESTION_TIME_PRECEDES_AVAILABLE"),
+])
+def test_intelligence_chronology_uses_utc_instants_during_repeated_hour(times, error):
+    zone = ZoneInfo("America/New_York")
+    values = tuple(
+        datetime(2026, 11, 1, 1, minute, fold=fold, tzinfo=zone)
+        for minute, fold in times
+    )
+    fields = dict(zip(("event_time", "available_time", "ingestion_time"), values))
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            _event(**fields)
+    else:
+        observation = _event(**fields)
+        assert observation.event_time is fields["event_time"]
+        assert observation.source_payload_hash == "a" * 64
 
 
 def test_low_authority_event_cannot_request_material_action() -> None:

@@ -25,7 +25,7 @@ CANDIDATE_STATES = ("RESEARCH", "BACKUP_CANDIDATE", "OPERATIONAL_CANDIDATE", "UN
 BLOCKED_CODES = ("PAPER_JOB_INCOMPLETE_PRIOR_CLAIM", "PAPER_MARKET_DATA_STALE", "PAPER_MARKET_DATA_MISSING_ACTIVE_INSTRUMENT", "OTHER")
 
 
-def verified_projections(value: object, generated: datetime) -> dict[str, dict[str, Any]]:
+def verified_projections(value: object, generated: datetime, *, observed_at: datetime | None = None) -> dict[str, dict[str, Any]]:
     if not isinstance(value, dict):
         raise ValueError("HOPE_DASHBOARD_PROJECTIONS_INVALID")
     def count(number: object) -> int:
@@ -76,6 +76,17 @@ def verified_projections(value: object, generated: datetime) -> dict[str, dict[s
             result.update(last_completed_at=timestamp(item.get("last_completed_at")),
                           succeeded_no_trade=count(item.get("succeeded_no_trade")))
         elif section == "market_data":
+            if "display_valid_until" in item:
+                raw_deadline = item["display_valid_until"]
+                if not isinstance(raw_deadline, str):
+                    raise ValueError("HOPE_DASHBOARD_PROVIDER_DISPLAY_DEADLINE_INVALID")
+                deadline = datetime.fromisoformat(raw_deadline)
+                if deadline.utcoffset() is None or deadline <= generated:
+                    raise ValueError("HOPE_DASHBOARD_PROVIDER_DISPLAY_DEADLINE_INVALID")
+                if observed_at is not None and observed_at >= deadline:
+                    safe[section] = {"status": "UNAVAILABLE", "reason": "PROVIDER_RETENTION_EXPIRED"}
+                    continue
+                result["display_valid_until"] = deadline.astimezone(timezone.utc).isoformat()
             if item.get("freshness_policy") != "UNKNOWN":
                 raise ValueError("HOPE_DASHBOARD_PROJECTION_POLICY_UNVERIFIED")
             result.update(bar_count=count(item.get("bar_count")),

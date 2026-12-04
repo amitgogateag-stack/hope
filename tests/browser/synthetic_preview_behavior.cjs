@@ -37,6 +37,121 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
 (async()=>{
  const x=fixture(),model=await validate(x);assert.equal(model.cases.length,6);
  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,{textContent:''});return elements.get(id);};
+ api.render(model,el,now);
+ assert.equal(el('holdout-research').textContent,'UNAVAILABLE');
+ const withHoldouts=fixture();
+ const sample=market=>({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis:'BREAKOUT',
+  regime:'BULL_TREND',strategy_family:'TIME_SERIES_TREND',study_sha256:'a'.repeat(64),minimum_completed_trades:2,sample_sufficient:false,
+  folds:[{start:'2026-12-01T08:00:00Z',end:'2026-12-01T09:00:00Z',bars_sha256:'b'.repeat(64),fills:[{},{}],
+   measurements:{completed_trades:'1',gross_pnl:'1',net_pnl:'-1',commissions:'2',drawdown:'0.01',executed_slippage:'0.1',
+    gross_profit_factor:null,net_profit_factor:'0'}}]});
+ const bound=study=>{const evidence=JSON.stringify(study);return {source_commit:source,tested_commit:tested,evidence,sha256:digest(evidence)};};
+ withHoldouts.holdout_evidence={INDIA:bound(sample('INDIA')),USA:bound(sample('USA'))};
+ api.render(await validate(withHoldouts),el,now);
+ assert.match(el('holdout-research').textContent,/INDIA · BREAKOUT · BULL_TREND · INSUFFICIENT SAMPLE/);
+ assert.match(el('holdout-research').textContent,/net -1 INR/);
+ assert.match(el('holdout-research').textContent,/net -1 USD/);
+ assert.match(el('holdout-research').textContent,/gross profit factor UNAVAILABLE/);
+ assert.match(el('holdout-research').textContent,/return on starting cash UNAVAILABLE · peak gross exposure UNAVAILABLE/);
+ assert.match(el('holdout-research').textContent,/missing regime decisions UNAVAILABLE/);
+ assert.match(el('holdout-research').textContent,/open quantity UNAVAILABLE · pending orders UNAVAILABLE/);
+ withHoldouts.holdout_evidence.USA=bound({...sample('USA'),sample_sufficient:true});
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_SAMPLE_MISMATCH/);
+ withHoldouts.holdout_evidence.USA=bound(sample('INDIA'));
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_STUDY_INVALID/);
+ const badPnl=sample('USA');
+ badPnl.folds[0].measurements.net_pnl='2';
+ withHoldouts.holdout_evidence.USA=bound(badPnl);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_PNL_MISMATCH/);
+ const hypotheses=[
+  ['BREAKOUT','BULL_TREND','TIME_SERIES_TREND'],
+  ['DEFENSIVE_RELATIVE_STRENGTH','BEAR_TREND','LOW_VOLATILITY_DEFENSIVE'],
+  ['RSI2_REVERSAL','SIDEWAYS','SHORT_TERM_REVERSAL'],
+  ['RELATIVE_STRENGTH_RECOVERY','RECOVERY','CROSS_SECTIONAL_MOMENTUM'],
+ ];
+ const measured=(market,hypothesis,regime,strategy_family)=>{
+  const study={...sample(market),hypothesis,regime,strategy_family};
+  const fold=study.folds[0];
+  Object.assign(fold.measurements,{return_over_cash:'-0.01',peak_gross_exposure:'40',missing_regime_decisions:'1',
+   open_quantity:'2',pending_orders:'1',completed_trades:'0'});
+  fold.trace=[{at:fold.start,reason:'REGIME_DECISION_UNAVAILABLE',input_sha256:null}];
+  return study;
+ };
+ withHoldouts.holdout_evidence=Object.fromEntries(['INDIA','USA'].map(market=>[
+  market,Object.fromEntries(hypotheses.map(([hypothesis,regime,strategy_family])=>[
+   hypothesis,bound(measured(market,hypothesis,regime,strategy_family)),
+  ])),
+ ]));
+ const matrix=await validate(withHoldouts);
+ assert.equal(matrix.holdouts.length,8);
+ api.render(matrix,el,now);
+ assert.match(el('holdout-research').textContent,/USA · RSI2_REVERSAL · SIDEWAYS/);
+ assert.match(el('holdout-research').textContent,/INDIA · RELATIVE_STRENGTH_RECOVERY · RECOVERY/);
+ assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 INR/);
+ assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 USD/);
+ assert.match(el('holdout-research').textContent,/missing regime decisions 1/);
+ assert.match(el('holdout-research').textContent,/open quantity 2 · pending orders 1 · net P&L includes open-position marks/);
+ const invalidPending=measured('INDIA',...hypotheses[0]);
+ invalidPending.folds[0].measurements.pending_orders='1.5';
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidPending);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_PENDING_ORDERS_INVALID/);
+ const invalidMissing=measured('INDIA',...hypotheses[0]);
+ invalidMissing.folds[0].measurements.missing_regime_decisions='0';
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidMissing);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_MISSING_REGIME_INVALID/);
+ const wrongWindow=measured('INDIA',...hypotheses[0]);
+ const wrongFold=wrongWindow.folds[0];
+ for(const at of [new Date(Date.parse(wrongFold.start)-1000).toISOString(),wrongFold.end]){
+  wrongFold.trace[0].at=at;
+  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(wrongWindow);
+  await assert.rejects(validate(withHoldouts),/HOLDOUT_MISSING_REGIME_INVALID/);
+ }
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(measured('INDIA',...hypotheses[0]));
+ const invalidExposure=measured('USA',...hypotheses[0]);
+ invalidExposure.folds[0].measurements.peak_gross_exposure='-1';
+ withHoldouts.holdout_evidence.USA.BREAKOUT=bound(invalidExposure);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_METRIC_INVALID/);
+ const invalidReturn=measured('INDIA',...hypotheses[0]);
+ invalidReturn.folds[0].measurements.return_over_cash='NaN';
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidReturn);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_METRIC_INVALID/);
+ withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(measured('INDIA',...hypotheses[0]));
+ const incomplete=sample('USA');
+ delete incomplete.folds[0].bars_sha256;
+ withHoldouts.holdout_evidence.USA.BREAKOUT=bound(incomplete);
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_BAR_DIGEST_INVALID/);
+ delete withHoldouts.holdout_evidence.USA.BREAKOUT;
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_HYPOTHESES_INVALID/);
+ const regime=mutate(d=>{
+  const decision={decision_at:'2026-12-01T08:00:00Z',label:'RECOVERY',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'};
+  d.snapshot.regime_research={schema:'hope.dashboard.synthetic-regimes.v1',markets:{INDIA:{freshness:'CURRENT',history:[decision]},USA:{freshness:'UNAVAILABLE',history:[]}}};
+  d.dashboard_refresh.after_research.regime_research=d.snapshot.regime_research;
+ });
+ const regimeModel=await validate(regime);api.render(regimeModel,el,now);
+ assert.match(el('INDIA').textContent,/INDIA · CURRENT · RECOVERY · RESEARCH_ONLY/);
+ assert.match(el('INDIA').textContent,/USA · UNAVAILABLE/);
+ api.render(regimeModel,el,now+60001);assert.match(el('INDIA').textContent,/INDIA · STALE · RECOVERY/);
+ const ciBundle=fixture();
+ ciBundle.regime_evidence=Object.fromEntries(['INDIA','USA'].map(market=>{
+  const history=[{decision_at:'2026-12-01T08:00:00Z',label:market==='INDIA'?'BULL_TREND':'BEAR_TREND',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'}];
+  const markets={INDIA:{freshness:'UNAVAILABLE',history:[]},USA:{freshness:'UNAVAILABLE',history:[]}};
+  const families=['CROSS_SECTIONAL_MOMENTUM','FIFTY_TWO_WEEK_HIGH','TIME_SERIES_TREND','LOW_VOLATILITY_DEFENSIVE','QUALITY_DEFENSIVE','MULTIFACTOR_QMV','SECTOR_INDUSTRY_MOMENTUM','SHORT_TERM_REVERSAL','EARNINGS_DRIFT','VALUE_RECOVERY'];
+  const eligibility_at_decision=families.map(family=>({family,reason:family==='TIME_SERIES_TREND'?'ELIGIBLE_FOR_RESEARCH':'FAMILY_REGIME_INELIGIBLE'}));
+  const portfolio_at_decision={as_of:history[0].decision_at,currency:market==='INDIA'?'INR':'USD',scope_sha256:'3'.repeat(64),regime_input_sha256:history[0].input_sha256,sectors:[{sector:'TECHNOLOGY',long_exposure:'50',short_exposure:'20'}],cash:'70',commissions:'1',drawdown:'0',equity:'100',gross_pnl:'1',long_gross_exposure:'50',net_exposure:'30',realized_pnl:'0',short_gross_exposure:'20',total_pnl:'0',unrealized_pnl:'1',cash_to_equity:'0.7',gross_to_equity:'0.7',max_exit_bars_at_observed_volume:null};
+  markets[market]={freshness:'CURRENT',history,eligibility_at_decision,portfolio_at_decision};
+  const receipt=JSON.stringify({schema:'hope.synthetic-regime-receipt.v1',market,source_commit:source,tested_commit:tested,postgres_major:16,generated_at:'2026-12-01T08:00:00Z',projection:{schema:'hope.dashboard.synthetic-regimes.v1',markets}});
+  return [market,{receipt,sha256:digest(receipt)}];
+ }));
+ api.render(await validate(ciBundle),el,now);
+ assert.match(el('regime-research').textContent,/INDIA · CURRENT · BULL_TREND/);
+ assert.match(el('regime-research').textContent,/USA · CURRENT · BEAR_TREND/);
+ assert.match(el('regime-research').textContent,/Eligible for research at decision: TIME_SERIES_TREND/);
+ assert.match(el('regime-research').textContent,/Blocked at decision: CROSS_SECTIONAL_MOMENTUM \(FAMILY_REGIME_INELIGIBLE\)/);
+ assert.match(el('regime-research').textContent,/Portfolio at decision \(INR\): long 50 · short 20 · net 30/);
+ assert.match(el('regime-research').textContent,/Portfolio at decision \(USD\): long 50 · short 20 · net 30/);
+ assert.match(el('regime-research').textContent,/estimated exit bars UNAVAILABLE/);
+ ciBundle.regime_evidence.USA.receipt+=' ';
+ await assert.rejects(validate(ciBundle),/REGIME_RECEIPT_HASH_MISMATCH/);
  api.render(model,el,now);assert.match(el('freshness').textContent,/HISTORICAL \/ STALE/);assert.match(el('INDIA').textContent,/799.75996/);assert.match(el('USA').textContent,/USD/);assert.match(el('INDIA').textContent,/Positions: "UNAVAILABLE/);
  const b=raw(x),control=api.controller(el,source,digest(b));await control.accept(b,now);const before=el('INDIA').textContent;control.failed(now+60000);assert.equal(el('INDIA').textContent,before);assert.match(el('transport').textContent,/retained last verified/);
  await assert.rejects(control.accept(Buffer.from('tampered'),now),/HASH_MISMATCH/);

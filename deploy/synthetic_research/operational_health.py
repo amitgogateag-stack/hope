@@ -1,18 +1,21 @@
 """Operator-side read-only report for the dedicated synthetic service."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime import LIMIT, RUNTIME_EVENT, SOURCE, TESTED, trusted_file
 
-UNIT = "hope-synthetic-research-refresh.service"
+UNIT = "hope-synthetic-research-next-refresh.service"
+PUBLICATION_PATH = Path("/var/lib/hope-synth-runtime-next/current.json")
 CONTROL = "hope_research_fixture_control"
 DROP_ERROR = re.compile(r'^E\s+\[SQL: DROP DATABASE "(hope_lab_chain_[0-9a-f]{32})" WITH \(FORCE\)\]$')
 RECEIPTS = {
@@ -21,10 +24,12 @@ RECEIPTS = {
     for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
 }
 TEMPORARY_DATABASE = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
-RUNNER = "hope_synth_runner"
-CONTROL_OWNER = "hope_synth_dbo"
+RUNNER = "hope_synth_next_runner"
+CONTROL_OWNER = "hope_synth_next_dbo"
 ACCEPTANCE_SLOTS = 288
 MAX_PUBLICATION_AGE_SECONDS = 390
+RESOURCE_ACCOUNTING_MESSAGE = "ae8f7b866b0347b9af31fe1c80b127c0"
+RESOURCE_FIELDS = {"cpu_nanoseconds": "CPU_USAGE_NSEC", "memory_peak_bytes": "MEMORY_PEAK"}
 
 
 def command(*args):
@@ -86,7 +91,7 @@ def summarize(entries, first, last):
                     created_oids[(invocation, database)] = oid
         db = DROP_ERROR.fullmatch(message)
         if db:
-            attempt["failed_drop"] = db.group(1)
+            attempt.setdefault("failed_drops", []).append(db.group(1))
         if "permission denied to terminate process" in message:
             attempt["database_error"] = "permission_denied_to_terminate_process"
         if "Failed with result '" in message:
@@ -94,8 +99,13 @@ def summarize(entries, first, last):
             attempt.setdefault("reason", message.split("Failed with result '", 1)[1].split("'", 1)[0])
     failed = {key: value for key, value in invocations.items() if value.get("reason")}
     for attempt in failed.values():
-        if attempt.get("failed_drop"):
+        drops = attempt.pop("failed_drops", ())
+        if drops:
+            attempt["failed_drop"] = drops[-1]
             attempt["stage"] = "database_teardown"
+            distinct = list(dict.fromkeys(drops))
+            if len(distinct) > 1:
+                attempt["failed_drops"] = distinct
     missing = set(range(first, last + 1)) - published.keys()
     failures_by_slot = {attempt["slot"] for attempt in failed.values()}
     streak = 0
@@ -126,6 +136,74 @@ def summarize(entries, first, last):
             if last_event["invocation"] in failed
             and last_event["event"] in {"CREATED", "CLEANUP_FAILED"}
             and (last_event["invocation"], name) in created_oids
+        },
+    }
+
+
+def failed_teardown_names(attempts):
+    """Return all legacy name evidence, with support for single-name reports."""
+    return {
+        name for attempt in attempts
+        for name in attempt.get("failed_drops", (attempt.get("failed_drop"),))
+        if type(name) is str
+    }
+
+
+def refresh_resource_accounting(entries, first, last):
+    """Report resources charged to this unit from matching systemd completion records."""
+    publications = defaultdict(list)
+    accounting = defaultdict(list)
+    for row in entries:
+        stamp = row.get("__REALTIME_TIMESTAMP")
+        if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{1,20}", stamp):
+            continue
+        instant = int(stamp)
+        slot = instant // 300_000_000
+        if not first <= slot <= last:
+            continue
+        if (row.get("_PID") == "1" and row.get("UNIT") == UNIT
+                and row.get("MESSAGE_ID") == RESOURCE_ACCOUNTING_MESSAGE):
+            invocation = row.get("INVOCATION_ID")
+            if isinstance(invocation, str) and invocation:
+                accounting[invocation].append((instant, row))
+            continue
+        invocation = row.get("_SYSTEMD_INVOCATION_ID")
+        message = row.get("MESSAGE")
+        if not isinstance(invocation, str) or not invocation or not isinstance(message, str):
+            continue
+        try:
+            event = json.loads(message)
+        except ValueError:
+            continue
+        if (isinstance(event, dict) and event.get("runtime_event") == RUNTIME_EVENT
+                and event.get("state") == "CURRENT" and type(event.get("slot")) is int
+                and event["slot"] == slot):
+            publications[slot].append((invocation, instant))
+
+    measurements = {name: {} for name in RESOURCE_FIELDS}
+    for slot, observations in sorted(publications.items()):
+        if len(observations) != 1:
+            continue
+        invocation, published_at = observations[0]
+        samples = accounting[invocation]
+        if len(samples) != 1:
+            continue
+        accounted_at, resource_row = samples[0]
+        if not published_at <= accounted_at < (slot + 1) * 300_000_000:
+            continue
+        for name, field in RESOURCE_FIELDS.items():
+            value = resource_row.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value):
+                measurements[name][slot] = int(value)
+    return {
+        "successful_slots": len(publications),
+        **{
+            name: {
+                "measured_slots": len(values),
+                "unmeasured_slots": sorted(publications.keys() - values.keys()),
+                "by_slot": {str(slot): value for slot, value in values.items()},
+            }
+            for name, values in measurements.items()
         },
     }
 
@@ -432,6 +510,39 @@ def runtime_acceptance(report):
     }
 
 
+def cluster_storage(data_directory):
+    """Report child allocations and root overhead from one du traversal."""
+    root = Path(data_directory)
+    total = None
+    components = {}
+    for line in command("du", "-k", "--max-depth=1", "--", str(root)).splitlines():
+        count, name = line.split("\t", 1)
+        kib = int(count)
+        path = Path(name)
+        if kib < 0:
+            raise ValueError("invalid cluster allocation")
+        if path == root and total is None:
+            total = kib
+        elif path.parent == root and path.name not in components:
+            components[path.name] = kib
+        else:
+            raise ValueError("unexpected cluster allocation path")
+    allocated = sum(components.values())
+    if total is None or allocated > total or "pg_wal" not in components:
+        raise ValueError("incomplete cluster allocation")
+    return total, components, total - allocated
+
+
+def observe_publication(path=PUBLICATION_PATH):
+    try:
+        raw = trusted_file(path, LIMIT)
+        publication = json.loads(raw)
+    except (OSError, ValueError):
+        raw = None
+        publication = {}
+    return publication_status(publication, time.time(), raw)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--first-slot", type=int, required=True)
@@ -444,54 +555,48 @@ def main():
     end = min((now - 90) // 300, args.first_slot + args.slots - 1)
     rows = command("journalctl", "-u", UNIT, "--since", f"@{args.first_slot * 300}",
                    "--until", f"@{min(now, (args.first_slot + args.slots) * 300)}",
-                   "-o", "json", "--no-pager", "--output-fields=MESSAGE,INVOCATION_ID,_SYSTEMD_INVOCATION_ID")
+                   "-o", "json", "--no-pager",
+                   "--output-fields=MESSAGE,INVOCATION_ID,_SYSTEMD_INVOCATION_ID,_PID,UNIT,MESSAGE_ID,"
+                   "CPU_USAGE_NSEC,MEMORY_PEAK")
     entries = [json.loads(row) for row in rows.splitlines()]
     report = summarize(entries, args.first_slot, end)
+    report["refresh_service_resources"] = refresh_resource_accounting(entries, args.first_slot, end)
     if end < min(now // 300, args.first_slot + args.slots - 1):
         open_slots = summarize(entries, end + 1, now // 300)
         report["failures_in_unsettled_slots"] = open_slots["failures"]
     else:
         report["failures_in_unsettled_slots"] = {}
-    try:
-        publication_bytes = trusted_file(
-            Path("/var/lib/hope-synth-runtime/current.json"), LIMIT
-        )
-        publication = json.loads(publication_bytes)
-    except (OSError, ValueError):
-        publication_bytes = None
-        publication = {}
-    report["publication"] = publication_status(publication, now, publication_bytes)
+    report["publication"] = observe_publication()
     sql = """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
       SELECT coalesce(json_agg(row_to_json(i)), '[]') FROM
         (SELECT oid::bigint AS oid, datname AS name, pg_get_userbyid(datdba) AS owner,
           pg_database_size(oid) AS bytes,
           (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()) AS connections
-         FROM pg_database d WHERE left(datname,5)='hope_') i;
+         FROM pg_database d WHERE datname NOT IN ('postgres','template0','template1')) i;
       ROLLBACK;"""
     catalog = json.loads(command(
-        "runuser", "-u", "hope-synth-run", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
-        "-h", "/run/hope-synthetic-postgres", "-p", "55438", "-U", "hope_synth_runner", "-d", CONTROL,
+        "runuser", "-u", "hope-synth-next-run", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+        "-h", "/run/hope-synthetic-postgres-next", "-p", "55439", "-U", "hope_synth_next_runner", "-d", CONTROL,
         "-c", sql,
     ))
-    proven = {
-        entry["failed_drop"]: None for entry in
+    proven = dict.fromkeys(failed_teardown_names(
         (*report["failures"].values(), *report["failures_in_unsettled_slots"].values())
-        if type(entry.get("failed_drop")) is str
-    }
+    ))
     proven.update({name: None for name in report["tracked_interrupted_databases"]})
     proven.update(report["tracked_interrupted_database_oids"])
     inventory = inventory_status(catalog, proven)
     inventory.update(inventory_baseline_status(
         inventory, args.baseline_inventory_identity_sha256
     ))
-    disk = int(command("du", "-sk", "/var/lib/hope-synth-postgres").split()[0])
+    disk, components, root_overhead = cluster_storage("/var/lib/hope-synth-postgres-next")
     report.update(
         observed_epoch=now, **inventory, cluster_disk_kib=disk,
+        cluster_components_kib=components, cluster_root_overhead_kib=root_overhead,
         database_growth_bytes=None if args.baseline_db_bytes is None else inventory["database_bytes"] - args.baseline_db_bytes,
         disk_growth_kib=None if args.baseline_disk_kib is None else disk - args.baseline_disk_kib,
     )
     report["timer"] = dict(line.split("=", 1) for line in command(
-        "systemctl", "show", "hope-synthetic-research-refresh.timer", "-p", "ActiveState",
+        "systemctl", "show", "hope-synthetic-research-next-refresh.timer", "-p", "ActiveState",
         "-p", "SubState", "-p", "UnitFileState", "-p", "LastTriggerUSec", "-p", "NextElapseUSecRealtime",
     ).splitlines())
     report["runtime_acceptance"] = runtime_acceptance(report)

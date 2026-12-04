@@ -226,7 +226,7 @@ def ingest_synthetic(
     stored = PITMarketContextRepository(connection).get(
         dataset, as_of=bars[-1].event_time, universe_version_id=universe,
         instrument_ids=(instrument,),
-        storage_authorization=authorization, authorization_evaluated_at=datetime.now(UTC),
+        storage_authorization=authorization,
     )
     assert len(stored.bars) == len(bars) == receipt["bar_count"]
     return stored.bars, validate_lab_import_receipt(receipt), authorization

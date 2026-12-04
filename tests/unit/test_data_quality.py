@@ -18,6 +18,27 @@ def test_valid_bar_is_valid():
     assert validate_bar(bar()) is DataQualityState.VALID
 
 
+def test_missing_opening_after_short_session_gap_is_unsafe():
+    first_time = datetime(2026, 8, 28, 10, tzinfo=timezone.utc)
+    next_open = first_time + timedelta(minutes=10)
+    current_time = next_open + timedelta(minutes=30)
+    calendar = MarketSessionCalendar(sessions=(
+        (first_time, first_time + timedelta(minutes=5)),
+        (next_open, next_open + timedelta(hours=1)),
+    ))
+    observations = tuple(
+        bar(event_time=value, available_time=value, ingestion_time=value)
+        for value in (first_time, current_time)
+    )
+    report = validate_bars(
+        observations, expected_interval=timedelta(minutes=30),
+        session_calendar=calendar,
+    )
+    assert report.states == (DataQualityState.VALID, DataQualityState.VALID)
+    assert report.gap_keys == (("X", first_time, current_time),)
+    assert not report.safe
+
+
 def test_lagging_bar_is_stale():
     expected = datetime(2026, 8, 28, 10, tzinfo=timezone.utc)
     assert validate_bar(bar(event_time=expected - timedelta(minutes=1), available_time=expected - timedelta(minutes=1), ingestion_time=expected), expected_latest_event_time=expected) is DataQualityState.STALE

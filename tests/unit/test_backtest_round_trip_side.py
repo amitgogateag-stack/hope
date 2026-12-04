@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from hope.application.backtests.engine import DeterministicBacktest
+from hope.application.backtests.evidence import project_backtest_result, read_backtest_result_projection
 from hope.domain.execution.models import OrderSide
 from hope.domain.execution.simulator import CostModel
 from hope.domain.market_data.models import MarketBar
@@ -87,8 +88,18 @@ def test_backtest_exit_uses_opposite_side_and_closes_round_trip(
     assert tuple(decision.result.intent.side for decision in result.decisions) == expected_fill_sides
     assert len(result.events) == 2
     assert tuple(event.result.fill.side for event in result.events) == expected_fill_sides
+    actions = ("BUY_TO_OPEN", "SELL_TO_CLOSE") if entry_side is OrderSide.BUY else ("SELL_SHORT", "BUY_TO_COVER")
+    assert tuple(decision.order_action for decision in result.decisions) == actions
+    assert tuple(event.order_action for event in result.events) == actions
+    assert tuple(event.order_action.risk_effect for event in result.events) == ("OPEN_RISK", "REDUCE_RISK")
 
     position = result.final_state.positions[UUID(INSTRUMENT)]
     assert position.quantity == Decimal("0")
     assert position.realized_pnl == Decimal("10")
     assert result.final_state.cash == Decimal("10010")
+    assert result.trade_metrics.completed_trades == 1
+    assert result.trade_metrics.gross_profit == result.trade_metrics.net_profit == Decimal("10")
+    assert result.trade_metrics.net_loss == Decimal("0")
+    assert result.trade_metrics.net_profit_factor is None
+    projection = project_backtest_result(result)
+    assert read_backtest_result_projection(projection).trade_metrics == result.trade_metrics

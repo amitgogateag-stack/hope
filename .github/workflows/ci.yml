@@ -127,6 +127,23 @@ jobs:
           path: artifacts/synthetic-chain/*.json
           if-no-files-found: warn
           retention-days: 7
+      - name: Tests
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+          HOPE_SYNTHETIC_REGIME_RECEIPT_DIR: artifacts/synthetic-regime
+          HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR: artifacts/synthetic-holdout
+        run: |
+          mkdir -p "$HOPE_SYNTHETIC_REGIME_RECEIPT_DIR"
+          mkdir -p "$HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR"
+          pytest --cov=hope --cov-report=term-missing --cov-fail-under=89
+      - name: Preserve synthetic regime research receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-regime-research-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-regime/*.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Build verified synthetic static preview
         run: >-
           python -m hope.api.synthetic_preview
@@ -134,6 +151,16 @@ jobs:
           --output artifacts/synthetic-preview
           --source "$HOPE_SOURCE_COMMIT"
           --tested "$HOPE_TESTED_COMMIT"
+          --regime-directory artifacts/synthetic-regime
+          --holdout-directory artifacts/synthetic-holdout
+          --postgres-major "${{ matrix.postgres.major }}"
+      - name: Preserve synthetic strategy holdout receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-holdout-research-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-holdout/*.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Preserve static preview (not continuously updating market data)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -141,11 +168,6 @@ jobs:
           path: artifacts/synthetic-preview/*
           if-no-files-found: error
           retention-days: 7
-      - name: Tests
-        env:
-          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
-          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
-        run: pytest --cov=hope --cov-report=term-missing --cov-fail-under=89
 
   publish-ci-status:
     concurrency:

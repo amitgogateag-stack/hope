@@ -172,9 +172,16 @@ def _canonical_receipt(path: Path) -> tuple[dict[str, Any], bytes]:
 
 def _verify_snapshot_schema(path: Path, snapshot: object, reason: str) -> None:
     _require(
-        type(snapshot) is dict and set(snapshot) == SNAPSHOT_FIELDS,
+        type(snapshot) is dict and set(snapshot) in (SNAPSHOT_FIELDS, SNAPSHOT_FIELDS | {"regime_research"}),
         f"{path.name}:{reason}_SNAPSHOT_SCHEMA_INVALID",
     )
+    if "regime_research" in snapshot:
+        from hope.api.dashboard_regimes import verified_synthetic_regimes
+
+        _require(snapshot.get("provenance", {}).get("data_classification") == "DISPOSABLE_LAB",
+                 f"{path.name}:{reason}_REGIME_PROVENANCE_INVALID")
+        generated = datetime.fromisoformat(snapshot["generated_at"])
+        verified_synthetic_regimes(snapshot["regime_research"], generated=generated, observed_at=generated)
     research = snapshot.get("research")
     paper = snapshot.get("paper")
     projections = snapshot.get("projections")
@@ -630,7 +637,8 @@ def _verify_receipt(
     )
     _require(
         after.get("paper") == snapshot.get("paper")
-        and after.get("projections") == snapshot.get("projections"),
+        and after.get("projections") == snapshot.get("projections")
+        and after.get("regime_research") == snapshot.get("regime_research"),
         f"{path.name}:REFRESH_GENERATION_CONTRADICTION",
     )
     before_projections = before.get("projections")

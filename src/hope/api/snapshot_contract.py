@@ -5,6 +5,7 @@ import json
 from re import fullmatch
 
 from hope.api.dashboard_projection import verified_projections
+from hope.api.dashboard_regimes import verified_synthetic_regimes
 
 
 def recovery_state(paper):
@@ -108,7 +109,8 @@ def verified_snapshot_payload(payload: bytes, *, expected_commit: str | None = N
         raise ValueError("HOPE_DASHBOARD_SNAPSHOT_TIMESTAMP_INVALID") from exc
     if generated.tzinfo is None:
         raise ValueError("HOPE_DASHBOARD_SNAPSHOT_TIMESTAMP_INVALID")
-    if (generated - (now or datetime.now(timezone.utc))).total_seconds() > 300:
+    observed_at = now or datetime.now(timezone.utc)
+    if (generated - observed_at).total_seconds() > 300:
         raise ValueError("HOPE_DASHBOARD_SNAPSHOT_FROM_FUTURE")
     # The local snapshot file is an untrusted input boundary. Never serve
     # arbitrary top-level or nested fields that could contain identifiers,
@@ -168,6 +170,12 @@ def verified_snapshot_payload(payload: bytes, *, expected_commit: str | None = N
                 and not required_ledger_lineage.issubset(ledger)):
             projections = dict(projections)
             projections["execution_ledger"] = {"status": "UNAVAILABLE"}
-        safe["projections"] = verified_projections(projections, generated)
+        safe["projections"] = verified_projections(projections, generated, observed_at=observed_at)
+    if "regime_research" in data:
+        if safe.get("provenance", {}).get("data_classification") != "DISPOSABLE_LAB":
+            raise ValueError("HOPE_DASHBOARD_REGIME_SYNTHETIC_PROVENANCE_REQUIRED")
+        safe["regime_research"] = verified_synthetic_regimes(
+            data["regime_research"], generated=generated, observed_at=observed_at,
+        )
     return json.dumps(safe, separators=(",", ":")).encode("utf-8"), generated
 
