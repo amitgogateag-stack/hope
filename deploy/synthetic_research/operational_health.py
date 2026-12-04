@@ -28,7 +28,8 @@ RUNNER = "hope_synth_next_runner"
 CONTROL_OWNER = "hope_synth_next_dbo"
 ACCEPTANCE_SLOTS = 288
 MAX_PUBLICATION_AGE_SECONDS = 390
-CPU_ACCOUNTING_MESSAGE = "ae8f7b866b0347b9af31fe1c80b127c0"
+RESOURCE_ACCOUNTING_MESSAGE = "ae8f7b866b0347b9af31fe1c80b127c0"
+RESOURCE_FIELDS = {"cpu_nanoseconds": "CPU_USAGE_NSEC", "memory_peak_bytes": "MEMORY_PEAK"}
 
 
 def command(*args):
@@ -148,8 +149,8 @@ def failed_teardown_names(attempts):
     }
 
 
-def refresh_cpu_accounting(entries, first, last):
-    """Report CPU charged to this refresh unit from matching systemd completion records."""
+def refresh_resource_accounting(entries, first, last):
+    """Report resources charged to this unit from matching systemd completion records."""
     publications = defaultdict(list)
     accounting = defaultdict(list)
     for row in entries:
@@ -161,10 +162,10 @@ def refresh_cpu_accounting(entries, first, last):
         if not first <= slot <= last:
             continue
         if (row.get("_PID") == "1" and row.get("UNIT") == UNIT
-                and row.get("MESSAGE_ID") == CPU_ACCOUNTING_MESSAGE):
+                and row.get("MESSAGE_ID") == RESOURCE_ACCOUNTING_MESSAGE):
             invocation = row.get("INVOCATION_ID")
             if isinstance(invocation, str) and invocation:
-                accounting[invocation].append((instant, row.get("CPU_USAGE_NSEC")))
+                accounting[invocation].append((instant, row))
             continue
         invocation = row.get("_SYSTEMD_INVOCATION_ID")
         message = row.get("MESSAGE")
@@ -179,7 +180,7 @@ def refresh_cpu_accounting(entries, first, last):
                 and event["slot"] == slot):
             publications[slot].append((invocation, instant))
 
-    measured = {}
+    measurements = {name: {} for name in RESOURCE_FIELDS}
     for slot, observations in sorted(publications.items()):
         if len(observations) != 1:
             continue
@@ -187,14 +188,23 @@ def refresh_cpu_accounting(entries, first, last):
         samples = accounting[invocation]
         if len(samples) != 1:
             continue
-        accounted_at, nanos = samples[0]
-        if (published_at <= accounted_at < (slot + 1) * 300_000_000
-                and isinstance(nanos, str) and re.fullmatch(r"[0-9]{1,20}", nanos)):
-            measured[slot] = int(nanos)
+        accounted_at, resource_row = samples[0]
+        if not published_at <= accounted_at < (slot + 1) * 300_000_000:
+            continue
+        for name, field in RESOURCE_FIELDS.items():
+            value = resource_row.get(field)
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value):
+                measurements[name][slot] = int(value)
     return {
-        "successful_slots": len(publications), "measured_slots": len(measured),
-        "unmeasured_slots": sorted(publications.keys() - measured.keys()),
-        "cpu_nanoseconds_by_slot": {str(slot): nanos for slot, nanos in measured.items()},
+        "successful_slots": len(publications),
+        **{
+            name: {
+                "measured_slots": len(values),
+                "unmeasured_slots": sorted(publications.keys() - values.keys()),
+                "by_slot": {str(slot): value for slot, value in values.items()},
+            }
+            for name, values in measurements.items()
+        },
     }
 
 
@@ -546,10 +556,11 @@ def main():
     rows = command("journalctl", "-u", UNIT, "--since", f"@{args.first_slot * 300}",
                    "--until", f"@{min(now, (args.first_slot + args.slots) * 300)}",
                    "-o", "json", "--no-pager",
-                   "--output-fields=MESSAGE,INVOCATION_ID,_SYSTEMD_INVOCATION_ID,_PID,UNIT,MESSAGE_ID,CPU_USAGE_NSEC")
+                   "--output-fields=MESSAGE,INVOCATION_ID,_SYSTEMD_INVOCATION_ID,_PID,UNIT,MESSAGE_ID,"
+                   "CPU_USAGE_NSEC,MEMORY_PEAK")
     entries = [json.loads(row) for row in rows.splitlines()]
     report = summarize(entries, args.first_slot, end)
-    report["refresh_service_cpu"] = refresh_cpu_accounting(entries, args.first_slot, end)
+    report["refresh_service_resources"] = refresh_resource_accounting(entries, args.first_slot, end)
     if end < min(now // 300, args.first_slot + args.slots - 1):
         open_slots = summarize(entries, end + 1, now // 300)
         report["failures_in_unsettled_slots"] = open_slots["failures"]
