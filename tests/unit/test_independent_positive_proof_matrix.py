@@ -15,9 +15,13 @@ import pytest
 from hope.security.positive_proof_matrix import (
     DOMAIN,
     PROTOCOL,
+    REQUEST_PROTOCOL,
     REQUIREMENTS,
     PositiveProofError,
+    build_proof_request,
+    verify_matrices_from_request,
     verify_pg16_pg17_matrices,
+    verify_proof_request,
     verify_signed_matrix,
 )
 
@@ -30,6 +34,21 @@ KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33)))
 PUBLIC = KEY.public_key().public_bytes(
     serialization.Encoding.Raw, serialization.PublicFormat.Raw
 )
+REQUESTED_AT = datetime(2026, 12, 4, 7, 45, tzinfo=timezone.utc)
+NOT_AFTER = datetime(2026, 12, 4, 8, 15, tzinfo=timezone.utc)
+
+
+def request_bytes() -> bytes:
+    return build_proof_request(
+        pinned_public_key=PUBLIC, signer=SIGNER, source_commit=SOURCE,
+        tested_commit=TESTED, harness_sha256=HARNESS, policy_generation=7,
+        challenges={16: "1" * 64, 17: "2" * 64},
+        requested_at=REQUESTED_AT, not_after=NOT_AFTER,
+    )
+
+
+def request_digest() -> str:
+    return hashlib.sha256(request_bytes()).hexdigest()
 
 
 def canonical(value: object) -> bytes:
@@ -58,6 +77,7 @@ def proof_payload(major: int = 16) -> dict[str, object]:
         "postgres_major": major,
         "challenge_sha256": challenge,
         "harness_sha256": HARNESS,
+        "request_sha256": request_digest(),
         "observer_host_sha256": "d" * 64,
         "database_cluster_sha256": ("e" if major == 16 else "f") * 64,
         "policy_generation": 7,
@@ -87,6 +107,8 @@ def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
         expected_postgres_major=major,
         expected_challenge_sha256=("1" if major == 16 else "2") * 64,
         expected_harness_sha256=HARNESS,
+        expected_request_sha256=request_digest(),
+        expected_policy_generation=7,
         now=now,
     )
 
@@ -112,10 +134,11 @@ def test_requirement_inventory_matches_standalone_runner():
     ("postgres_major", 17, "PostgreSQL major"),
     ("challenge_sha256", "0" * 64, "challenge binding"),
     ("harness_sha256", "0" * 64, "harness binding"),
+    ("request_sha256", "0" * 64, "request binding"),
     ("observer_host_sha256", "INVALID", "observer host"),
     ("database_cluster_sha256", "INVALID", "database cluster"),
     ("policy_generation", True, "policy generation"),
-    ("policy_generation", 0, "policy generation"),
+    ("policy_generation", 6, "policy generation"),
     ("observed_from", "2026-12-04T07:59:30.000000Z", "interval"),
     ("observed_until", "2026-12-04T08:00:01.000000Z", "interval"),
     ("issued_at", "2026-12-04T07:58:00.000000Z", "interval"),
@@ -196,7 +219,9 @@ def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
         bundles, pinned_public_key=PUBLIC, expected_signer=SIGNER,
         expected_source_commit=SOURCE, expected_tested_commit=TESTED,
         expected_challenges={16: "1" * 64, 17: "2" * 64},
-        expected_harness_sha256=HARNESS, now=NOW,
+        expected_harness_sha256=HARNESS,
+        expected_request_sha256=request_digest(), expected_policy_generation=7,
+        now=NOW,
     )
     assert result["postgres_majors"] == [16, 17]
     assert result["admission_issued"] is False
@@ -222,4 +247,81 @@ def test_dual_matrix_cross_binding_faults_fail_closed(fault):
             bundles, pinned_public_key=PUBLIC, expected_signer=SIGNER,
             expected_source_commit=SOURCE, expected_tested_commit=TESTED,
             expected_challenges=challenges, expected_harness_sha256=HARNESS, now=NOW,
+            expected_request_sha256=request_digest(), expected_policy_generation=7,
         )
+
+
+def test_canonical_request_binds_operator_expectations_without_authority():
+    raw = request_bytes()
+    request = verify_proof_request(
+        raw, expected_request_sha256=hashlib.sha256(raw).hexdigest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    assert request["protocol"] == REQUEST_PROTOCOL
+    assert request["challenges"] == {16: "1" * 64, 17: "2" * 64}
+    assert request["policy_generation"] == 7
+    assert request["admission_authority"] is False
+
+
+@pytest.mark.parametrize("fault", [
+    "digest", "key", "expired", "noncanonical", "extra", "requirements",
+    "authority", "same-challenge", "wrong-order", "missing-major",
+])
+def test_request_manifest_faults_fail_closed(fault):
+    raw = request_bytes()
+    expected = hashlib.sha256(raw).hexdigest()
+    key, now = PUBLIC, NOW
+    if fault == "digest":
+        expected = "0" * 64
+    elif fault == "key":
+        key = Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    elif fault == "expired":
+        now = datetime(2026, 12, 4, 8, 16, tzinfo=timezone.utc)
+    else:
+        value = json.loads(raw)
+        if fault == "noncanonical":
+            raw = json.dumps(value, indent=2).encode(); expected = hashlib.sha256(raw).hexdigest()
+        elif fault == "extra":
+            value["worker_claim"] = True
+        elif fault == "requirements":
+            value["requirements"][0] = "forged-pass"
+        elif fault == "authority":
+            value["admission_authority"] = True
+        elif fault == "same-challenge":
+            value["matrices"][1]["challenge_sha256"] = value["matrices"][0]["challenge_sha256"]
+        elif fault == "wrong-order":
+            value["matrices"].reverse()
+        else:
+            value["matrices"].pop()
+        if fault != "noncanonical":
+            raw = canonical(value); expected = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(PositiveProofError):
+        verify_proof_request(raw, expected_request_sha256=expected,
+                             pinned_public_key=key, now=now)
+
+
+def test_request_builder_rejects_reused_challenge_and_overlong_window():
+    common = dict(
+        pinned_public_key=PUBLIC, signer=SIGNER, source_commit=SOURCE,
+        tested_commit=TESTED, harness_sha256=HARNESS, policy_generation=7,
+        requested_at=REQUESTED_AT,
+    )
+    with pytest.raises(PositiveProofError, match="distinct"):
+        build_proof_request(**common, challenges={16: "1" * 64, 17: "1" * 64},
+                            not_after=NOT_AFTER)
+    with pytest.raises(PositiveProofError, match="interval"):
+        build_proof_request(**common, challenges={16: "1" * 64, 17: "2" * 64},
+                            not_after=datetime(2026, 12, 4, 9, 0, 1, tzinfo=timezone.utc))
+
+
+def test_signed_matrices_are_bound_to_exact_request_digest():
+    raw = request_bytes()
+    result = verify_matrices_from_request(
+        {16: signed(proof_payload(16)), 17: signed(proof_payload(17))}, raw,
+        expected_request_sha256=hashlib.sha256(raw).hexdigest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    )
+    assert result["request_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert result["policy_generation"] == 7
+    assert result["admission_issued"] is False

@@ -19,9 +19,11 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PROTOCOL = "hope-independent-positive-proof-matrix-v1"
+REQUEST_PROTOCOL = "hope-independent-positive-proof-request-v1"
 DOMAIN = b"HOPE-INDEPENDENT-POSITIVE-PROOF-MATRIX-V1\x00"
 MAX_BUNDLE_BYTES = 1_048_576
 MAX_LIFETIME = timedelta(minutes=15)
+MAX_REQUEST_LIFETIME = timedelta(hours=1)
 
 REQUIREMENTS = (
     "forged_authority_signature",
@@ -54,9 +56,16 @@ _PAYLOAD_KEYS = {
     "protocol", "signer", "public_key_sha256", "source_commit",
     "tested_commit", "postgres_major", "challenge_sha256", "harness_sha256",
     "observer_host_sha256", "database_cluster_sha256", "policy_generation",
-    "observed_from", "observed_until", "issued_at", "expires_at", "cases",
+    "request_sha256", "observed_from", "observed_until", "issued_at",
+    "expires_at", "cases",
 }
 _CASE_KEYS = {"requirement", "status", "evidence_sha256", "case_nonce_sha256"}
+_REQUEST_KEYS = {
+    "protocol", "signer", "public_key_sha256", "source_commit",
+    "tested_commit", "harness_sha256", "policy_generation", "requested_at",
+    "not_after", "matrices", "requirements", "admission_authority",
+}
+_REQUEST_MATRIX_KEYS = {"postgres_major", "challenge_sha256"}
 
 
 class PositiveProofError(ValueError):
@@ -115,6 +124,131 @@ def _case_nonce(challenge: str, requirement: str) -> str:
     return _sha256(bytes.fromhex(challenge) + b"\x00" + requirement.encode("ascii"))
 
 
+def build_proof_request(
+    *,
+    pinned_public_key: bytes,
+    signer: str,
+    source_commit: str,
+    tested_commit: str,
+    harness_sha256: str,
+    policy_generation: int,
+    challenges: Mapping[int, str],
+    requested_at: datetime,
+    not_after: datetime,
+) -> bytes:
+    """Build canonical bytes for an operator-controlled external proof request.
+
+    Challenge creation and custody remain outside HOPE.  The returned bytes grant no
+    authority; the operator must distribute and pin their SHA-256 out of band.
+    """
+    if len(pinned_public_key) != 32:
+        raise PositiveProofError("invalid pinned public key")
+    if not isinstance(signer, str) or _IDENTITY.fullmatch(signer) is None:
+        raise PositiveProofError("invalid signer identity")
+    source = _require_hex(source_commit, _HEX40, "source commit")
+    tested = _require_hex(tested_commit, _HEX40, "tested commit")
+    harness = _require_hex(harness_sha256, _HEX64, "harness digest")
+    if type(policy_generation) is not int or policy_generation < 1:
+        raise PositiveProofError("invalid policy generation")
+    if set(challenges) != {16, 17}:
+        raise PositiveProofError("both PostgreSQL 16 and 17 challenges are required")
+    challenge16 = _require_hex(challenges[16], _HEX64, "PostgreSQL 16 challenge")
+    challenge17 = _require_hex(challenges[17], _HEX64, "PostgreSQL 17 challenge")
+    if challenge16 == challenge17:
+        raise PositiveProofError("PostgreSQL challenges must be distinct")
+    if any(value.tzinfo is None or value.utcoffset() is None
+           for value in (requested_at, not_after)):
+        raise PositiveProofError("request timestamps must be timezone-aware")
+    requested_at = requested_at.astimezone(timezone.utc)
+    not_after = not_after.astimezone(timezone.utc)
+    if not requested_at < not_after or not_after - requested_at > MAX_REQUEST_LIFETIME:
+        raise PositiveProofError("invalid proof request interval")
+    timestamp = lambda value: value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return _canonical({
+        "protocol": REQUEST_PROTOCOL,
+        "signer": signer,
+        "public_key_sha256": _sha256(pinned_public_key),
+        "source_commit": source,
+        "tested_commit": tested,
+        "harness_sha256": harness,
+        "policy_generation": policy_generation,
+        "requested_at": timestamp(requested_at),
+        "not_after": timestamp(not_after),
+        "matrices": [
+            {"postgres_major": 16, "challenge_sha256": challenge16},
+            {"postgres_major": 17, "challenge_sha256": challenge17},
+        ],
+        "requirements": list(REQUIREMENTS),
+        "admission_authority": False,
+    })
+
+
+def verify_proof_request(
+    raw: bytes,
+    *,
+    expected_request_sha256: str,
+    pinned_public_key: bytes,
+    now: datetime,
+) -> dict[str, Any]:
+    """Validate canonical operator request bytes against an out-of-band digest."""
+    if len(raw) > MAX_BUNDLE_BYTES:
+        raise PositiveProofError("proof request too large")
+    expected_digest = _require_hex(expected_request_sha256, _HEX64, "request digest")
+    if _sha256(raw) != expected_digest:
+        raise PositiveProofError("request digest mismatch")
+    if len(pinned_public_key) != 32:
+        raise PositiveProofError("invalid pinned public key")
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise PositiveProofError("now must be timezone-aware")
+    try:
+        request = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant, parse_float=_reject_float,
+        )
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise PositiveProofError("invalid proof request JSON") from exc
+    if not isinstance(request, dict) or set(request) != _REQUEST_KEYS:
+        raise PositiveProofError("invalid proof request")
+    if _canonical(request) != raw:
+        raise PositiveProofError("non-canonical proof request")
+    if request["protocol"] != REQUEST_PROTOCOL:
+        raise PositiveProofError("wrong proof request protocol")
+    if not isinstance(request["signer"], str) or _IDENTITY.fullmatch(request["signer"]) is None:
+        raise PositiveProofError("invalid signer identity")
+    if request["public_key_sha256"] != _sha256(pinned_public_key):
+        raise PositiveProofError("public key fingerprint mismatch")
+    _require_hex(request["source_commit"], _HEX40, "source commit")
+    _require_hex(request["tested_commit"], _HEX40, "tested commit")
+    _require_hex(request["harness_sha256"], _HEX64, "harness digest")
+    if type(request["policy_generation"]) is not int or request["policy_generation"] < 1:
+        raise PositiveProofError("invalid policy generation")
+    requested_at = _timestamp(request["requested_at"], "request time")
+    not_after = _timestamp(request["not_after"], "request deadline")
+    now = now.astimezone(timezone.utc)
+    if not requested_at <= now <= not_after or not_after - requested_at > MAX_REQUEST_LIFETIME:
+        raise PositiveProofError("expired or invalid proof request interval")
+    if request["requirements"] != list(REQUIREMENTS):
+        raise PositiveProofError("proof request requirement mismatch")
+    if request["admission_authority"] is not False:
+        raise PositiveProofError("proof request cannot grant admission authority")
+    matrices = request["matrices"]
+    if not isinstance(matrices, list) or len(matrices) != 2:
+        raise PositiveProofError("invalid proof request matrices")
+    challenges: dict[int, str] = {}
+    for expected_major, item in zip((16, 17), matrices, strict=True):
+        if not isinstance(item, dict) or set(item) != _REQUEST_MATRIX_KEYS:
+            raise PositiveProofError("invalid proof request matrix")
+        if item["postgres_major"] != expected_major:
+            raise PositiveProofError("proof request PostgreSQL order mismatch")
+        challenges[expected_major] = _require_hex(
+            item["challenge_sha256"], _HEX64, "challenge"
+        )
+    if challenges[16] == challenges[17]:
+        raise PositiveProofError("PostgreSQL challenges must be distinct")
+    return {**request, "request_sha256": expected_digest,
+            "challenges": challenges, "admission_authority": False}
+
+
 def verify_signed_matrix(
     raw: bytes,
     *,
@@ -125,6 +259,8 @@ def verify_signed_matrix(
     expected_postgres_major: int,
     expected_challenge_sha256: str,
     expected_harness_sha256: str,
+    expected_request_sha256: str,
+    expected_policy_generation: int,
     now: datetime,
 ) -> dict[str, Any]:
     """Validate one PG16/17 proof matrix without granting admission authority."""
@@ -161,6 +297,7 @@ def verify_signed_matrix(
     tested = _require_hex(payload["tested_commit"], _HEX40, "tested commit")
     challenge = _require_hex(payload["challenge_sha256"], _HEX64, "challenge")
     harness = _require_hex(payload["harness_sha256"], _HEX64, "harness digest")
+    request_digest = _require_hex(payload["request_sha256"], _HEX64, "request digest")
     _require_hex(payload["observer_host_sha256"], _HEX64, "observer host identity")
     _require_hex(payload["database_cluster_sha256"], _HEX64, "database cluster identity")
     if source != expected_source_commit or tested != expected_tested_commit:
@@ -169,10 +306,14 @@ def verify_signed_matrix(
         raise PositiveProofError("challenge binding mismatch")
     if harness != expected_harness_sha256:
         raise PositiveProofError("harness binding mismatch")
+    if request_digest != expected_request_sha256:
+        raise PositiveProofError("request binding mismatch")
     if payload["postgres_major"] != expected_postgres_major or expected_postgres_major not in (16, 17):
         raise PositiveProofError("PostgreSQL major mismatch")
-    if type(payload["policy_generation"]) is not int or payload["policy_generation"] < 1:
-        raise PositiveProofError("invalid policy generation")
+    if (type(payload["policy_generation"]) is not int
+            or payload["policy_generation"] != expected_policy_generation
+            or expected_policy_generation < 1):
+        raise PositiveProofError("policy generation mismatch")
 
     observed_from = _timestamp(payload["observed_from"], "observation start")
     observed_until = _timestamp(payload["observed_until"], "observation end")
@@ -225,6 +366,7 @@ def verify_signed_matrix(
         "tested_commit": tested,
         "harness_sha256": harness,
         "challenge_sha256": challenge,
+        "request_sha256": request_digest,
         "observer_host_sha256": payload["observer_host_sha256"],
         "database_cluster_sha256": payload["database_cluster_sha256"],
         "policy_generation": payload["policy_generation"],
@@ -242,6 +384,8 @@ def verify_pg16_pg17_matrices(
     expected_tested_commit: str,
     expected_challenges: Mapping[int, str],
     expected_harness_sha256: str,
+    expected_request_sha256: str,
+    expected_policy_generation: int,
     now: datetime,
 ) -> dict[str, Any]:
     """Require complete, distinct matrices for both supported PostgreSQL majors."""
@@ -257,7 +401,9 @@ def verify_pg16_pg17_matrices(
             expected_tested_commit=expected_tested_commit,
             expected_postgres_major=major,
             expected_challenge_sha256=expected_challenges[major],
-            expected_harness_sha256=expected_harness_sha256, now=now,
+            expected_harness_sha256=expected_harness_sha256,
+            expected_request_sha256=expected_request_sha256,
+            expected_policy_generation=expected_policy_generation, now=now,
         )
         for major in (16, 17)
     }
@@ -272,6 +418,33 @@ def verify_pg16_pg17_matrices(
         "source_commit": expected_source_commit,
         "tested_commit": expected_tested_commit,
         "harness_sha256": expected_harness_sha256,
+        "request_sha256": expected_request_sha256,
+        "policy_generation": expected_policy_generation,
         "signer": expected_signer,
         "admission_issued": False,
     }
+
+
+def verify_matrices_from_request(
+    bundles: Mapping[int, bytes],
+    request_raw: bytes,
+    *,
+    expected_request_sha256: str,
+    pinned_public_key: bytes,
+    now: datetime,
+) -> dict[str, Any]:
+    """Validate a pinned request and its two signed responses as one handoff."""
+    request = verify_proof_request(
+        request_raw, expected_request_sha256=expected_request_sha256,
+        pinned_public_key=pinned_public_key, now=now,
+    )
+    return verify_pg16_pg17_matrices(
+        bundles, pinned_public_key=pinned_public_key,
+        expected_signer=request["signer"],
+        expected_source_commit=request["source_commit"],
+        expected_tested_commit=request["tested_commit"],
+        expected_challenges=request["challenges"],
+        expected_harness_sha256=request["harness_sha256"],
+        expected_request_sha256=request["request_sha256"],
+        expected_policy_generation=request["policy_generation"], now=now,
+    )

@@ -68,6 +68,13 @@ duplicate JSON keys, stale or replayed challenges, reused case evidence, reorder
 failed cases, key/commit/harness drift and signature changes fail closed. Validation
 returns `admission_issued: false`: this is an evidence transport boundary, not an issuer,
 session proxy, proof executor, database approval or substitute for an independent host.
+The canonical request manifest additionally binds the exact expected policy generation,
+source/tested commits, harness, pinned observer key and separate PG16/17 challenges to an
+operator-pinned request digest. Each signed matrix must carry that digest. This prevents
+two mutually consistent but rolled-back matrices from satisfying a current request.
+Challenge generation, request-digest distribution, key custody and execution remain
+external operator/reviewer responsibilities; HOPE neither generates nor stores private
+keys and the manifest's `admission_authority` is always false.
 
 ## Database privileges and COMMIT limitations
 
