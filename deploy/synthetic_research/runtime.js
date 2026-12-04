@@ -36,15 +36,70 @@
     };
   }
 
+  function tradeSummary(trade, currency) {
+    if (!trade) return 'Trade analytics UNAVAILABLE';
+    return `Completed trades ${trade.completed_trades}\n` +
+      `Gross profit / loss ${trade.gross_profit} / ${trade.gross_loss} ${currency}\n` +
+      `Net profit / loss ${trade.net_profit} / ${trade.net_loss} ${currency}\n` +
+      `Net profit factor ${trade.net_profit_factor ?? 'UNAVAILABLE'}\n` +
+      `Fill turnover ${trade.turnover} ${currency}`;
+  }
+
+  function drawEquity(market, cases, metrics) {
+    const canvas = element(`${market}-equity`);
+    const label = element(`${market}-equity-label`);
+    const context = canvas?.getContext?.('2d');
+    if (!context || !label) return;
+    const colors = {FILLED: '#60d4ae', NO_TRADE: '#78aefc', RISK_BLOCKED: '#f5bc68'};
+    const series = cases.flatMap(row => {
+      const curve = metrics?.[`SYNTHETIC_LAB_${market}_${row.scenario}.json`]?.equity_curve;
+      return curve?.points.length ? [{row, curve}] : [];
+    });
+    canvas.hidden = series.length === 0;
+    if (!series.length) {
+      label.textContent = 'Equity curve unavailable.';
+      return;
+    }
+    const points = series.flatMap(({curve}) => curve.points);
+    const values = points.map(([, value]) => Number(value));
+    const times = points.map(([at]) => Date.parse(at));
+    const low = Math.min(...values), high = Math.max(...values);
+    const first = Math.min(...times), last = Math.max(...times);
+    const width = canvas.width, height = canvas.height, inset = 12;
+    context.clearRect(0, 0, width, height);
+    for (const {row, curve} of series) {
+      context.strokeStyle = colors[row.scenario];
+      context.lineWidth = 2;
+      context.setLineDash(row.scenario === 'FILLED' ? [] : row.scenario === 'NO_TRADE' ? [6, 4] : [2, 4]);
+      context.beginPath();
+      curve.points.forEach(([at, equity], index) => {
+        const x = first === last ? width / 2 : inset + (Date.parse(at) - first) / (last - first) * (width - 2 * inset);
+        const y = low === high ? height / 2 : height - inset - (Number(equity) - low) / (high - low) * (height - 2 * inset);
+        if (index === 0) {
+          context.moveTo(x, y);
+          if (curve.points.length === 1) context.lineTo(x + 1, y);
+        } else context.lineTo(x, y);
+      });
+      context.stroke();
+    }
+    const currency = series[0].row.currency;
+    const range = `Synthetic equity ${low}–${high} ${currency} · ${new Date(first).toISOString()} to ${new Date(last).toISOString()}`;
+    const styles = {FILLED: 'solid', NO_TRADE: 'dashed', RISK_BLOCKED: 'dotted'};
+    const legend = series.map(({row, curve}) => `${row.scenario} (${styles[row.scenario]}) · ${curve.points.length}/${curve.valuation_count} valuations`);
+    label.textContent = [range, ...legend].join('\n');
+  }
+
   function show(model, status, now, transportFailed = false) {
     SyntheticPreview.render(model, element, now);
     for (const market of ['INDIA', 'USA']) {
-      const details = model.cases.filter(row => row.market === market).map(row => {
+      const cases = model.cases.filter(row => row.market === market);
+      const details = cases.map(row => {
         const observed = status.metricsCases?.[`SYNTHETIC_LAB_${row.market}_${row.scenario}.json`];
         if (!observed) return `${row.scenario} · Additional stored research metrics UNAVAILABLE`;
-        return `${row.scenario} · Research evidence recorded ${observed.research_evidence_recorded_at}\nBacktest max drawdown ${observed.max_drawdown}\nBacktest realized / unrealized P&L ${observed.backtest_realized_pnl??'UNAVAILABLE'} / ${observed.backtest_unrealized_pnl??'UNAVAILABLE'}\nBacktest commissions ${observed.backtest_commissions??'UNAVAILABLE'} · unfilled orders ${observed.unfilled_orders}\nSimulated outcome reason ${observed.simulated_reason??'UNAVAILABLE'}`;
+        return `${row.scenario} · Research evidence recorded ${observed.research_evidence_recorded_at}\nBacktest max drawdown ${observed.max_drawdown}\nBacktest realized / unrealized P&L ${observed.backtest_realized_pnl??'UNAVAILABLE'} / ${observed.backtest_unrealized_pnl??'UNAVAILABLE'}\nBacktest commissions ${observed.backtest_commissions??'UNAVAILABLE'} · unfilled orders ${observed.unfilled_orders}\nSimulated outcome reason ${observed.simulated_reason??'UNAVAILABLE'}\n${tradeSummary(observed.trade_analytics, row.currency)}`;
       });
       element(market).textContent += '\nSTORED RESEARCH METRICS\n' + details.join('\n\n');
+      drawEquity(market, cases, status.metricsCases);
     }
     const stale = now - Date.parse(status.research_finished_at) > maxAgeMs;
     element('freshness').textContent =
@@ -131,6 +186,32 @@
                 field => value[field] === null || decimal(value[field])) ||
             !Number.isSafeInteger(value.unfilled_orders) || value.unfilled_orders < 0 ||
             !(value.simulated_reason === null || /^[A-Z_]{1,60}$/.test(value.simulated_reason))) throw Error('METRICS_SCHEMA');
+        if (value.trade_analytics !== undefined) {
+          const trade = value.trade_analytics;
+          const nonnegative = field => decimal(field) && Number(field) >= 0;
+          if (!trade || !Number.isSafeInteger(trade.completed_trades) || trade.completed_trades < 0 ||
+              !['gross_profit', 'gross_loss', 'net_profit', 'net_loss', 'turnover'].every(key => nonnegative(trade[key])) ||
+              (Number(trade.net_loss) === 0 ? trade.net_profit_factor !== null : !nonnegative(trade.net_profit_factor))) {
+            throw Error('TRADE_METRICS_SCHEMA');
+          }
+        }
+        if (value.equity_curve !== undefined) {
+          const curve = value.equity_curve;
+          if (!curve || !Number.isSafeInteger(curve.valuation_count) || curve.valuation_count < 0 ||
+              !Array.isArray(curve.points) || curve.points.length !== Math.min(curve.valuation_count, 32)) {
+            throw Error('EQUITY_CURVE_SCHEMA');
+          }
+          let previous = -Infinity;
+          for (const point of curve.points) {
+            if (!Array.isArray(point) || point.length !== 2 || !decimal(point[1])) throw Error('EQUITY_CURVE_POINT');
+            const at = Date.parse(point[0]);
+            if (typeof point[0] !== 'string' || !/(?:Z|[+-]\d\d:\d\d)$/.test(point[0]) ||
+                !Number.isFinite(at) || at < previous || at > finish) {
+              throw Error('EQUITY_CURVE_TIME');
+            }
+            previous = at;
+          }
+        }
       }
       status.metricsCases = metrics.cases;
       show(model, status, now);

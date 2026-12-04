@@ -35,6 +35,9 @@ class TradeMetrics:
     total_commission: Decimal
     total_slippage: Decimal
     turnover: Decimal
+    net_profit: Decimal
+    net_loss: Decimal
+    net_profit_factor: Decimal | None
 
 
 def _signed(fill: Fill) -> Decimal:
@@ -42,7 +45,7 @@ def _signed(fill: Fill) -> Decimal:
 
 
 def reconstruct_completed_trades(fills: Iterable[Fill]) -> tuple[CompletedTrade, ...]:
-    """Reconstruct average-cost completed trades from an ordered fill stream.
+    """Reconstruct completed trades from an ordered fill stream using FIFO lots.
 
     Lots are signed: positive quantities are long entries and negative quantities
     are short entries. A fill may close part of a position and reverse through
@@ -103,12 +106,15 @@ def reconstruct_completed_trades(fills: Iterable[Fill]) -> tuple[CompletedTrade,
 
 
 def calculate_trade_metrics(fills: Iterable[Fill]) -> TradeMetrics:
+    """Calculate gross and commission-adjusted results from executed fill prices."""
     ordered = tuple(fills)
     trades = reconstruct_completed_trades(ordered)
     winners = [trade for trade in trades if trade.net_pnl > 0]
     losers = [trade for trade in trades if trade.net_pnl < 0]
-    gross_profit = sum((trade.gross_pnl for trade in winners), Decimal("0"))
-    gross_loss = -sum((trade.gross_pnl for trade in losers), Decimal("0"))
+    gross_profit = sum((trade.gross_pnl for trade in trades if trade.gross_pnl > 0), Decimal("0"))
+    gross_loss = -sum((trade.gross_pnl for trade in trades if trade.gross_pnl < 0), Decimal("0"))
+    net_profit = sum((trade.net_pnl for trade in winners), Decimal("0"))
+    net_loss = -sum((trade.net_pnl for trade in losers), Decimal("0"))
     profit_factor = Decimal("0") if gross_loss == 0 else gross_profit / gross_loss
     expectancy = Decimal("0") if not trades else sum((t.net_pnl for t in trades), Decimal("0")) / Decimal(len(trades))
     total_commission = sum((fill.commission for fill in ordered), Decimal("0"))
@@ -127,4 +133,7 @@ def calculate_trade_metrics(fills: Iterable[Fill]) -> TradeMetrics:
         total_commission=total_commission,
         total_slippage=total_slippage,
         turnover=turnover,
+        net_profit=net_profit,
+        net_loss=net_loss,
+        net_profit_factor=None if net_loss == 0 else net_profit / net_loss,
     )
