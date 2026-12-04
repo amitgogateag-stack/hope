@@ -163,6 +163,15 @@ const SyntheticPreview = (() => {
         if(metrics.return_over_cash!==undefined)number(metrics.return_over_cash,'HOLDOUT_METRIC_INVALID');
         if(metrics.peak_gross_exposure!==undefined)
           require(number(metrics.peak_gross_exposure,'HOLDOUT_METRIC_INVALID')>=0,'HOLDOUT_METRIC_INVALID');
+        if(metrics.missing_regime_decisions!==undefined){
+          const count=number(metrics.missing_regime_decisions,'HOLDOUT_MISSING_REGIME_INVALID');
+          require(Number.isSafeInteger(count)&&count>=0&&Array.isArray(row.trace),'HOLDOUT_MISSING_REGIME_INVALID');
+          const observations=row.trace.filter(entry=>entry?.reason==='REGIME_DECISION_UNAVAILABLE');
+          const times=observations.map(entry=>entry.at);
+          require(count===times.length&&new Set(times).size===count&&
+            observations.every(entry=>entry.input_sha256===null&&Number.isFinite(stamp(entry.at))),
+            'HOLDOUT_MISSING_REGIME_INVALID');
+        }
         const [gross,net,commission]=[metrics.gross_pnl,metrics.net_pnl,metrics.commissions].map(Number);
         const tolerance=8*Number.EPSILON*Math.max(1,Math.abs(gross),Math.abs(net),commission);
         require(Math.abs(gross-commission-net)<=tolerance,'HOLDOUT_PNL_MISMATCH');
@@ -255,7 +264,8 @@ const SyntheticPreview = (() => {
           ' · drawdown '+m.drawdown+' · gross profit factor '+(m.gross_profit_factor??'UNAVAILABLE')+
           ' · net profit factor '+(m.net_profit_factor??'UNAVAILABLE')+
           ' · return on starting cash '+(m.return_over_cash??'UNAVAILABLE')+
-          ' · peak gross exposure '+(m.peak_gross_exposure===undefined?'UNAVAILABLE':m.peak_gross_exposure+' '+currency)).join('\n');
+          ' · peak gross exposure '+(m.peak_gross_exposure===undefined?'UNAVAILABLE':m.peak_gross_exposure+' '+currency)+
+          ' · missing regime decisions '+(m.missing_regime_decisions??'UNAVAILABLE')).join('\n');
     }).join('\n\n')||'UNAVAILABLE';
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);

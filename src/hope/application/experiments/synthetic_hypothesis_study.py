@@ -97,6 +97,7 @@ class HypothesisFoldResult:
     gross_profit_factor: Decimal | None
     net_profit_factor: Decimal | None
     executed_slippage: Decimal
+    missing_regime_decisions: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +166,8 @@ def run_synthetic_hypothesis_study(
             position_seen = None
             decision = regime_by_clock.get(clock)
             if decision is None:
+                trace.append({"at": clock.isoformat(), "reason": "REGIME_DECISION_UNAVAILABLE",
+                              "input_sha256": None})
                 return None
             signal = evaluate_regime_hypothesis(plan.hypothesis, context, decision, expected_plan_sha256=plan.hypothesis.digest)
             trace.append({"at": clock.isoformat(), "reason": signal.reason, "input_sha256": signal.input_sha256})
@@ -199,7 +202,10 @@ def run_synthetic_hypothesis_study(
                                       matched_trade_lots=trades.completed_trades,
                                       gross_profit_factor=trades.profit_factor if trades.gross_loss else None,
                                       net_profit_factor=trades.net_profit_factor,
-                                      executed_slippage=trades.total_slippage)
+                                      executed_slippage=trades.total_slippage,
+                                      missing_regime_decisions=sum(
+                                          row["reason"] == "REGIME_DECISION_UNAVAILABLE" for row in trace
+                                      ))
         results.append(result)
         evidence.append({
             "start": start.isoformat(), "end": end.isoformat(), "trace": trace,
