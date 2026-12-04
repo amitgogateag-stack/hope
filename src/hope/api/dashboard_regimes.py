@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from re import fullmatch
+from typing import TYPE_CHECKING
 
-from hope.application.experiments.market_regime import RegimeDecision
-from hope.application.experiments.regime_family_evaluation import regime_family_eligibility
+from hope.api.dashboard_regime_portfolio import portfolio_at_decision, verify_portfolio_at_decision
+from hope.application.experiments.strategy_family_eligibility import catalog_regime_eligibility
 from hope.domain.strategy_family import ResearchMarket, ResearchRegime
+
+if TYPE_CHECKING:
+    from hope.application.experiments.market_regime import RegimeDecision
+    from hope.application.experiments.regime_portfolio import RegimePortfolioObservation
 
 SCHEMA = "hope.dashboard.synthetic-regimes.v1"
 HISTORY_LIMIT = 12
@@ -23,7 +28,9 @@ REASONS = {
 }
 
 
-def synthetic_regime_projection(decisions: tuple[RegimeDecision, ...]) -> dict:
+def synthetic_regime_projection(
+    decisions: tuple[RegimeDecision, ...], *, portfolios: tuple[RegimePortfolioObservation, ...] = (),
+) -> dict:
     by_market: dict[str, list[RegimeDecision]] = {market.value: [] for market in ResearchMarket}
     for decision in decisions:
         by_market[decision.market.value].append(decision)
@@ -43,6 +50,13 @@ def synthetic_regime_projection(decisions: tuple[RegimeDecision, ...]) -> dict:
         markets[market] = {"freshness": "UNAVAILABLE", "history": history_items}
         if ordered:
             markets[market]["eligibility_at_decision"] = _eligibility(ordered[-1])
+    seen = set()
+    for portfolio in portfolios:
+        market = portfolio.market.value
+        if market in seen:
+            raise ValueError("HOPE_DASHBOARD_PORTFOLIO_DUPLICATE_MARKET")
+        seen.add(market)
+        markets[market]["portfolio_at_decision"] = portfolio_at_decision(portfolio)
     return {"schema": SCHEMA, "markets": markets}
 
 
@@ -55,8 +69,9 @@ def verified_synthetic_regimes(value: object, *, generated: datetime, observed_a
     result = {}
     for market in ResearchMarket:
         payload = markets[market.value]
-        legacy_fields = {"freshness", "history"}
-        if not isinstance(payload, dict) or set(payload) not in (legacy_fields, legacy_fields | {"eligibility_at_decision"}):
+        base_fields = {"freshness", "history"}
+        if (not isinstance(payload, dict) or not base_fields <= set(payload)
+                or not set(payload) <= base_fields | {"eligibility_at_decision", "portfolio_at_decision"}):
             raise ValueError("HOPE_DASHBOARD_REGIME_MARKET_INVALID")
         history = payload["history"]
         if not isinstance(history, list) or len(history) > HISTORY_LIMIT:
@@ -69,6 +84,11 @@ def verified_synthetic_regimes(value: object, *, generated: datetime, observed_a
             not clean or payload["eligibility_at_decision"] != _eligibility_for_row(market, clean[-1])
         ):
             raise ValueError("HOPE_DASHBOARD_REGIME_ELIGIBILITY_MISMATCH")
+        portfolio = None
+        if "portfolio_at_decision" in payload:
+            if not clean:
+                raise ValueError("HOPE_DASHBOARD_PORTFOLIO_DECISION_REQUIRED")
+            portfolio = verify_portfolio_at_decision(payload["portfolio_at_decision"], market=market, decision=clean[-1])
         clean = [item for item in clean if datetime.fromisoformat(item["decision_at"]) <= observed_at]
         latest = clean[-1] if clean else None
         deadline = latest["fresh_until"] if latest else None
@@ -80,10 +100,14 @@ def verified_synthetic_regimes(value: object, *, generated: datetime, observed_a
         result[market.value] = {"freshness": freshness, "history": clean}
         if latest is not None and "eligibility_at_decision" in payload:
             result[market.value]["eligibility_at_decision"] = _eligibility_for_row(market, latest)
+        if latest is not None and portfolio is not None and latest["decision_at"] == portfolio["as_of"]:
+            result[market.value]["portfolio_at_decision"] = portfolio
     return {"schema": SCHEMA, "markets": result}
 
 
 def _eligibility(decision: RegimeDecision) -> list[dict[str, str]]:
+    from hope.application.experiments.regime_family_evaluation import regime_family_eligibility
+
     return [{"family": finding.family, "reason": finding.reason} for finding in regime_family_eligibility(
         decision, market=decision.market, at=decision.as_of, expected_config_sha256=decision.config_sha256,
     )]
@@ -91,11 +115,8 @@ def _eligibility(decision: RegimeDecision) -> list[dict[str, str]]:
 
 def _eligibility_for_row(market: ResearchMarket, row: dict) -> list[dict[str, str]]:
     label = None if row["label"] == "UNKNOWN" else ResearchRegime(row["label"])
-    return _eligibility(RegimeDecision(
-        market, _timestamp(row["decision_at"]), row["config_sha256"], row["input_sha256"],
-        label, row["reason"], None, _timestamp(row["session_end"]) if row["session_end"] else None,
-        _timestamp(row["fresh_until"]) if row["fresh_until"] else None,
-    ))
+    return [{"family": finding.family, "reason": finding.reason}
+            for finding in catalog_regime_eligibility(market, label)]
 
 
 def _verify_entry(row: object, generated: datetime) -> dict:

@@ -63,3 +63,47 @@ def test_synthetic_regime_payload_rejects_bad_provenance_or_evidence(change):
         row["input_sha256"] = None
     with pytest.raises(ValueError, match="HOPE_DASHBOARD_REGIME"):
         verified_snapshot_payload(json.dumps(source).encode(), now=NOW)
+
+@pytest.mark.parametrize("bad_field,bad_value", [
+    ("currency", "USD"), ("net_exposure", "151"), ("gross_pnl", "25"),
+    ("regime_input_sha256", "9" * 64),
+])
+def test_synthetic_portfolio_evidence_reconciles_and_rejects_mutation(bad_field, bad_value):
+    from hope.api.dashboard_regime_portfolio import verify_portfolio_at_decision
+
+    decision = fixture()["regime_research"]["markets"]["INDIA"]["history"][0]
+    portfolio = {
+        "as_of": decision["decision_at"], "currency": "INR", "scope_sha256": "3" * 64,
+        "regime_input_sha256": decision["input_sha256"], "long_gross_exposure": "400",
+        "short_gross_exposure": "250", "net_exposure": "150", "gross_to_equity": "0.65",
+        "cash_to_equity": "0.85", "drawdown": "0.2", "max_exit_bars_at_observed_volume": None,
+        "cash": "850", "equity": "1000", "total_pnl": "20", "commissions": "2",
+        "realized_pnl": "0", "unrealized_pnl": "22", "gross_pnl": "22",
+        "sectors": [
+            {"sector": "FINANCIALS", "long_exposure": "0", "short_exposure": "250"},
+            {"sector": "TECHNOLOGY", "long_exposure": "400", "short_exposure": "0"},
+        ],
+    }
+    assert verify_portfolio_at_decision(portfolio, market=ResearchMarket.INDIA, decision=decision) == portfolio
+    portfolio[bad_field] = bad_value
+    with pytest.raises(ValueError, match="HOPE_DASHBOARD_PORTFOLIO"):
+        verify_portfolio_at_decision(portfolio, market=ResearchMarket.INDIA, decision=decision)
+
+def test_regime_snapshot_verifies_with_os_python_without_site_packages():
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    source = Path(__file__).resolve().parents[2] / "src"
+    program = (
+        "import sys; from datetime import UTC, datetime; "
+        f"sys.path.insert(0, {str(source)!r}); "
+        "from hope.api.snapshot_contract import verified_snapshot_payload; "
+        "payload, _ = verified_snapshot_payload(sys.stdin.buffer.read(), "
+        "now=datetime(2026, 10, 12, tzinfo=UTC)); "
+        "assert b'ELIGIBLE_FOR_RESEARCH' in payload; "
+        "assert 'pydantic' not in sys.modules and 'sqlalchemy' not in sys.modules"
+    )
+    result = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", program],
+                            input=json.dumps(fixture()).encode(), capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr.decode()

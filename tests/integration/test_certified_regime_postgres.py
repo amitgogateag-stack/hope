@@ -14,14 +14,19 @@ from sqlalchemy import text
 from hope.api.dashboard_regimes import synthetic_regime_projection, verified_synthetic_regimes
 from hope.application.experiments.evaluation_protocol import REQUIRED_EVALUATION_STAGES, ResearchEvaluationPlanDefinition
 from hope.application.experiments.market_regime import RegimeConfig
+from hope.application.experiments.regime_portfolio import PortfolioResearchScope, observe_regime_portfolio
 from hope.application.experiments.strategy_family_evaluation import StrategyFamilyEvaluationBindingError
 from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.domain.market_data.models import MarketBar
+from hope.domain.execution.models import OrderSide
+from hope.domain.execution.simulator import Fill
+from hope.domain.portfolio.ledger import PortfolioLedger
 from hope.domain.strategy_family import ResearchMarket
 from hope.infrastructure.certified_regime import RegimeResearchScope, bind_certified_regime_evaluation, classify_certified_regime
 from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.postgres.migrations import apply_migrations
 from hope.infrastructure.repositories.market_bars import SqlAlchemyMarketBarSink
+from hope.infrastructure.repositories.market_contexts import PITMarketContextRepository
 from hope.infrastructure.repositories.market_data_finalizer import SqlAlchemyMarketDataVersionFinalizer
 from hope.infrastructure.repositories.market_data_manifest import SqlAlchemyMarketDataCoverageManifestRepository
 
@@ -125,12 +130,31 @@ def test_regime_reads_completed_sealed_daily_bars(postgres_engine, market, excha
             assert classify(closes[-1] + publication_delay, replace(scope, market=other_market)).reason == (
                 "INSTRUMENT_MARKET_MISMATCH"
             )
+            ledger = PortfolioLedger(D(1000))
+            for symbol, side, quantity in (("A", OrderSide.BUY, 2), ("B", OrderSide.SELL, 1)):
+                ledger.apply_fill(Fill(uuid4(), uuid4(), uuid4(), instrument_ids[symbol], side,
+                                       D(quantity), D(prices[0]), D(1), D(0), "synthetic-regime-portfolio"))
+            marks = PITMarketContextRepository(connection).get(
+                dataset_version, as_of=decision.as_of, universe_version_id=universe_version,
+                instrument_ids=(instrument_ids["A"], instrument_ids["B"]),
+            )
+            portfolio_scope = PortfolioResearchScope(
+                market, ((instrument_ids["A"], "TECHNOLOGY"), (instrument_ids["B"], "FINANCIALS")),
+                600, D(".1"), CONFIG.digest,
+            )
+            portfolio = observe_regime_portfolio(
+                ledger, marks, decision, scope=portfolio_scope, expected_scope_sha256=portfolio_scope.digest,
+                peak_equity=D(1000),
+            )
+            assert portfolio.net_exposure == prices[-1]
+            assert portfolio.valuation.total_pnl == prices[-1] - prices[0] - 2
+            projection = verified_synthetic_regimes(
+                synthetic_regime_projection((before_publication, decision), portfolios=(portfolio,)),
+                generated=decision.as_of, observed_at=decision.as_of,
+            )
+            assert projection["markets"][market.value]["portfolio_at_decision"]["regime_input_sha256"] == decision.input_sha256
             output = os.getenv("HOPE_SYNTHETIC_REGIME_RECEIPT_DIR")
             if output is not None:
-                projection = verified_synthetic_regimes(
-                    synthetic_regime_projection((before_publication, decision)),
-                    generated=decision.as_of, observed_at=decision.as_of,
-                )
                 path = Path(output) / f"SYNTHETIC_REGIME_{market.value}.json"
                 version = int(connection.exec_driver_sql("SHOW server_version_num").scalar_one())
                 receipt = {

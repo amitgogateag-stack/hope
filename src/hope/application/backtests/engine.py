@@ -62,6 +62,7 @@ class _PendingOrder:
 
 StrategyResult = Signal | Sequence[Signal] | None
 StrategyFn = Callable[[PITMarketContext], StrategyResult]
+PortfolioStrategyFn = Callable[[PITMarketContext, PortfolioState, frozenset[UUID]], StrategyResult]
 RiskFn = Callable[[Signal], RiskAssessment]
 
 
@@ -139,7 +140,7 @@ class DeterministicBacktest:
     def run(
         self,
         bars: Iterable[MarketBar],
-        strategy: StrategyFn,
+        strategy: StrategyFn | None,
         risk: RiskFn,
         side: OrderSide,
         *,
@@ -147,7 +148,10 @@ class DeterministicBacktest:
         expected_instrument_ids: tuple[str, ...] | None = None,
         expected_interval: timedelta | None = None,
         session_calendar: MarketSessionCalendar | None = None,
+        portfolio_strategy: PortfolioStrategyFn | None = None,
     ) -> BacktestResult:
+        if (strategy is None) == (portfolio_strategy is None):
+            raise ValueError("BACKTEST_REQUIRES_EXACTLY_ONE_STRATEGY")
         ordered: Sequence[MarketBar] = tuple(bars)
         quality = validate_bars(
             ordered,
@@ -333,7 +337,16 @@ class DeterministicBacktest:
                 current_instrument_ids = set(current_bars_by_instrument)
 
                 clock_signals: dict[UUID, Signal] = {}
-                for signal in _normalize_strategy_signals(strategy(context)):
+                if portfolio_strategy is not None:
+                    state = self._ledger.state
+                    proposed = portfolio_strategy(
+                        context, PortfolioState(state.cash, dict(state.positions)),
+                        frozenset(order.signal.instrument_id for order in pending),
+                    )
+                else:
+                    assert strategy is not None
+                    proposed = strategy(context)
+                for signal in _normalize_strategy_signals(proposed):
                     existing = clock_signals.get(signal.signal_id)
                     if existing is not None:
                         if existing != signal:

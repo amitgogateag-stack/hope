@@ -14,18 +14,8 @@ from hope.application.experiments.strategy_family_evaluation import (
     StrategyFamilyEvaluationBindingError,
     bind_strategy_family_evaluation,
 )
-from hope.application.experiments.strategy_family_registry import STRATEGY_FAMILY_REGISTRY
+from hope.application.experiments.strategy_family_eligibility import RegimeFamilyEligibility, catalog_regime_eligibility
 from hope.domain.strategy_family import ResearchMarket
-
-
-@dataclass(frozen=True, slots=True)
-class RegimeFamilyEligibility:
-    family: str
-    reason: str
-
-    @property
-    def eligible(self) -> bool:
-        return self.reason == "ELIGIBLE_FOR_RESEARCH"
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +27,7 @@ class RegimeConditionedEvaluation:
     evidence_binding_sha256: str
 
 
-def _evidence_blocker(decision: RegimeDecision, *, market: ResearchMarket, at: datetime,
+def regime_research_blocker(decision: RegimeDecision, *, market: ResearchMarket, at: datetime,
                       expected_config_sha256: str) -> str | None:
     if decision.market is not market:
         return "REGIME_MARKET_MISMATCH"
@@ -64,19 +54,8 @@ def regime_family_eligibility(
     decision: RegimeDecision, *, market: ResearchMarket, at: datetime, expected_config_sha256: str,
 ) -> tuple[RegimeFamilyEligibility, ...]:
     """Report each registered family, including the reason research is blocked."""
-    blocker = _evidence_blocker(decision, market=market, at=at, expected_config_sha256=expected_config_sha256)
-    findings = []
-    for contract in STRATEGY_FAMILY_REGISTRY:
-        if blocker:
-            reason = blocker
-        elif market not in contract.markets:
-            reason = "FAMILY_MARKET_INELIGIBLE"
-        elif decision.regime not in contract.regimes:
-            reason = "FAMILY_REGIME_INELIGIBLE"
-        else:
-            reason = "ELIGIBLE_FOR_RESEARCH"
-        findings.append(RegimeFamilyEligibility(contract.family, reason))
-    return tuple(findings)
+    blocker = regime_research_blocker(decision, market=market, at=at, expected_config_sha256=expected_config_sha256)
+    return catalog_regime_eligibility(market, decision.regime, blocker=blocker)
 
 
 def bind_regime_conditioned_evaluation(
@@ -89,7 +68,7 @@ def bind_regime_conditioned_evaluation(
     expected = evaluation_plan.protocol["regime_analysis"].get("classifier_config_sha256")
     if not isinstance(expected, str):
         raise StrategyFamilyEvaluationBindingError("REGIME_CONFIG_PREDECLARATION_REQUIRED")
-    blocker = _evidence_blocker(decision, market=market, at=at, expected_config_sha256=expected)
+    blocker = regime_research_blocker(decision, market=market, at=at, expected_config_sha256=expected)
     if blocker is not None:
         raise StrategyFamilyEvaluationBindingError(blocker)
     regime = decision.regime

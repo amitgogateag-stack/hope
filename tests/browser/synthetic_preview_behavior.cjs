@@ -52,7 +52,8 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
   const markets={INDIA:{freshness:'UNAVAILABLE',history:[]},USA:{freshness:'UNAVAILABLE',history:[]}};
   const families=['CROSS_SECTIONAL_MOMENTUM','FIFTY_TWO_WEEK_HIGH','TIME_SERIES_TREND','LOW_VOLATILITY_DEFENSIVE','QUALITY_DEFENSIVE','MULTIFACTOR_QMV','SECTOR_INDUSTRY_MOMENTUM','SHORT_TERM_REVERSAL','EARNINGS_DRIFT','VALUE_RECOVERY'];
   const eligibility_at_decision=families.map(family=>({family,reason:family==='TIME_SERIES_TREND'?'ELIGIBLE_FOR_RESEARCH':'FAMILY_REGIME_INELIGIBLE'}));
-  markets[market]={freshness:'CURRENT',history,eligibility_at_decision};
+  const portfolio_at_decision={as_of:history[0].decision_at,currency:market==='INDIA'?'INR':'USD',scope_sha256:'3'.repeat(64),regime_input_sha256:history[0].input_sha256,sectors:[{sector:'TECHNOLOGY',long_exposure:'50',short_exposure:'20'}],cash:'70',commissions:'1',drawdown:'0',equity:'100',gross_pnl:'1',long_gross_exposure:'50',net_exposure:'30',realized_pnl:'0',short_gross_exposure:'20',total_pnl:'0',unrealized_pnl:'1',cash_to_equity:'0.7',gross_to_equity:'0.7',max_exit_bars_at_observed_volume:null};
+  markets[market]={freshness:'CURRENT',history,eligibility_at_decision,portfolio_at_decision};
   const receipt=JSON.stringify({schema:'hope.synthetic-regime-receipt.v1',market,source_commit:source,tested_commit:tested,postgres_major:16,generated_at:'2026-12-01T08:00:00Z',projection:{schema:'hope.dashboard.synthetic-regimes.v1',markets}});
   return [market,{receipt,sha256:digest(receipt)}];
  }));
@@ -61,6 +62,9 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  assert.match(el('regime-research').textContent,/USA · CURRENT · BEAR_TREND/);
  assert.match(el('regime-research').textContent,/Eligible for research at decision: TIME_SERIES_TREND/);
  assert.match(el('regime-research').textContent,/Blocked at decision: CROSS_SECTIONAL_MOMENTUM \(FAMILY_REGIME_INELIGIBLE\)/);
+ assert.match(el('regime-research').textContent,/Portfolio at decision \(INR\): long 50 · short 20 · net 30/);
+ assert.match(el('regime-research').textContent,/Portfolio at decision \(USD\): long 50 · short 20 · net 30/);
+ assert.match(el('regime-research').textContent,/estimated exit bars UNAVAILABLE/);
  ciBundle.regime_evidence.USA.receipt+=' ';
  await assert.rejects(validate(ciBundle),/REGIME_RECEIPT_HASH_MISMATCH/);
  api.render(model,el,now);assert.match(el('freshness').textContent,/HISTORICAL \/ STALE/);assert.match(el('INDIA').textContent,/799.75996/);assert.match(el('USA').textContent,/USD/);assert.match(el('INDIA').textContent,/Positions: "UNAVAILABLE/);

@@ -9,6 +9,9 @@ class ResearchMarket(StrEnum):
     USA = "USA"
 
 
+RESEARCH_CURRENCIES = {ResearchMarket.INDIA: "INR", ResearchMarket.USA: "USD"}
+
+
 class ResearchRegime(StrEnum):
     BULL_TREND = "BULL_TREND"
     BEAR_TREND = "BEAR_TREND"

@@ -127,7 +127,9 @@ const SyntheticPreview = (() => {
     keys(evidence.markets,['INDIA','USA'],'REGIME_MARKETS_INVALID');
     const markets=['INDIA','USA'].map(market=>{
       const result=evidence.markets[market];
-      keys(result,result.eligibility_at_decision===undefined?['freshness','history']:['eligibility_at_decision','freshness','history'],'REGIME_MARKET_INVALID');
+      const fields=['freshness','history'];
+      for(const field of ['eligibility_at_decision','portfolio_at_decision']) if(result[field]!==undefined)fields.push(field);
+      keys(result,fields.sort(),'REGIME_MARKET_INVALID');
       require(['CURRENT','STALE','UNAVAILABLE'].includes(result.freshness)&&Array.isArray(result.history)&&result.history.length<=12,'REGIME_HISTORY_INVALID');
       let previous=-Infinity;
       for(const row of result.history){
@@ -148,6 +150,7 @@ const SyntheticPreview = (() => {
         require(new Set(families.map(row=>row.family)).size===families.length,'REGIME_ELIGIBILITY_DUPLICATE');
         if(result.history.at(-1).label==='UNKNOWN')require(families.every(row=>row.reason==='REGIME_UNKNOWN'),'REGIME_ELIGIBILITY_CONTRADICTION');
       }
+      if(result.portfolio_at_decision!==undefined)verifyRegimePortfolio(result.portfolio_at_decision,market,result.history.at(-1));
       return [market,result];
     });
     return markets;
@@ -155,6 +158,26 @@ const SyntheticPreview = (() => {
   function regimeText(snapshot,now){
     if(snapshot.regime_research===undefined)return 'Regime evidence unavailable';
     return renderRegimes(regimeMarkets(snapshot.regime_research,stamp(snapshot.generated_at)),now);
+  }
+  function verifyRegimePortfolio(portfolio,market,decision){
+    const mandatory=['cash','commissions','drawdown','equity','gross_pnl','long_gross_exposure','net_exposure','realized_pnl','short_gross_exposure','total_pnl','unrealized_pnl'];
+    const optional=['cash_to_equity','gross_to_equity','max_exit_bars_at_observed_volume'];
+    keys(portfolio,[...mandatory,...optional,'as_of','currency','regime_input_sha256','scope_sha256','sectors'].sort(),'REGIME_PORTFOLIO_FIELDS_INVALID');
+    require(decision&&portfolio.currency===({INDIA:'INR',USA:'USD'})[market]&&stamp(portfolio.as_of)===stamp(decision.decision_at)&&portfolio.regime_input_sha256===decision.input_sha256,'REGIME_PORTFOLIO_IDENTITY_INVALID');
+    digest(portfolio.scope_sha256,'REGIME_PORTFOLIO_SCOPE_INVALID');
+    for(const field of mandatory)number(portfolio[field],'REGIME_PORTFOLIO_NUMBER_INVALID');
+    for(const field of optional)if(portfolio[field]!==null)number(portfolio[field],'REGIME_PORTFOLIO_NUMBER_INVALID');
+    require(Array.isArray(portfolio.sectors)&&portfolio.sectors.length<=24,'REGIME_PORTFOLIO_SECTORS_INVALID');
+    let previous='';
+    for(const row of portfolio.sectors){
+      keys(row,['long_exposure','sector','short_exposure'],'REGIME_PORTFOLIO_SECTOR_INVALID');
+      require(/^[A-Z][A-Z_]{0,31}$/.test(row.sector)&&row.sector>previous&&number(row.long_exposure,'REGIME_PORTFOLIO_NUMBER_INVALID')>=0&&number(row.short_exposure,'REGIME_PORTFOLIO_NUMBER_INVALID')>=0,'REGIME_PORTFOLIO_SECTOR_INVALID');
+      previous=row.sector;
+    }
+  }
+  function regimePortfolioText(p){
+    if(!p)return '';
+    return '\nPortfolio at decision ('+p.currency+'): long '+p.long_gross_exposure+' · short '+p.short_gross_exposure+' · net '+p.net_exposure+' · equity '+p.equity+' · ledger cash '+p.cash+'\nGross P&L '+p.gross_pnl+' · net P&L '+p.total_pnl+' · commissions '+p.commissions+' · drawdown '+p.drawdown+' · gross/equity '+(p.gross_to_equity??'UNAVAILABLE')+' · estimated exit bars '+(p.max_exit_bars_at_observed_volume??'UNAVAILABLE')+'\nSector exposure (long/short): '+(p.sectors.map(row=>row.sector+' '+row.long_exposure+'/'+row.short_exposure).join(', ')||'none');
   }
   function renderRegimes(markets,now){
     return markets.map(([market,result])=>{
@@ -165,7 +188,8 @@ const SyntheticPreview = (() => {
       const families=latest===result.history.at(-1)?result.eligibility_at_decision:undefined;
       const eligibility=families?'\nEligible for research at decision: '+(families.filter(row=>row.reason==='ELIGIBLE_FOR_RESEARCH').map(row=>row.family).join(', ')||'none')+'\nBlocked at decision: '+(families.filter(row=>row.reason!=='ELIGIBLE_FOR_RESEARCH').map(row=>row.family+' ('+row.reason+')').join(', ')||'none'):'';
       const session=latest.session_end?' · completed session '+latest.session_end:'';
-      return market+' · '+freshness+' · '+latest.label+' · '+latest.disposition+' · '+latest.reason+session+'\n'+transitions.map(entry=>entry.decision_at+' '+entry.label).join(' → ')+eligibility;
+      const portfolio=latest===result.history.at(-1)?regimePortfolioText(result.portfolio_at_decision):'';
+      return market+' · '+freshness+' · '+latest.label+' · '+latest.disposition+' · '+latest.reason+session+'\n'+transitions.map(entry=>entry.decision_at+' '+entry.label).join(' → ')+eligibility+portfolio;
     }).join('\n');
   }
   function render(model, element, now=Date.now()) {
