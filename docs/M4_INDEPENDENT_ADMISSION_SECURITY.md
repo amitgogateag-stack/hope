@@ -87,7 +87,9 @@ Operator custody sequence (not yet production-qualified):
    commits and runs the separately pinned harness on both independently managed clusters.
 4. The reviewer signs each complete matrix. The operator validates both signed responses
    with `verify_matrices_from_request`, the pinned public key and the original request
-   digest before its deadline.
+   digest before its deadline. Validation also requires all 20 content-addressed case
+   artifacts for each PostgreSQL major; missing, extra, empty, non-byte, oversized or
+   digest-mismatched artifacts fail closed under per-artifact and aggregate byte limits.
 5. A complete result remains evidence only. No current function converts it into a
    migration-237 approval, session binding or financial authority; that issuer and its
    independent review remain mandatory future work.

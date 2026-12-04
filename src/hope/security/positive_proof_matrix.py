@@ -22,6 +22,8 @@ PROTOCOL = "hope-independent-positive-proof-matrix-v1"
 REQUEST_PROTOCOL = "hope-independent-positive-proof-request-v1"
 DOMAIN = b"HOPE-INDEPENDENT-POSITIVE-PROOF-MATRIX-V1\x00"
 MAX_BUNDLE_BYTES = 1_048_576
+MAX_CASE_EVIDENCE_BYTES = 1_048_576
+MAX_TOTAL_EVIDENCE_BYTES = 16_777_216
 MAX_LIFETIME = timedelta(minutes=15)
 MAX_REQUEST_LIFETIME = timedelta(hours=1)
 
@@ -261,6 +263,7 @@ def verify_signed_matrix(
     expected_harness_sha256: str,
     expected_request_sha256: str,
     expected_policy_generation: int,
+    case_evidence: Mapping[str, bytes],
     now: datetime,
 ) -> dict[str, Any]:
     """Validate one PG16/17 proof matrix without granting admission authority."""
@@ -356,6 +359,21 @@ def verify_signed_matrix(
     except (InvalidSignature, ValueError) as exc:
         raise PositiveProofError("evidence signature verification failed") from exc
 
+    if set(case_evidence) != evidence_digests:
+        raise PositiveProofError("case evidence artifact set mismatch")
+    total_evidence_bytes = 0
+    for digest in evidence_digests:
+        artifact = case_evidence[digest]
+        if type(artifact) is not bytes or not artifact:
+            raise PositiveProofError("invalid case evidence artifact")
+        if len(artifact) > MAX_CASE_EVIDENCE_BYTES:
+            raise PositiveProofError("case evidence artifact too large")
+        total_evidence_bytes += len(artifact)
+        if total_evidence_bytes > MAX_TOTAL_EVIDENCE_BYTES:
+            raise PositiveProofError("case evidence bundle too large")
+        if _sha256(artifact) != digest:
+            raise PositiveProofError("case evidence artifact digest mismatch")
+
     return {
         "protocol": PROTOCOL,
         "matrix_complete": True,
@@ -371,6 +389,8 @@ def verify_signed_matrix(
         "database_cluster_sha256": payload["database_cluster_sha256"],
         "policy_generation": payload["policy_generation"],
         "expires_at": payload["expires_at"],
+        "evidence_artifact_count": len(evidence_digests),
+        "evidence_total_bytes": total_evidence_bytes,
         "admission_issued": False,
     }
 
@@ -386,6 +406,7 @@ def verify_pg16_pg17_matrices(
     expected_harness_sha256: str,
     expected_request_sha256: str,
     expected_policy_generation: int,
+    case_evidence_by_major: Mapping[int, Mapping[str, bytes]],
     now: datetime,
 ) -> dict[str, Any]:
     """Require complete, distinct matrices for both supported PostgreSQL majors."""
@@ -393,6 +414,8 @@ def verify_pg16_pg17_matrices(
         raise PositiveProofError("both PostgreSQL 16 and 17 matrices are required")
     if expected_challenges[16] == expected_challenges[17]:
         raise PositiveProofError("PostgreSQL challenges must be distinct")
+    if set(case_evidence_by_major) != {16, 17}:
+        raise PositiveProofError("both PostgreSQL evidence artifact sets are required")
     results = {
         major: verify_signed_matrix(
             bundles[major], pinned_public_key=pinned_public_key,
@@ -404,6 +427,7 @@ def verify_pg16_pg17_matrices(
             expected_harness_sha256=expected_harness_sha256,
             expected_request_sha256=expected_request_sha256,
             expected_policy_generation=expected_policy_generation, now=now,
+            case_evidence=case_evidence_by_major[major],
         )
         for major in (16, 17)
     }
@@ -420,6 +444,9 @@ def verify_pg16_pg17_matrices(
         "harness_sha256": expected_harness_sha256,
         "request_sha256": expected_request_sha256,
         "policy_generation": expected_policy_generation,
+        "evidence_artifact_count": sum(
+            result["evidence_artifact_count"] for result in results.values()
+        ),
         "signer": expected_signer,
         "admission_issued": False,
     }
@@ -431,6 +458,7 @@ def verify_matrices_from_request(
     *,
     expected_request_sha256: str,
     pinned_public_key: bytes,
+    case_evidence_by_major: Mapping[int, Mapping[str, bytes]],
     now: datetime,
 ) -> dict[str, Any]:
     """Validate a pinned request and its two signed responses as one handoff."""
@@ -446,5 +474,6 @@ def verify_matrices_from_request(
         expected_challenges=request["challenges"],
         expected_harness_sha256=request["harness_sha256"],
         expected_request_sha256=request["request_sha256"],
-        expected_policy_generation=request["policy_generation"], now=now,
+        expected_policy_generation=request["policy_generation"],
+        case_evidence_by_major=case_evidence_by_major, now=now,
     )

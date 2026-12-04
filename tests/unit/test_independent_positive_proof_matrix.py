@@ -17,6 +17,7 @@ from hope.security.positive_proof_matrix import (
     PROTOCOL,
     REQUEST_PROTOCOL,
     REQUIREMENTS,
+    MAX_CASE_EVIDENCE_BYTES,
     PositiveProofError,
     build_proof_request,
     verify_matrices_from_request,
@@ -97,6 +98,14 @@ def signed(payload: dict[str, object], key: Ed25519PrivateKey = KEY) -> bytes:
     })
 
 
+def evidence_for_major(major: int) -> dict[str, bytes]:
+    return {
+        hashlib.sha256(value).hexdigest(): value
+        for index in range(len(REQUIREMENTS))
+        for value in [f"{major}:{index}".encode()]
+    }
+
+
 def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
     return verify_signed_matrix(
         raw,
@@ -109,6 +118,7 @@ def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
         expected_harness_sha256=HARNESS,
         expected_request_sha256=request_digest(),
         expected_policy_generation=7,
+        case_evidence=evidence_for_major(major),
         now=now,
     )
 
@@ -117,6 +127,7 @@ def test_complete_signed_matrix_is_evidence_not_admission():
     result = verify(signed(proof_payload()))
     assert result["matrix_complete"] is True
     assert result["postgres_major"] == 16
+    assert result["evidence_artifact_count"] == len(REQUIREMENTS)
     assert result["admission_issued"] is False
 
 
@@ -213,6 +224,38 @@ def test_naive_clock_and_expired_bundle_are_rejected():
         verify(raw, now=datetime(2026, 12, 4, 8, 10, tzinfo=timezone.utc))
 
 
+@pytest.mark.parametrize("fault", ["missing", "extra", "tampered", "nonbytes", "empty", "oversized"])
+def test_case_evidence_artifacts_are_complete_bounded_and_digest_verified(fault):
+    payload = proof_payload()
+    artifacts = evidence_for_major(16)
+    if fault == "missing":
+        artifacts.pop(next(iter(artifacts)))
+    elif fault == "extra":
+        artifacts["0" * 64] = b"extra"
+    elif fault == "tampered":
+        artifacts[next(iter(artifacts))] = b"tampered"
+    elif fault == "nonbytes":
+        artifacts[next(iter(artifacts))] = bytearray(b"not bytes")  # type: ignore[assignment]
+    elif fault == "empty":
+        artifacts[next(iter(artifacts))] = b""
+    else:
+        oversized = b"x" * (MAX_CASE_EVIDENCE_BYTES + 1)
+        old_digest = payload["cases"][0]["evidence_sha256"]
+        artifacts.pop(old_digest)
+        new_digest = hashlib.sha256(oversized).hexdigest()
+        payload["cases"][0]["evidence_sha256"] = new_digest
+        artifacts[new_digest] = oversized
+    with pytest.raises(PositiveProofError, match="artifact"):
+        verify_signed_matrix(
+            signed(payload), pinned_public_key=PUBLIC, expected_signer=SIGNER,
+            expected_source_commit=SOURCE, expected_tested_commit=TESTED,
+            expected_postgres_major=16, expected_challenge_sha256="1" * 64,
+            expected_harness_sha256=HARNESS,
+            expected_request_sha256=request_digest(), expected_policy_generation=7,
+            case_evidence=artifacts, now=NOW,
+        )
+
+
 def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
     bundles = {16: signed(proof_payload(16)), 17: signed(proof_payload(17))}
     result = verify_pg16_pg17_matrices(
@@ -221,6 +264,7 @@ def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
         expected_challenges={16: "1" * 64, 17: "2" * 64},
         expected_harness_sha256=HARNESS,
         expected_request_sha256=request_digest(), expected_policy_generation=7,
+        case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         now=NOW,
     )
     assert result["postgres_majors"] == [16, 17]
@@ -248,6 +292,7 @@ def test_dual_matrix_cross_binding_faults_fail_closed(fault):
             expected_source_commit=SOURCE, expected_tested_commit=TESTED,
             expected_challenges=challenges, expected_harness_sha256=HARNESS, now=NOW,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
+            case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         )
 
 
@@ -320,8 +365,11 @@ def test_signed_matrices_are_bound_to_exact_request_digest():
     result = verify_matrices_from_request(
         {16: signed(proof_payload(16)), 17: signed(proof_payload(17))}, raw,
         expected_request_sha256=hashlib.sha256(raw).hexdigest(),
-        pinned_public_key=PUBLIC, now=NOW,
+        pinned_public_key=PUBLIC,
+        case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
+        now=NOW,
     )
     assert result["request_sha256"] == hashlib.sha256(raw).hexdigest()
     assert result["policy_generation"] == 7
+    assert result["evidence_artifact_count"] == 2 * len(REQUIREMENTS)
     assert result["admission_issued"] is False
