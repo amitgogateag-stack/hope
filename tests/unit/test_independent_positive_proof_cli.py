@@ -17,6 +17,7 @@ import pytest
 from hope.security.positive_proof_cli import main
 from hope.security.positive_proof_plan_cli import main as plan_main
 from hope.security.positive_proof_plan_verify_cli import main as plan_verify_main
+from hope.security.positive_proof_request_cli import main as request_main
 from hope.security.positive_proof_matrix import (
     CASE_EVIDENCE_PROTOCOL,
     DOMAIN,
@@ -141,6 +142,23 @@ def prepare_plan_verifier(tmp_path: Path, args: list[str]) -> list[str]:
     return [*args[:6], "--plan", str(plan_path)]
 
 
+def request_builder_args(args: list[str]) -> list[str]:
+    now = datetime.now(timezone.utc)
+    timestamp = lambda value: value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return [
+        "--public-key", args[5], "--signer", SIGNER,
+        "--source-commit", SOURCE, "--tested-commit", TESTED,
+        "--harness-sha256", HARNESS, "--policy-generation", "7",
+        "--observer-host-sha256", "d" * 64,
+        "--pg16-cluster-sha256", "e" * 64,
+        "--pg17-cluster-sha256", "f" * 64,
+        "--pg16-challenge-sha256", "1" * 64,
+        "--pg17-challenge-sha256", "2" * 64,
+        "--requested-at", timestamp(now - timedelta(minutes=1)),
+        "--not-after", timestamp(now + timedelta(minutes=10)),
+    ]
+
+
 def test_cli_validates_complete_archive_without_admission(tmp_path, capsys):
     args, _ = prepare(tmp_path)
     assert main(args) == 0
@@ -200,7 +218,7 @@ def test_plan_module_entrypoint_emits_canonical_inventory(tmp_path):
     plan = json.loads(completed.stdout)
     assert plan["admission_authority"] is False
     assert sum(len(item["cases"]) for item in plan["matrices"]) == 40
-    assert completed.stdout == canonical(plan) + b"\n"
+    assert completed.stdout == canonical(plan)
 
 
 @pytest.mark.parametrize("args", [[], ["--unknown"], ["--request"]])
@@ -219,6 +237,86 @@ def test_plan_cli_rejects_wrong_operator_request_digest(tmp_path, capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "POSITIVE_PROOF_PLAN_FAILED\n"
+
+
+def test_request_and_plan_cli_outputs_are_exact_redirectable_artifacts(tmp_path, capsys):
+    existing_args, _ = prepare(tmp_path)
+    request_args = request_builder_args(existing_args)
+    assert request_main(request_args) == 0
+    request_output = capsys.readouterr()
+    assert request_output.err == ""
+    assert not request_output.out.endswith("\n")
+    request_raw = request_output.out.encode("ascii")
+    request = json.loads(request_raw)
+    assert request["admission_authority"] is False
+    request_path = tmp_path / "operator-request.json"
+    request_path.write_bytes(request_raw)
+    request_sha = hashlib.sha256(request_raw).hexdigest()
+
+    plan_args = [
+        "--request", str(request_path), "--request-sha256", request_sha,
+        "--public-key", existing_args[5],
+    ]
+    assert plan_main(plan_args) == 0
+    plan_output = capsys.readouterr()
+    assert plan_output.err == ""
+    assert not plan_output.out.endswith("\n")
+    plan_raw = plan_output.out.encode("ascii")
+    plan_path = tmp_path / "execution-plan.json"
+    plan_path.write_bytes(plan_raw)
+
+    assert plan_verify_main([*plan_args, "--plan", str(plan_path)]) == 0
+    verified = capsys.readouterr()
+    result = json.loads(verified.out)
+    assert result["request_sha256"] == request_sha
+    assert result["admission_authority"] is False
+    assert result["admission_issued"] is False
+
+
+def test_request_cli_module_entrypoint_emits_exact_canonical_bytes(tmp_path):
+    existing_args, _ = prepare(tmp_path)
+    request_args = request_builder_args(existing_args)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+    completed = subprocess.run(
+        [sys.executable, "-m", "hope.security.positive_proof_request_cli",
+         *request_args],
+        capture_output=True, timeout=10, check=False, env=env,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == b""
+    request = json.loads(completed.stdout)
+    assert request["admission_authority"] is False
+    assert completed.stdout == canonical(request)
+
+
+@pytest.mark.parametrize("args", [[], ["--unknown"], ["--public-key"]])
+def test_request_cli_argument_errors_use_sanitized_failure_contract(args, capsys):
+    assert request_main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_REQUEST_FAILED\n"
+
+
+def test_request_cli_rejects_reused_cluster_and_symlinked_public_key(tmp_path, capsys):
+    existing_args, _ = prepare(tmp_path)
+    request_args = request_builder_args(existing_args)
+    cluster_index = request_args.index("--pg17-cluster-sha256") + 1
+    request_args[cluster_index] = "e" * 64
+    assert request_main(request_args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_REQUEST_FAILED\n"
+
+    request_args = request_builder_args(existing_args)
+    key_index = request_args.index("--public-key") + 1
+    real_key = Path(request_args[key_index])
+    symlink = tmp_path / "reviewer-link.pub"
+    symlink.symlink_to(real_key)
+    request_args[key_index] = str(symlink)
+    assert request_main(request_args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_REQUEST_FAILED\n"
 
 
 def test_plan_verifier_cli_accepts_only_exact_non_authorizing_plan(tmp_path, capsys):

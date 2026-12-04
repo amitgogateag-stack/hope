@@ -49,7 +49,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, PositiveProofError, UnicodeError, ValueError):
         sys.stderr.buffer.write(_FAILURE)
         return 65
-    sys.stdout.buffer.write(plan + b"\n")
+    # The plan is itself a digest-bound artifact.  Do not append framing bytes: shell
+    # redirection must produce bytes accepted by the exact plan verifier.
+    sys.stdout.buffer.write(plan)
     return 0
 
 
