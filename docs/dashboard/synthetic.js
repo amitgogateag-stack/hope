@@ -17,7 +17,9 @@ const SyntheticPreview = (() => {
   async function validate(raw, expectedHash, source, now=Date.now()) {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
-    keys(data,data.regime_evidence===undefined?['manifest','receipts','schema']:['manifest','receipts','regime_evidence','schema'],'EVIDENCE_SCHEMA_INVALID');
+    const fields=['manifest','receipts','schema'];
+    for(const field of ['regime_evidence','holdout_evidence']) if(data[field]!==undefined)fields.push(field);
+    keys(data,fields.sort(),'EVIDENCE_SCHEMA_INVALID');
     require(data.schema==='hope.synthetic-preview.v1', 'SCHEMA_MISMATCH');
     const m=JSON.parse(data.manifest), cases=[];
     keys(m,['independent_production_admission','live_enabled','operational_paper','receipts','schema_version','scope','source_commit','tested_commit'],'MANIFEST_SCHEMA_INVALID');
@@ -119,7 +121,42 @@ const SyntheticPreview = (() => {
         }
       }
     }
-    return {source, tested:m.tested_commit, cases, regimes, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+    const holdouts=data.holdout_evidence===undefined?[]:await validateHoldouts(data.holdout_evidence,source,m.tested_commit,now);
+    return {source, tested:m.tested_commit, cases, regimes, holdouts, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+  }
+  async function validateHoldouts(evidence,source,tested,now){
+    keys(evidence,['INDIA','USA'],'HOLDOUT_MARKETS_INVALID');
+    const hypotheses={BREAKOUT:['BULL_TREND','TIME_SERIES_TREND'],DEFENSIVE_RELATIVE_STRENGTH:['BEAR_TREND','LOW_VOLATILITY_DEFENSIVE'],
+      RSI2_REVERSAL:['SIDEWAYS','SHORT_TERM_REVERSAL'],RELATIVE_STRENGTH_RECOVERY:['RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
+    return Promise.all(['INDIA','USA'].map(async market=>{
+      const record=evidence[market];
+      keys(record,['evidence','sha256','source_commit','tested_commit'],'HOLDOUT_RECEIPT_INVALID');
+      require(record.source_commit===source&&record.tested_commit===tested&&typeof record.evidence==='string'&&
+        bytes(record.evidence).length<=65536&&await hash(bytes(record.evidence))===record.sha256,'HOLDOUT_RECEIPT_IDENTITY_MISMATCH');
+      const study=JSON.parse(record.evidence);
+      keys(study,['folds','hypothesis','market','minimum_completed_trades','regime','sample_sufficient','schema','strategy_family','study_sha256'],'HOLDOUT_STUDY_INVALID');
+      require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&
+        equal(hypotheses[study.hypothesis],[study.regime,study.strategy_family])&&Array.isArray(study.folds)&&
+        study.folds.length>0&&study.folds.length<=24&&Number.isSafeInteger(study.minimum_completed_trades)&&
+        study.minimum_completed_trades>0&&typeof study.sample_sufficient==='boolean','HOLDOUT_STUDY_INVALID');
+      digest(study.study_sha256,'HOLDOUT_DIGEST_INVALID');
+      let end=-Infinity,completed=0;
+      for(const row of study.folds){
+        const start=stamp(row.start), finish=stamp(row.end), metrics=row.measurements;
+        require(start>=end&&finish>start&&finish<=now&&metrics&&Array.isArray(row.fills),'HOLDOUT_WINDOW_INVALID');
+        end=finish;
+        const trades=number(metrics.completed_trades,'HOLDOUT_TRADE_COUNT_INVALID');
+        require(Number.isSafeInteger(trades)&&trades>=0&&trades<=row.fills.length,'HOLDOUT_TRADE_COUNT_INVALID');
+        completed+=trades;
+        for(const key of ['gross_pnl','net_pnl','commissions','drawdown','executed_slippage','gross_profit_factor','net_profit_factor']){
+          if(key.endsWith('_profit_factor')&&metrics[key]===null)continue;
+          const value=number(metrics[key],'HOLDOUT_METRIC_INVALID');
+          require(key.endsWith('_pnl')||value>=0,'HOLDOUT_METRIC_INVALID');
+        }
+      }
+      require(study.sample_sufficient===(completed>=study.minimum_completed_trades),'HOLDOUT_SAMPLE_MISMATCH');
+      return study;
+    }));
   }
   function regimeMarkets(evidence,generated) {
     keys(evidence,['markets','schema'],'REGIME_PROJECTION_INVALID');
@@ -196,6 +233,15 @@ const SyntheticPreview = (() => {
     element('identity').textContent=`Source ${model.source}\nTested ${model.tested}\nUnsigned CI audit receipts · not independent admission`;
     element('freshness').textContent=`STATIC TEST EVIDENCE · ${now-model.latest>300000?'HISTORICAL / STALE':'RECENT TEST RUN'}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nPage checked ${new Date(now).toISOString()} · page refresh does not refresh database evidence`;
     element('regime-research').textContent=model.regimes.length?renderRegimes(model.regimes,now):'UNAVAILABLE';
+    const holdouts=element('holdout-research');
+    if(holdouts) holdouts.textContent=(model.holdouts||[]).map(study=>{
+      const currency=study.market==='INDIA'?'INR':'USD';
+      return study.market+' · '+study.hypothesis+' · '+study.regime+' · '+(study.sample_sufficient?'MINIMUM SAMPLE MET':'INSUFFICIENT SAMPLE')+
+        '\n'+study.folds.map(({start,end,measurements:m})=>start+' → '+end+' · '+m.completed_trades+' completed trades · gross '+m.gross_pnl+
+          ' '+currency+' · net '+m.net_pnl+' '+currency+' · commissions '+m.commissions+' · slippage '+m.executed_slippage+
+          ' · drawdown '+m.drawdown+' · gross profit factor '+(m.gross_profit_factor??'UNAVAILABLE')+
+          ' · net profit factor '+(m.net_profit_factor??'UNAVAILABLE')).join('\n');
+    }).join('\n\n')||'UNAVAILABLE';
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
       element(market).textContent=rows.map(d=>{
