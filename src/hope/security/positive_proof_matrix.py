@@ -72,9 +72,12 @@ _CASE_EVIDENCE_KEYS = {
 _REQUEST_KEYS = {
     "protocol", "signer", "public_key_sha256", "source_commit",
     "tested_commit", "harness_sha256", "policy_generation", "requested_at",
-    "not_after", "matrices", "requirements", "admission_authority",
+    "not_after", "observer_host_sha256", "matrices", "requirements",
+    "admission_authority",
 }
-_REQUEST_MATRIX_KEYS = {"postgres_major", "challenge_sha256"}
+_REQUEST_MATRIX_KEYS = {
+    "postgres_major", "challenge_sha256", "database_cluster_sha256",
+}
 
 
 class PositiveProofError(ValueError):
@@ -141,6 +144,8 @@ def build_proof_request(
     tested_commit: str,
     harness_sha256: str,
     policy_generation: int,
+    observer_host_sha256: str,
+    database_cluster_sha256s: Mapping[int, str],
     challenges: Mapping[int, str],
     requested_at: datetime,
     not_after: datetime,
@@ -159,6 +164,20 @@ def build_proof_request(
     harness = _require_hex(harness_sha256, _HEX64, "harness digest")
     if type(policy_generation) is not int or policy_generation < 1:
         raise PositiveProofError("invalid policy generation")
+    observer_host = _require_hex(
+        observer_host_sha256, _HEX64, "observer host identity"
+    )
+    if set(database_cluster_sha256s) != {16, 17}:
+        raise PositiveProofError("both PostgreSQL cluster identities are required")
+    database_clusters = {
+        major: _require_hex(
+            database_cluster_sha256s[major], _HEX64,
+            f"PostgreSQL {major} cluster identity",
+        )
+        for major in (16, 17)
+    }
+    if database_clusters[16] == database_clusters[17]:
+        raise PositiveProofError("PostgreSQL cluster identities must be distinct")
     if set(challenges) != {16, 17}:
         raise PositiveProofError("both PostgreSQL 16 and 17 challenges are required")
     challenge16 = _require_hex(challenges[16], _HEX64, "PostgreSQL 16 challenge")
@@ -183,9 +202,12 @@ def build_proof_request(
         "policy_generation": policy_generation,
         "requested_at": timestamp(requested_at),
         "not_after": timestamp(not_after),
+        "observer_host_sha256": observer_host,
         "matrices": [
-            {"postgres_major": 16, "challenge_sha256": challenge16},
-            {"postgres_major": 17, "challenge_sha256": challenge17},
+            {"postgres_major": major,
+             "challenge_sha256": challenge16 if major == 16 else challenge17,
+             "database_cluster_sha256": database_clusters[major]}
+            for major in (16, 17)
         ],
         "requirements": list(REQUIREMENTS),
         "admission_authority": False,
@@ -240,10 +262,14 @@ def verify_proof_request(
         raise PositiveProofError("proof request requirement mismatch")
     if request["admission_authority"] is not False:
         raise PositiveProofError("proof request cannot grant admission authority")
+    observer_host = _require_hex(
+        request["observer_host_sha256"], _HEX64, "observer host identity"
+    )
     matrices = request["matrices"]
     if not isinstance(matrices, list) or len(matrices) != 2:
         raise PositiveProofError("invalid proof request matrices")
     challenges: dict[int, str] = {}
+    database_clusters: dict[int, str] = {}
     for expected_major, item in zip((16, 17), matrices, strict=True):
         if not isinstance(item, dict) or set(item) != _REQUEST_MATRIX_KEYS:
             raise PositiveProofError("invalid proof request matrix")
@@ -252,10 +278,16 @@ def verify_proof_request(
         challenges[expected_major] = _require_hex(
             item["challenge_sha256"], _HEX64, "challenge"
         )
+        database_clusters[expected_major] = _require_hex(
+            item["database_cluster_sha256"], _HEX64, "database cluster identity"
+        )
     if challenges[16] == challenges[17]:
         raise PositiveProofError("PostgreSQL challenges must be distinct")
+    if database_clusters[16] == database_clusters[17]:
+        raise PositiveProofError("PostgreSQL cluster identities must be distinct")
     return {**request, "request_sha256": expected_digest,
-            "challenges": challenges, "admission_authority": False}
+            "challenges": challenges, "observer_host_sha256": observer_host,
+            "database_clusters": database_clusters, "admission_authority": False}
 
 
 def build_execution_plan(
@@ -282,10 +314,12 @@ def build_execution_plan(
         "harness_sha256": request["harness_sha256"],
         "policy_generation": request["policy_generation"],
         "not_after": request["not_after"],
+        "observer_host_sha256": request["observer_host_sha256"],
         "matrices": [
             {
                 "postgres_major": major,
                 "challenge_sha256": request["challenges"][major],
+                "database_cluster_sha256": request["database_clusters"][major],
                 "cases": [
                     {
                         "ordinal": ordinal,
@@ -341,6 +375,14 @@ def verify_execution_plan(
         "tested_commit": plan["tested_commit"],
         "harness_sha256": plan["harness_sha256"],
         "policy_generation": plan["policy_generation"],
+        "observer_host_sha256": plan["observer_host_sha256"],
+        "database_clusters": [
+            {
+                "postgres_major": item["postgres_major"],
+                "database_cluster_sha256": item["database_cluster_sha256"],
+            }
+            for item in plan["matrices"]
+        ],
         "postgres_majors": [16, 17],
         "requirement_count": 2 * len(REQUIREMENTS),
         "admission_authority": False,
@@ -360,6 +402,8 @@ def verify_signed_matrix(
     expected_harness_sha256: str,
     expected_request_sha256: str,
     expected_execution_plan_sha256: str,
+    expected_observer_host_sha256: str,
+    expected_database_cluster_sha256: str,
     expected_policy_generation: int,
     case_evidence: Mapping[str, bytes],
     now: datetime,
@@ -402,8 +446,12 @@ def verify_signed_matrix(
     plan_digest = _require_hex(
         payload["execution_plan_sha256"], _HEX64, "execution plan digest"
     )
-    _require_hex(payload["observer_host_sha256"], _HEX64, "observer host identity")
-    _require_hex(payload["database_cluster_sha256"], _HEX64, "database cluster identity")
+    observer_host = _require_hex(
+        payload["observer_host_sha256"], _HEX64, "observer host identity"
+    )
+    database_cluster = _require_hex(
+        payload["database_cluster_sha256"], _HEX64, "database cluster identity"
+    )
     if source != expected_source_commit or tested != expected_tested_commit:
         raise PositiveProofError("commit binding mismatch")
     if challenge != expected_challenge_sha256:
@@ -414,6 +462,10 @@ def verify_signed_matrix(
         raise PositiveProofError("request binding mismatch")
     if plan_digest != expected_execution_plan_sha256:
         raise PositiveProofError("execution plan binding mismatch")
+    if observer_host != expected_observer_host_sha256:
+        raise PositiveProofError("observer host binding mismatch")
+    if database_cluster != expected_database_cluster_sha256:
+        raise PositiveProofError("database cluster binding mismatch")
     if payload["postgres_major"] != expected_postgres_major or expected_postgres_major not in (16, 17):
         raise PositiveProofError("PostgreSQL major mismatch")
     if (type(payload["policy_generation"]) is not int
@@ -530,8 +582,8 @@ def verify_signed_matrix(
         "challenge_sha256": challenge,
         "request_sha256": request_digest,
         "execution_plan_sha256": plan_digest,
-        "observer_host_sha256": payload["observer_host_sha256"],
-        "database_cluster_sha256": payload["database_cluster_sha256"],
+        "observer_host_sha256": observer_host,
+        "database_cluster_sha256": database_cluster,
         "policy_generation": payload["policy_generation"],
         "expires_at": payload["expires_at"],
         "evidence_artifact_count": len(evidence_digests),
@@ -552,6 +604,8 @@ def verify_pg16_pg17_matrices(
     expected_harness_sha256: str,
     expected_request_sha256: str,
     expected_execution_plan_sha256: str,
+    expected_observer_host_sha256: str,
+    expected_database_clusters: Mapping[int, str],
     expected_policy_generation: int,
     case_evidence_by_major: Mapping[int, Mapping[str, bytes]],
     now: datetime,
@@ -563,6 +617,10 @@ def verify_pg16_pg17_matrices(
         raise PositiveProofError("PostgreSQL challenges must be distinct")
     if set(case_evidence_by_major) != {16, 17}:
         raise PositiveProofError("both PostgreSQL evidence artifact sets are required")
+    if set(expected_database_clusters) != {16, 17}:
+        raise PositiveProofError("both PostgreSQL cluster identities are required")
+    if expected_database_clusters[16] == expected_database_clusters[17]:
+        raise PositiveProofError("PostgreSQL cluster identities must be distinct")
     results = {
         major: verify_signed_matrix(
             bundles[major], pinned_public_key=pinned_public_key,
@@ -574,6 +632,8 @@ def verify_pg16_pg17_matrices(
             expected_harness_sha256=expected_harness_sha256,
             expected_request_sha256=expected_request_sha256,
             expected_execution_plan_sha256=expected_execution_plan_sha256,
+            expected_observer_host_sha256=expected_observer_host_sha256,
+            expected_database_cluster_sha256=expected_database_clusters[major],
             expected_policy_generation=expected_policy_generation, now=now,
             case_evidence=case_evidence_by_major[major],
         )
@@ -594,6 +654,8 @@ def verify_pg16_pg17_matrices(
         "harness_sha256": expected_harness_sha256,
         "request_sha256": expected_request_sha256,
         "execution_plan_sha256": expected_execution_plan_sha256,
+        "observer_host_sha256": expected_observer_host_sha256,
+        "database_clusters": dict(expected_database_clusters),
         "policy_generation": expected_policy_generation,
         "evidence_artifact_count": sum(
             result["evidence_artifact_count"] for result in results.values()
@@ -636,6 +698,8 @@ def verify_matrices_from_request(
         expected_harness_sha256=request["harness_sha256"],
         expected_request_sha256=request["request_sha256"],
         expected_execution_plan_sha256=execution_plan_digest,
+        expected_observer_host_sha256=request["observer_host_sha256"],
+        expected_database_clusters=request["database_clusters"],
         expected_policy_generation=request["policy_generation"],
         case_evidence_by_major=case_evidence_by_major, now=now,
     )

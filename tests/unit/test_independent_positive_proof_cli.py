@@ -46,6 +46,8 @@ def prepare(tmp_path: Path) -> tuple[list[str], dict[int, Path]]:
     request = build_proof_request(
         pinned_public_key=public, signer=SIGNER, source_commit=SOURCE,
         tested_commit=TESTED, harness_sha256=HARNESS, policy_generation=7,
+        observer_host_sha256="d" * 64,
+        database_cluster_sha256s={16: "e" * 64, 17: "f" * 64},
         challenges=challenges, requested_at=now - timedelta(minutes=1),
         not_after=now + timedelta(minutes=10),
     )

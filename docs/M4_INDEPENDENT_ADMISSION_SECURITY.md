@@ -59,8 +59,9 @@ that session binding. Do not enable issuance using the proposed transcript alone
 
 `hope.security.positive_proof_matrix` now defines a strict offline handoff contract for
 that future independent observer. The operator must pin the Ed25519 public key, signer
-identity, per-major random challenges, source/tested commits and harness digest outside
-the bundle. Signed evidence binds the observer host, PostgreSQL cluster, policy
+identity, observer-host identity, distinct PostgreSQL 16/17 cluster identities,
+per-major random challenges, source/tested commits and harness digest outside the
+bundle. Signed evidence binds the observer host, PostgreSQL cluster, policy
 generation, precise UTC interval, a short expiry and distinct evidence/derived nonce for
 every one of the 20 mandatory scenarios. A complete PostgreSQL 16+17 pair requires
 distinct challenges and clusters with the same policy generation. Unknown fields,
@@ -69,9 +70,12 @@ failed cases, key/commit/harness drift and signature changes fail closed. Valida
 returns `admission_issued: false`: this is an evidence transport boundary, not an issuer,
 session proxy, proof executor, database approval or substitute for an independent host.
 The canonical request manifest additionally binds the exact expected policy generation,
-source/tested commits, harness, pinned observer key and separate PG16/17 challenges to an
-operator-pinned request digest. Each signed matrix must carry that digest. This prevents
-two mutually consistent but rolled-back matrices from satisfying a current request.
+source/tested commits, harness, pinned observer key, observer host, distinct cluster
+identities and separate PG16/17 challenges to an operator-pinned request digest. Each
+signed matrix must carry that digest and match its requested host and cluster. This
+prevents a valid reviewer key from satisfying the request on an unintended execution
+host or database cluster, and prevents two mutually consistent but rolled-back matrices
+from satisfying a current request.
 Challenge generation, request-digest distribution, key custody and execution remain
 external operator/reviewer responsibilities; HOPE neither generates nor stores private
 keys and the manifest's `admission_authority` is always false.
@@ -81,8 +85,9 @@ Operator custody sequence (not yet production-qualified):
    reviewer identity and separate PostgreSQL 16/17 cluster identities. The private key
    never enters the HOPE repository, worker host, request or verifier process.
 2. A trusted operator creates two unpredictable challenges outside the HOPE worker,
-   builds the canonical request and records/distributes its SHA-256 over an authenticated
-   channel. The worker must not choose the expected digest used for verification.
+   independently confirms the supplied host/cluster identities, builds the canonical
+   request and records/distributes its SHA-256 over an authenticated channel. The worker
+   must not choose the expected digest or execution identities used for verification.
 3. The reviewer verifies that exact request digest, checks out the pinned source/tested
    commits and runs the separately pinned harness on both independently managed clusters.
 4. The reviewer signs each complete matrix. The operator validates both signed responses
@@ -117,7 +122,8 @@ archive completeness only and must never be interpreted as PAPER admission.
 Before execution, `python -m hope.security.positive_proof_plan_cli` can derive one
 canonical, content-digested PG16/17 work plan from the pinned request, digest and reviewer
 public key. The plan enumerates all 20 ordered requirement/nonces per major and repeats
-the exact commits, harness, policy generation and deadline. It generates no challenge,
+the exact commits, harness, policy generation, observer host, per-major cluster and
+deadline. It generates no challenge,
 holds no private key, connects to no database, executes no proof and always declares
 `admission_authority:false`. The independent reviewer must still run the pinned harness
 on its separately managed host and sign the resulting evidence matrices. Each matrix

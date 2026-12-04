@@ -35,6 +35,8 @@ SOURCE = "a" * 40
 TESTED = "b" * 40
 HARNESS = "c" * 64
 SIGNER = "security-reviewer@example.invalid"
+OBSERVER_HOST = "d" * 64
+DATABASE_CLUSTERS = {16: "e" * 64, 17: "f" * 64}
 KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33)))
 PUBLIC = KEY.public_key().public_bytes(
     serialization.Encoding.Raw, serialization.PublicFormat.Raw
@@ -47,6 +49,8 @@ def request_bytes() -> bytes:
     return build_proof_request(
         pinned_public_key=PUBLIC, signer=SIGNER, source_commit=SOURCE,
         tested_commit=TESTED, harness_sha256=HARNESS, policy_generation=7,
+        observer_host_sha256=OBSERVER_HOST,
+        database_cluster_sha256s=DATABASE_CLUSTERS,
         challenges={16: "1" * 64, 17: "2" * 64},
         requested_at=REQUESTED_AT, not_after=NOT_AFTER,
     )
@@ -93,8 +97,8 @@ def proof_payload(major: int = 16) -> dict[str, object]:
         "harness_sha256": HARNESS,
         "request_sha256": request_digest(),
         "execution_plan_sha256": execution_plan_digest(),
-        "observer_host_sha256": "d" * 64,
-        "database_cluster_sha256": ("e" if major == 16 else "f") * 64,
+        "observer_host_sha256": OBSERVER_HOST,
+        "database_cluster_sha256": DATABASE_CLUSTERS[major],
         "policy_generation": 7,
         "observed_from": "2026-12-04T07:55:00.000000Z",
         "observed_until": "2026-12-04T07:59:00.000000Z",
@@ -159,6 +163,8 @@ def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
         expected_harness_sha256=HARNESS,
         expected_request_sha256=request_digest(),
         expected_execution_plan_sha256=execution_plan_digest(),
+        expected_observer_host_sha256=OBSERVER_HOST,
+        expected_database_cluster_sha256=DATABASE_CLUSTERS[major],
         expected_policy_generation=7,
         case_evidence=evidence_for_major(major),
         now=now,
@@ -190,8 +196,8 @@ def test_requirement_inventory_matches_standalone_runner():
     ("harness_sha256", "0" * 64, "harness binding"),
     ("request_sha256", "0" * 64, "request binding"),
     ("execution_plan_sha256", "0" * 64, "execution plan binding"),
-    ("observer_host_sha256", "INVALID", "observer host"),
-    ("database_cluster_sha256", "INVALID", "database cluster"),
+    ("observer_host_sha256", "0" * 64, "observer host binding"),
+    ("database_cluster_sha256", "0" * 64, "database cluster binding"),
     ("policy_generation", True, "policy generation"),
     ("policy_generation", 6, "policy generation"),
     ("observed_from", "2026-12-04T07:59:30.000000Z", "interval"),
@@ -304,6 +310,8 @@ def test_case_evidence_artifacts_are_complete_bounded_and_digest_verified(fault)
             expected_harness_sha256=HARNESS,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
             expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
             case_evidence=artifacts, now=NOW,
         )
 
@@ -344,6 +352,8 @@ def test_case_artifact_fields_are_bound_to_signed_matrix(field, value, message):
             expected_harness_sha256=HARNESS,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
             expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
             case_evidence=artifacts, now=NOW,
         )
 
@@ -378,6 +388,8 @@ def test_case_artifact_rejects_noncanonical_json_and_reused_transcript():
                 expected_harness_sha256=HARNESS,
                 expected_request_sha256=request_digest(), expected_policy_generation=7,
                 expected_execution_plan_sha256=execution_plan_digest(),
+                expected_observer_host_sha256=OBSERVER_HOST,
+                expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
                 case_evidence=artifacts, now=NOW,
             )
 
@@ -391,6 +403,8 @@ def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
         expected_harness_sha256=HARNESS,
         expected_request_sha256=request_digest(), expected_policy_generation=7,
         expected_execution_plan_sha256=execution_plan_digest(),
+        expected_observer_host_sha256=OBSERVER_HOST,
+        expected_database_clusters=DATABASE_CLUSTERS,
         case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         now=NOW,
     )
@@ -420,6 +434,8 @@ def test_dual_matrix_cross_binding_faults_fail_closed(fault):
             expected_challenges=challenges, expected_harness_sha256=HARNESS, now=NOW,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
             expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_clusters=DATABASE_CLUSTERS,
             case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         )
 
@@ -432,6 +448,8 @@ def test_canonical_request_binds_operator_expectations_without_authority():
     )
     assert request["protocol"] == REQUEST_PROTOCOL
     assert request["challenges"] == {16: "1" * 64, 17: "2" * 64}
+    assert request["observer_host_sha256"] == OBSERVER_HOST
+    assert request["database_clusters"] == DATABASE_CLUSTERS
     assert request["policy_generation"] == 7
     assert request["admission_authority"] is False
 
@@ -478,6 +496,8 @@ def test_request_builder_rejects_reused_challenge_and_overlong_window():
     common = dict(
         pinned_public_key=PUBLIC, signer=SIGNER, source_commit=SOURCE,
         tested_commit=TESTED, harness_sha256=HARNESS, policy_generation=7,
+        observer_host_sha256=OBSERVER_HOST,
+        database_cluster_sha256s=DATABASE_CLUSTERS,
         requested_at=REQUESTED_AT,
     )
     with pytest.raises(PositiveProofError, match="distinct"):
@@ -486,6 +506,11 @@ def test_request_builder_rejects_reused_challenge_and_overlong_window():
     with pytest.raises(PositiveProofError, match="interval"):
         build_proof_request(**common, challenges={16: "1" * 64, 17: "2" * 64},
                             not_after=datetime(2026, 12, 4, 9, 0, 1, tzinfo=timezone.utc))
+    with pytest.raises(PositiveProofError, match="cluster identities must be distinct"):
+        build_proof_request(
+            **{**common, "database_cluster_sha256s": {16: "e" * 64, 17: "e" * 64}},
+            challenges={16: "1" * 64, 17: "2" * 64}, not_after=NOT_AFTER,
+        )
 
 
 def test_signed_matrices_are_bound_to_exact_request_digest():
@@ -523,6 +548,7 @@ def test_execution_plan_is_exact_deterministic_non_authorizing_inventory():
     assert plan["protocol"] == EXECUTION_PLAN_PROTOCOL
     assert plan["request_sha256"] == hashlib.sha256(raw).hexdigest()
     assert plan["admission_authority"] is False
+    assert plan["observer_host_sha256"] == OBSERVER_HOST
     assert [item["postgres_major"] for item in plan["matrices"]] == [16, 17]
     for major, matrix in zip((16, 17), plan["matrices"], strict=True):
         assert len(matrix["cases"]) == len(REQUIREMENTS)
@@ -530,6 +556,7 @@ def test_execution_plan_is_exact_deterministic_non_authorizing_inventory():
         assert [case["requirement"] for case in matrix["cases"]] == list(REQUIREMENTS)
         assert len({case["case_nonce_sha256"] for case in matrix["cases"]}) == 20
         assert matrix["challenge_sha256"] == ("1" if major == 16 else "2") * 64
+        assert matrix["database_cluster_sha256"] == DATABASE_CLUSTERS[major]
     digest = plan.pop("execution_plan_sha256")
     assert digest == hashlib.sha256(canonical(plan)).hexdigest()
     assert plan_raw == build_execution_plan(
@@ -558,6 +585,11 @@ def test_execution_plan_verifier_recomputes_exact_non_authorizing_inventory():
         "tested_commit": TESTED,
         "harness_sha256": HARNESS,
         "policy_generation": 7,
+        "observer_host_sha256": OBSERVER_HOST,
+        "database_clusters": [
+            {"postgres_major": 16, "database_cluster_sha256": DATABASE_CLUSTERS[16]},
+            {"postgres_major": 17, "database_cluster_sha256": DATABASE_CLUSTERS[17]},
+        ],
         "postgres_majors": [16, 17],
         "requirement_count": 40,
         "admission_authority": False,
@@ -632,5 +664,7 @@ def test_dual_matrix_rejects_reused_transcript_across_postgres_majors():
             expected_harness_sha256=HARNESS,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
             expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_clusters=DATABASE_CLUSTERS,
             case_evidence_by_major={16: evidence16, 17: evidence17}, now=NOW,
         )
