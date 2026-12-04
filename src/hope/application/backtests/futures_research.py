@@ -59,6 +59,10 @@ class SyntheticFuturesPosition:
         _number(self.basis, positive=True)
         _number(self.cash)
         event = _utc(self.accounted_at)
+        contract = self.contract
+        last_accounting = contract.last_trade_at if self.quantity else contract.final_mark_at
+        if not _utc(contract.listed_at) <= event <= _utc(last_accounting):
+            raise ValueError("SYNTHETIC_FUTURES_STATE_OUTSIDE_CONTRACT")
         if self.observed_at is not None and _utc(self.observed_at) < event:
             raise ValueError("SYNTHETIC_FUTURES_STATE_CLOCK_INVALID")
         if self.observed_at is None:
@@ -83,6 +87,7 @@ class SyntheticFuturesSettlement:
     position: SyntheticFuturesPosition
     variation: Decimal
     maintenance_shortfall: Decimal
+    cash_deficit: Decimal
     final: bool
 
 
@@ -127,8 +132,8 @@ def apply_synthetic_futures_settlement(
         cash = position.cash + variation
         quantity = 0 if final else position.quantity
         updated = SyntheticFuturesPosition(contract, quantity, mark.price, cash, event, cutoff)
-        shortfall = max(Decimal(0), abs(quantity) * contract.maintenance_per_contract - cash)
-        return SyntheticFuturesSettlement(updated, variation, shortfall, final)
+        shortfall = max(Decimal(0), abs(quantity) * contract.maintenance_per_contract - cash) if quantity else Decimal(0)
+        return SyntheticFuturesSettlement(updated, variation, shortfall, max(Decimal(0), -cash), final)
 
 
 def roll_synthetic_futures(

@@ -189,8 +189,47 @@ def test_forced_cover_reuses_timing_and_liquidity_without_reversing_exposure(mar
     assert full.fills[1].order_id == full.fills[0].order_id
     assert full.fills[1].fill_id != full.fills[0].fill_id
     assert full.maintenance_shortfall == 0
+    assert full.equity_deficit == 0
     assert full.added_borrow_cost > partial.added_borrow_cost > 0
     assert full.end_equity == full.final_state.cash
+
+
+@pytest.mark.parametrize("market", list(ResearchMarket))
+def test_squeeze_persists_across_sessions_and_reports_deficit_after_cover(market):
+    from hope.application.backtests.forced_cover_stress import replay_synthetic_forced_cover
+    from hope.application.market_data.calendar import MarketSessionCalendar
+    from hope.domain.execution.simulator import CostModel
+    from hope.domain.market_data.models import MarketBar
+
+    study = run_study(market, cash=D(600), cover=False, terminal_price=D(145))
+    start = study.observations[-1].valuation.as_of
+    minute = timedelta(minutes=1)
+    calendar = MarketSessionCalendar(((start, start + 2 * minute), (start + 8 * minute, start + 10 * minute)))
+
+    def quote(offset, price, volume):
+        event = start + offset * minute
+        return MarketBar(instrument_id=str(INSTRUMENT), event_time=event, available_time=event, ingestion_time=event,
+                         open=price, high=price, low=price, close=price, volume=volume)
+
+    first, out_of_session, reopening = quote(1, 200, 4), quote(4, 999, 1000), quote(8, 300, 30)
+
+    def replay(quotes, through):
+        return replay_synthetic_forced_cover(
+            study, study.borrow_terms[0], quotes, observed_through=start + through * minute,
+            execution_latency=timedelta(0), max_volume_participation=D(".5"),
+            session_calendar=calendar, costs=CostModel("squeeze", D(".01"), D(100)),
+        )
+
+    partial = replay((first, out_of_session, reopening), 6)
+    assert partial == replay((first,), 6)
+    assert partial.remaining_quantity == 8 and partial.maintenance_shortfall > 0
+    full = replay((first, out_of_session, reopening), 9)
+    assert full.status == "COVERED" and full.remaining_quantity == 0
+    assert [fill.quantity for fill in full.fills] == [2, 8]
+    assert full.fills[-1].price == D(303)
+    assert full.added_borrow_cost > partial.added_borrow_cost
+    assert full.end_equity < 0 and full.equity_deficit == full.end_equity.copy_abs()
+    assert full.maintenance_shortfall == 0
 
 
 def test_forced_cover_rejects_replayed_quotes_and_missing_trigger():

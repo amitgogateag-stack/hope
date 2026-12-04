@@ -29,6 +29,7 @@ class SyntheticForcedCover:
     added_borrow_cost: Decimal
     end_equity: Decimal
     maintenance_shortfall: Decimal
+    equity_deficit: Decimal
     final_state: PortfolioState
 
 
@@ -92,7 +93,7 @@ def replay_synthetic_forced_cover(
         for available_at, event_time, bar in visible:
             if available_at > cutoff:
                 break
-            if event_time < last_mark_event:
+            if event_time < last_mark_event or not session_calendar.contains(event_time):
                 continue
             if event_time > last_mark_event:
                 mark, last_mark_event = bar.close, event_time
@@ -119,5 +120,6 @@ def replay_synthetic_forced_cover(
         equity = final_state.cash - remaining * mark
         maintenance = remaining * mark * terms.maintenance_margin_rate
         status = "COVERED" if remaining == ZERO else "PARTIALLY_COVERED" if fills else "NO_EXECUTABLE_QUOTE"
+        maintenance_shortfall = max(ZERO, maintenance - equity) if remaining else ZERO
         return SyntheticForcedCover(status, tuple(fills), remaining, borrow, equity,
-                                    max(ZERO, maintenance - equity), final_state)
+                                    maintenance_shortfall, max(ZERO, -equity), final_state)
