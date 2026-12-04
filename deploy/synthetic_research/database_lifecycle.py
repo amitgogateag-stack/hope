@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
-OWNER = "hope_synth_runner"
+OWNER = "hope_synth_next_runner"
 # Session lock serializes recovery with a CREATE still running after client death.
 DDL_LOCK = 325531085826844342
 NAME = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
@@ -42,7 +42,7 @@ class DatabaseLifecycle:
                 "SELECT current_database(), session_user, inet_server_addr(), "
                 "current_setting('listen_addresses'), current_setting('port')"
             ).one()
-            if tuple(identity[:4]) != ("hope_research_fixture_control", OWNER, None, "") or identity[4] not in {"55438", "5432"}:
+            if tuple(identity[:4]) != ("hope_research_fixture_control", OWNER, None, "") or identity[4] not in {"55439", "5432"}:
                 raise ValueError("unexpected cleanup database identity")
             if not connection.execute(text("SELECT pg_try_advisory_lock(:key)"),
                                       {"key": DDL_LOCK}).scalar_one():

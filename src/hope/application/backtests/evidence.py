@@ -260,6 +260,10 @@ def project_backtest_result(result: BacktestResult) -> dict[str, Any]:
 
 
 def verify_backtest_result_projection(value: object) -> None:
+    read_backtest_result_projection(value)
+
+
+def read_backtest_result_projection(value: object) -> BacktestResult:
     """Require a complete canonical v1 projection of the existing domain model.
 
     Hash identity and a schema label do not validate nested result material.
@@ -277,3 +281,4 @@ def verify_backtest_result_projection(value: object) -> None:
         raise ValueError("BACKTEST_EVIDENCE_RESULT_INVALID") from exc
     if rebuilt != value:
         raise ValueError("BACKTEST_EVIDENCE_RESULT_NOT_CANONICAL")
+    return typed

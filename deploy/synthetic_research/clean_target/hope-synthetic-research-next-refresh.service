@@ -1,0 +1,29 @@
+[Unit]
+Description=HOPE isolated synthetic research publication
+Requires=hope-synthetic-research-next-db.service
+After=hope-synthetic-research-next-db.service
+
+[Service]
+Type=oneshot
+User=hope-synth-next-run
+Group=hope-synth-next-preview
+SupplementaryGroups=hope-synth-next-socket
+ExecStart=/opt/hope-synth-runtime-next/current/venv/bin/python -I -B /opt/hope-synth-runtime-next/current/overlay/runtime.py refresh --state /var/lib/hope-synth-runtime-next --repo /opt/hope-synth-runtime-next/current/repo
+TimeoutStartSec=270
+UMask=0027
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/hope-synth-runtime-next
+InaccessiblePaths=-/opt/hope -/opt/hope-dashboard-preview-20261122 -/opt/hope-operations -/opt/hope-synth-runtime -/run/hope-synthetic-postgres -/run/postgresql -/var/lib/hope-synth-postgres -/var/lib/hope-synth-postgres-next -/var/lib/hope-synth-runtime -/var/lib/pgsql
+MemoryMax=768M
+TasksMax=32
+CPUQuota=100%
