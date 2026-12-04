@@ -72,11 +72,23 @@ class MarketSessionCalendar:
             return ()
 
         expected: list[datetime] = []
-        cursor = start
-        while cursor < end:
-            if self.contains(cursor) and self.is_on_interval_grid(cursor, interval):
+        for session_open, session_close in self.sessions:
+            window_start = max(start, session_open)
+            window_end = min(end, session_close)
+            if window_end <= window_start:
+                continue
+            remainder = (window_start - session_open) % interval
+            adjustment = interval - remainder if remainder else timedelta(0)
+            # Check bounds before arithmetic: the next grid point may lie
+            # outside both the query and datetime's representable range.
+            if adjustment >= window_end - window_start:
+                continue
+            cursor = window_start + adjustment
+            while cursor < window_end:
                 expected.append(cursor)
-            cursor += interval
+                if window_end - cursor <= interval:
+                    break
+                cursor += interval
         return tuple(expected)
 
     def expected_intermediate_times(
@@ -92,7 +104,7 @@ class MarketSessionCalendar:
             raise ValueError("EXPECTED_INTERVAL_MUST_BE_POSITIVE")
         if current <= previous:
             return ()
-        return self.expected_times(previous + interval, current, interval)
+        return self.expected_times(previous + timedelta.resolution, current, interval)
 
 
 def _aware(value: datetime) -> datetime:

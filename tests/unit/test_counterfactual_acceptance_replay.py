@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
+from dataclasses import replace
 
 import pytest
 
@@ -18,6 +20,96 @@ from hope.domain.signal.models import Signal, SignalType
 UTC = timezone.utc
 INSTRUMENT = "11111111-1111-1111-1111-111111111111"
 SOURCE_SIGNAL_ID = UUID("22222222-2222-2222-2222-222222222222")
+
+
+@pytest.mark.parametrize("field", ["ingestion_time", "effective_time"])
+def test_counterfactual_excludes_information_first_usable_after_horizon(field):
+    first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    opening = make_bar(first, "100")
+    late = make_bar(first + timedelta(minutes=1), "999").model_copy(
+        update={field: first + timedelta(minutes=3)},
+    )
+    _, decision = source_decision((opening,), make_signal(first), RiskDecision.REJECT)
+    result = replay_rejected_entry_acceptance(
+        decision, (opening, late), make_policy(), OrderSide.BUY,
+        Decimal("10000"), CostModel("test"), provenance=make_provenance(),
+    )
+    assert result.replay.events == ()
+    assert result.replay.final_state.cash == Decimal("10000")
+    assert result.replay.final_state.positions == {}
+    assert result.horizon_valuation.mark_bar is opening
+    assert all(v.as_of <= result.horizon for v in result.replay.valuations)
+
+
+def test_counterfactual_holding_period_is_elapsed_time_across_repeated_hour():
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 45, fold=0, tzinfo=zone)
+    horizon = datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=zone)
+    after = datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=zone)
+    bars = (make_bar(first, "100"), make_bar(horizon, "105"), make_bar(after, "999"))
+    _, decision = source_decision((bars[0],), make_signal(first), RiskDecision.REJECT)
+    result = replay_rejected_entry_acceptance(
+        decision, bars, make_policy(timedelta(minutes=30)), OrderSide.BUY,
+        Decimal("10000"), CostModel("test"), provenance=make_provenance(),
+    )
+    assert result.horizon.astimezone(UTC) == first.astimezone(UTC) + timedelta(minutes=30)
+    assert result.horizon_valuation.mark_bar is bars[1]
+    assert all(e.event_time.astimezone(UTC) <= horizon.astimezone(UTC) for e in result.replay.events)
+
+
+def test_counterfactual_latest_mark_is_chronological_across_repeated_hour():
+    zone = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 0, fold=0, tzinfo=zone)
+    earlier = datetime(2026, 11, 1, 1, 45, fold=0, tzinfo=zone)
+    later = datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=zone)
+    bars = (make_bar(first, "100"), make_bar(earlier, "101"), make_bar(later, "105"))
+    _, decision = source_decision((bars[0],), make_signal(first), RiskDecision.REJECT)
+    result = replay_rejected_entry_acceptance(
+        decision, bars, make_policy(timedelta(minutes=90)), OrderSide.BUY,
+        Decimal("10000"), CostModel("test"), provenance=make_provenance(),
+    )
+    assert result.horizon_valuation.mark_bar is bars[-1]
+    assert result.horizon_valuation.valuation.market_value == Decimal("210")
+
+
+@pytest.mark.parametrize("field", ["ingestion_time", "effective_time"])
+def test_counterfactual_allows_information_usable_exactly_at_horizon(field):
+    first = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+    horizon = first + timedelta(minutes=2)
+    opening = make_bar(first, "100")
+    closing = make_bar(first + timedelta(minutes=1), "101").model_copy(update={field: horizon})
+    _, decision = source_decision((opening,), make_signal(first), RiskDecision.REJECT)
+    result = replay_rejected_entry_acceptance(
+        decision, (opening, closing), make_policy(), OrderSide.BUY,
+        Decimal("10000"), CostModel("test"), provenance=make_provenance(),
+    )
+    assert len(result.replay.events) == 1
+    assert result.replay.events[0].result.fill.fill_time == horizon
+    assert result.horizon_valuation.mark_bar is closing
+
+
+def test_counterfactual_refuses_source_clock_from_other_repeated_hour():
+    first = datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=ZoneInfo("America/New_York"))
+    opening = make_bar(first, "100")
+    _, decision = source_decision((opening,), make_signal(first), RiskDecision.REJECT)
+    borrowed = replace(decision, decision_time=first.replace(fold=0))
+    with pytest.raises(ValueError, match="COUNTERFACTUAL_SOURCE_DECISION_TIME_MISMATCH"):
+        replay_rejected_entry_acceptance(
+            borrowed, (opening,), make_policy(), OrderSide.BUY,
+            Decimal("10000"), CostModel("test"), provenance=make_provenance(),
+        )
+
+
+def test_counterfactual_accepts_equivalent_utc_source_clock():
+    first = datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=ZoneInfo("America/New_York"))
+    opening = make_bar(first, "100")
+    _, decision = source_decision((opening,), make_signal(first), RiskDecision.REJECT)
+    result = replay_rejected_entry_acceptance(
+        replace(decision, decision_time=first.astimezone(UTC)), (opening,), make_policy(),
+        OrderSide.BUY, Decimal("10000"), CostModel("test"), provenance=make_provenance(),
+    )
+    assert result.replay.events == ()
+    assert result.horizon_valuation.mark_bar is opening
 
 
 def make_bar(
