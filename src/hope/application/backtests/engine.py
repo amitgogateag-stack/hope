@@ -19,6 +19,7 @@ from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.application.market_data.quality import DataQualityReport, validate_bars
 from hope.application.trading.service import TradingKernel, TradingKernelResult
 from hope.application.backtests.analytics import BacktestMetrics, calculate_metrics
+from hope.application.backtests.order_actions import ResearchOrderAction, research_order_action
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,10 @@ class BacktestEvent:
     bar: MarketBar
     result: TradingKernelResult
     valuation: PortfolioValuation
+
+    @property
+    def order_action(self) -> ResearchOrderAction | None:
+        return research_order_action(self.result.intent)
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,10 @@ class BacktestDecision:
     risk: RiskAssessment
     result: TradingKernelResult
     valuation: PortfolioValuation
+
+    @property
+    def order_action(self) -> ResearchOrderAction | None:
+        return research_order_action(self.result.intent)
 
 
 @dataclass(frozen=True)

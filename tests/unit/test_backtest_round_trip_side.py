@@ -87,6 +87,10 @@ def test_backtest_exit_uses_opposite_side_and_closes_round_trip(
     assert tuple(decision.result.intent.side for decision in result.decisions) == expected_fill_sides
     assert len(result.events) == 2
     assert tuple(event.result.fill.side for event in result.events) == expected_fill_sides
+    actions = ("BUY_TO_OPEN", "SELL_TO_CLOSE") if entry_side is OrderSide.BUY else ("SELL_SHORT", "BUY_TO_COVER")
+    assert tuple(decision.order_action for decision in result.decisions) == actions
+    assert tuple(event.order_action for event in result.events) == actions
+    assert tuple(event.order_action.risk_effect for event in result.events) == ("OPEN_RISK", "REDUCE_RISK")
 
     position = result.final_state.positions[UUID(INSTRUMENT)]
     assert position.quantity == Decimal("0")
