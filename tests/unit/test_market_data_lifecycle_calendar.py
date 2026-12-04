@@ -40,6 +40,31 @@ def _request(start: datetime) -> tuple[MarketDataRequest, ProviderMarketDataBatc
 def _calendar(*sessions): return MarketSessionCalendar(sessions=tuple(sessions))
 
 
+def test_lifecycle_rejects_missing_opening_on_changed_session_grid() -> None:
+    first = datetime(2026, 9, 14, 10, tzinfo=timezone.utc)
+    next_open = first + timedelta(minutes=40)
+    requests = tuple(
+        MarketDataRequest(
+            source="TEST", source_symbols=("ABC",), start=start,
+            end=start + timedelta(minutes=30), interval=timedelta(minutes=30),
+        )
+        for start in (first, next_open + timedelta(minutes=30))
+    )
+    calendar = _calendar(
+        (first, first + timedelta(minutes=30)),
+        (next_open, next_open + timedelta(hours=1)),
+    )
+    provider, sink, finalizer = SequencedProvider(()), RecordingSink(), RecordingFinalizer()
+    with pytest.raises(ValueError, match="WINDOWS_SKIP_TRADING_SLOTS"):
+        ingest_and_seal_market_data_windows(
+            provider, sink, finalizer, uuid4(), requests,
+            identity_map={("TEST", "ABC"): uuid4()}, session_calendar=calendar,
+        )
+    assert provider.calls == []
+    assert sink.calls == []
+    assert finalizer.preflight_calls == finalizer.calls == 0
+
+
 def test_lifecycle_calendar_allows_closed_market_gap() -> None:
     first_start = datetime(2026, 9, 14, 15, 59, tzinfo=timezone.utc); second_start = datetime(2026, 9, 15, 10, 0, tzinfo=timezone.utc)
     first_request, first_batch = _request(first_start); second_request, second_batch = _request(second_start)
