@@ -27,7 +27,7 @@ function publication() {
   };
 }
 
-async function observe(value) {
+async function observe(value, cases = []) {
   let resolve;
   const finished = new Promise(done => { resolve = done; });
   const elements = new Map();
@@ -54,14 +54,43 @@ async function observe(value) {
     },
     fetch: async () => ({ok: true, arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(value))}),
     SyntheticPreview: {
-      validate: async () => ({tested, cases: [], latest: Date.parse(value.research_finished_at)}),
+      validate: async () => ({tested, cases, latest: Date.parse(value.research_finished_at)}),
       render: () => { rendered = true; },
     },
     setInterval: () => {},
   });
   await finished;
-  return {status: element('transport').textContent, rendered};
+  return {status: element('transport').textContent, rendered,
+          india: element('INDIA').textContent, usa: element('USA').textContent};
 }
+
+test('trade analytics respect currency boundaries and optional historical fields', async () => {
+  const value = publication();
+  const cases = ['INDIA', 'USA'].map(market => ({market, currency: market === 'INDIA' ? 'INR' : 'USD',
+    scenario: 'FILLED', research_summary: {total_return: '0.01'}}));
+  const observed = {research_evidence_recorded_at: value.research_finished_at, result_fingerprint: 'c'.repeat(64),
+    max_drawdown: '0', total_return: '0.01', backtest_realized_pnl: null, backtest_unrealized_pnl: null,
+    backtest_commissions: '2', unfilled_orders: 0, simulated_outcome: 'FILLED', simulated_reason: null};
+  const trade = {completed_trades: 1, gross_profit: '13', gross_loss: '0', net_profit: '11',
+    net_loss: '0', net_profit_factor: null, turnover: '205'};
+  const setMetrics = (india, usa) => {
+    value.metrics = JSON.stringify({evidence_sha256: value.sha256, cases: {
+      'SYNTHETIC_LAB_INDIA_FILLED.json': india, 'SYNTHETIC_LAB_USA_FILLED.json': usa,
+    }});
+    value.metrics_sha256 = sha(value.metrics);
+  };
+  setMetrics({...observed, trade_analytics: trade}, observed);
+  const compatible = await observe(value, cases);
+  assert.match(compatible.status, /^CURRENT/);
+  assert.match(compatible.india, /Net profit \/ loss 11 \/ 0 INR/);
+  assert.match(compatible.india, /Net profit factor UNAVAILABLE/);
+  assert.match(compatible.usa, /Trade analytics UNAVAILABLE/);
+
+  setMetrics(observed, {...observed, trade_analytics: trade});
+  assert.match((await observe(value, cases)).usa, /Net profit \/ loss 11 \/ 0 USD/);
+  setMetrics({...observed, trade_analytics: {...trade, net_profit_factor: '0'}}, observed);
+  assert.match((await observe(value, cases)).status, /^UNAVAILABLE/);
+});
 
 for (const [name, mutate] of [
   ['start Z alias', value => { value.research_started_at = '2026-12-03T17:00:00Z'; }],

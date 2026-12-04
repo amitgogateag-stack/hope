@@ -21,13 +21,22 @@
     };
   }
 
+  function tradeSummary(trade, currency) {
+    if (!trade) return 'Trade analytics UNAVAILABLE';
+    return `Completed trades ${trade.completed_trades}\n` +
+      `Gross profit / loss ${trade.gross_profit} / ${trade.gross_loss} ${currency}\n` +
+      `Net profit / loss ${trade.net_profit} / ${trade.net_loss} ${currency}\n` +
+      `Net profit factor ${trade.net_profit_factor ?? 'UNAVAILABLE'}\n` +
+      `Fill turnover ${trade.turnover} ${currency}`;
+  }
+
   function show(model, status, now, transportFailed = false) {
     SyntheticPreview.render(model, element, now);
     for (const market of ['INDIA', 'USA']) {
       const details = model.cases.filter(row => row.market === market).map(row => {
         const observed = status.metricsCases?.[`SYNTHETIC_LAB_${row.market}_${row.scenario}.json`];
         if (!observed) return `${row.scenario} · Additional stored research metrics UNAVAILABLE`;
-        return `${row.scenario} · Research evidence recorded ${observed.research_evidence_recorded_at}\nBacktest max drawdown ${observed.max_drawdown}\nBacktest realized / unrealized P&L ${observed.backtest_realized_pnl??'UNAVAILABLE'} / ${observed.backtest_unrealized_pnl??'UNAVAILABLE'}\nBacktest commissions ${observed.backtest_commissions??'UNAVAILABLE'} · unfilled orders ${observed.unfilled_orders}\nSimulated outcome reason ${observed.simulated_reason??'UNAVAILABLE'}`;
+        return `${row.scenario} · Research evidence recorded ${observed.research_evidence_recorded_at}\nBacktest max drawdown ${observed.max_drawdown}\nBacktest realized / unrealized P&L ${observed.backtest_realized_pnl??'UNAVAILABLE'} / ${observed.backtest_unrealized_pnl??'UNAVAILABLE'}\nBacktest commissions ${observed.backtest_commissions??'UNAVAILABLE'} · unfilled orders ${observed.unfilled_orders}\nSimulated outcome reason ${observed.simulated_reason??'UNAVAILABLE'}\n${tradeSummary(observed.trade_analytics, row.currency)}`;
       });
       element(market).textContent += '\nSTORED RESEARCH METRICS\n' + details.join('\n\n');
     }
@@ -93,6 +102,15 @@
                 field => value[field] === null || decimal(value[field])) ||
             !Number.isSafeInteger(value.unfilled_orders) || value.unfilled_orders < 0 ||
             !(value.simulated_reason === null || /^[A-Z_]{1,60}$/.test(value.simulated_reason))) throw Error('METRICS_SCHEMA');
+        if (value.trade_analytics !== undefined) {
+          const trade = value.trade_analytics;
+          const nonnegative = field => decimal(field) && Number(field) >= 0;
+          if (!trade || !Number.isSafeInteger(trade.completed_trades) || trade.completed_trades < 0 ||
+              !['gross_profit', 'gross_loss', 'net_profit', 'net_loss', 'turnover'].every(key => nonnegative(trade[key])) ||
+              (Number(trade.net_loss) === 0 ? trade.net_profit_factor !== null : !nonnegative(trade.net_profit_factor))) {
+            throw Error('TRADE_METRICS_SCHEMA');
+          }
+        }
       }
       status.metricsCases = metrics.cases;
       show(model, status, now);
