@@ -1,0 +1,173 @@
+"""Operator CLI proves evidence completeness only; it never grants admission."""
+from __future__ import annotations
+
+import base64
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import pytest
+
+from hope.security.positive_proof_cli import main
+from hope.security.positive_proof_matrix import (
+    CASE_EVIDENCE_PROTOCOL,
+    DOMAIN,
+    PROTOCOL,
+    REQUIREMENTS,
+    build_proof_request,
+)
+
+SOURCE = "a" * 40
+TESTED = "b" * 40
+HARNESS = "c" * 64
+SIGNER = "security-reviewer@example.invalid"
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def prepare(tmp_path: Path) -> tuple[list[str], dict[int, Path]]:
+    key = Ed25519PrivateKey.from_private_bytes(bytes(range(1, 33)))
+    public = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    now = datetime.now(timezone.utc)
+    challenges = {16: "1" * 64, 17: "2" * 64}
+    request = build_proof_request(
+        pinned_public_key=public, signer=SIGNER, source_commit=SOURCE,
+        tested_commit=TESTED, harness_sha256=HARNESS, policy_generation=7,
+        challenges=challenges, requested_at=now - timedelta(minutes=1),
+        not_after=now + timedelta(minutes=10),
+    )
+    request_sha = hashlib.sha256(request).hexdigest()
+    request_path = tmp_path / "request.json"; request_path.write_bytes(request)
+    key_path = tmp_path / "reviewer.pub"; key_path.write_bytes(public)
+    matrix_paths: dict[int, Path] = {}
+    evidence_dirs: dict[int, Path] = {}
+    for major in (16, 17):
+        evidence_dir = tmp_path / f"pg{major}-evidence"; evidence_dir.mkdir()
+        cases = []
+        observed_from = now - timedelta(seconds=50)
+        observed_until = now - timedelta(seconds=10)
+        for index, requirement in enumerate(REQUIREMENTS):
+            nonce = hashlib.sha256(
+                bytes.fromhex(challenges[major]) + b"\x00" + requirement.encode("ascii")
+            ).hexdigest()
+            artifact = canonical({
+                "protocol": CASE_EVIDENCE_PROTOCOL,
+                "requirement": requirement,
+                "result": "PASS",
+                "postgres_major": major,
+                "request_sha256": request_sha,
+                "challenge_sha256": challenges[major],
+                "case_nonce_sha256": nonce,
+                "source_commit": SOURCE,
+                "tested_commit": TESTED,
+                "harness_sha256": HARNESS,
+                "policy_generation": 7,
+                "observed_at": (now - timedelta(seconds=20)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"),
+                "transcript_sha256": hashlib.sha256(
+                    f"transcript:{major}:{index}".encode()).hexdigest(),
+            })
+            digest = hashlib.sha256(artifact).hexdigest()
+            (evidence_dir / f"{digest}.json").write_bytes(artifact)
+            cases.append({"requirement": requirement, "status": "PASS",
+                          "evidence_sha256": digest, "case_nonce_sha256": nonce})
+        payload = {
+            "protocol": PROTOCOL,
+            "signer": SIGNER,
+            "public_key_sha256": hashlib.sha256(public).hexdigest(),
+            "source_commit": SOURCE,
+            "tested_commit": TESTED,
+            "postgres_major": major,
+            "challenge_sha256": challenges[major],
+            "harness_sha256": HARNESS,
+            "request_sha256": request_sha,
+            "observer_host_sha256": "d" * 64,
+            "database_cluster_sha256": ("e" if major == 16 else "f") * 64,
+            "policy_generation": 7,
+            "observed_from": observed_from.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "observed_until": observed_until.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "issued_at": (now - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "expires_at": (now + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "cases": cases,
+        }
+        signature = base64.b64encode(key.sign(DOMAIN + canonical(payload))).decode("ascii")
+        matrix_path = tmp_path / f"pg{major}-matrix.json"
+        matrix_path.write_bytes(canonical({"payload": payload, "signature": signature}))
+        matrix_paths[major] = matrix_path
+        evidence_dirs[major] = evidence_dir
+    args = [
+        "--request", str(request_path), "--request-sha256", request_sha,
+        "--public-key", str(key_path),
+        "--pg16-matrix", str(matrix_paths[16]),
+        "--pg16-evidence", str(evidence_dirs[16]),
+        "--pg17-matrix", str(matrix_paths[17]),
+        "--pg17-evidence", str(evidence_dirs[17]),
+    ]
+    return args, evidence_dirs
+
+
+def test_cli_validates_complete_archive_without_admission(tmp_path, capsys):
+    args, _ = prepare(tmp_path)
+    assert main(args) == 0
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["matrix_complete"] is True
+    assert result["evidence_artifact_count"] == 40
+    assert result["transcript_count"] == 40
+    assert result["admission_issued"] is False
+    assert captured.err == ""
+
+
+def test_module_entrypoint_emits_canonical_non_admission_summary(tmp_path):
+    args, _ = prepare(tmp_path)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
+    completed = subprocess.run(
+        [sys.executable, "-m", "hope.security.positive_proof_cli", *args],
+        capture_output=True, timeout=10, check=False, env=env,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == b""
+    result = json.loads(completed.stdout)
+    assert result["matrix_complete"] is True
+    assert result["admission_issued"] is False
+    assert completed.stdout == canonical(result) + b"\n"
+
+
+@pytest.mark.parametrize("fault", [
+    "wrong-request-digest", "missing-artifact", "extra-file", "bad-filename",
+    "tampered-artifact", "symlink-artifact", "symlink-request", "wrong-key-size",
+])
+def test_cli_fails_closed_with_sanitized_output(tmp_path, capsys, fault):
+    args, evidence_dirs = prepare(tmp_path)
+    if fault == "wrong-request-digest":
+        args[3] = "0" * 64
+    elif fault == "missing-artifact":
+        next(evidence_dirs[16].iterdir()).unlink()
+    elif fault == "extra-file":
+        (evidence_dirs[16] / ("0" * 64 + ".json")).write_bytes(b"extra")
+    elif fault == "bad-filename":
+        target = next(evidence_dirs[16].iterdir()); target.rename(evidence_dirs[16] / "bad.json")
+    elif fault == "tampered-artifact":
+        next(evidence_dirs[16].iterdir()).write_bytes(b"tampered")
+    elif fault == "symlink-artifact":
+        target = next(evidence_dirs[16].iterdir()); data = tmp_path / "data"; data.write_bytes(target.read_bytes())
+        target.unlink(); target.symlink_to(data)
+    elif fault == "symlink-request":
+        request = Path(args[1]); data = tmp_path / "request-target"; data.write_bytes(request.read_bytes())
+        request.unlink(); request.symlink_to(data)
+    else:
+        Path(args[5]).write_bytes(b"short")
+    assert main(args) == 65
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "POSITIVE_PROOF_VALIDATION_FAILED\n"

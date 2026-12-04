@@ -99,6 +99,15 @@ Operator custody sequence (not yet production-qualified):
    migration-237 approval, session binding or financial authority; that issuer and its
    independent review remain mandatory future work.
 
+On the independent Linux verifier, `python -m hope.security.positive_proof_cli` reads the
+pinned request/digest, raw reviewer public key, two signed matrices and two 20-file
+evidence directories. Files and directories are opened read-only with POSIX no-follow
+semantics, regular-file checks and bounded reads; evidence names must be lowercase
+SHA-256 plus `.json`, with exactly 20 entries per major. Success prints one canonical
+summary with `admission_issued:false`. Any data, path, signature, freshness or contract
+failure emits only `POSITIVE_PROOF_VALIDATION_FAILED` and exits 65. Exit zero validates
+archive completeness only and must never be interpreted as PAPER admission.
+
 ## Database privileges and COMMIT limitations
 
 Disposable CI role matrix:
