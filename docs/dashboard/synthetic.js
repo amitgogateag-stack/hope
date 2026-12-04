@@ -160,6 +160,9 @@ const SyntheticPreview = (() => {
           const value=number(metrics[key],'HOLDOUT_METRIC_INVALID');
           require(key.endsWith('_pnl')||value>=0,'HOLDOUT_METRIC_INVALID');
         }
+        if(metrics.return_over_cash!==undefined)number(metrics.return_over_cash,'HOLDOUT_METRIC_INVALID');
+        if(metrics.peak_gross_exposure!==undefined)
+          require(number(metrics.peak_gross_exposure,'HOLDOUT_METRIC_INVALID')>=0,'HOLDOUT_METRIC_INVALID');
         const [gross,net,commission]=[metrics.gross_pnl,metrics.net_pnl,metrics.commissions].map(Number);
         const tolerance=8*Number.EPSILON*Math.max(1,Math.abs(gross),Math.abs(net),commission);
         require(Math.abs(gross-commission-net)<=tolerance,'HOLDOUT_PNL_MISMATCH');
@@ -250,7 +253,9 @@ const SyntheticPreview = (() => {
         '\n'+study.folds.map(({start,end,measurements:m})=>start+' → '+end+' · '+m.completed_trades+' completed trades · gross '+m.gross_pnl+
           ' '+currency+' · net '+m.net_pnl+' '+currency+' · commissions '+m.commissions+' · slippage '+m.executed_slippage+
           ' · drawdown '+m.drawdown+' · gross profit factor '+(m.gross_profit_factor??'UNAVAILABLE')+
-          ' · net profit factor '+(m.net_profit_factor??'UNAVAILABLE')).join('\n');
+          ' · net profit factor '+(m.net_profit_factor??'UNAVAILABLE')+
+          ' · return on starting cash '+(m.return_over_cash??'UNAVAILABLE')+
+          ' · peak gross exposure '+(m.peak_gross_exposure===undefined?'UNAVAILABLE':m.peak_gross_exposure+' '+currency)).join('\n');
     }).join('\n\n')||'UNAVAILABLE';
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
