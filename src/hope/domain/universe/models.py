@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -40,6 +40,10 @@ class UniverseMember(BaseModel):
 
     @model_validator(mode="after")
     def validate_interval(self) -> "UniverseMember":
-        if self.valid_from and self.valid_to and self.valid_to <= self.valid_from:
+        if (
+            self.valid_from is not None
+            and self.valid_to is not None
+            and self.valid_to.astimezone(UTC) <= self.valid_from.astimezone(UTC)
+        ):
             raise ValueError("valid_to must be after valid_from")
         return self
