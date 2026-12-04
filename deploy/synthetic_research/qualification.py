@@ -19,14 +19,14 @@ from sqlalchemy.pool import NullPool
 import runtime
 from database_lifecycle import DatabaseLifecycle
 
-URL = "postgresql+psycopg://hope_synth_runner@/hope_research_fixture_control?host=/run/postgresql"
+URL = "postgresql+psycopg://hope_synth_next_runner@/hope_research_fixture_control?host=/run/postgresql"
 REPO = Path("/candidate/repo")
 OVERLAY = Path("/candidate/overlay")
 
 
 def databases(connection):
     return set(connection.exec_driver_sql(
-        "SELECT datname FROM pg_database WHERE left(datname, 5) = 'hope_'"
+        "SELECT datname FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1')"
     ).scalars())
 
 
@@ -37,7 +37,7 @@ def main():
         journal = state / ".database-reservation.json"
         lifecycle = DatabaseLifecycle(journal, URL)
         args = SimpleNamespace(state=state, repo=REPO, socket=Path("/run/postgresql"),
-                               pg_port=5432, pg_user="hope_synth_runner", local_fixture=True)
+                               pg_port=5432, pg_user="hope_synth_next_runner", local_fixture=True)
         baseline = databases(control)
         assert baseline == {"hope_research_fixture_control", "hope_unrelated"}
         stable_slot = time.time() // 300 * 300

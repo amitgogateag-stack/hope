@@ -1,6 +1,10 @@
+import json
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -135,8 +139,21 @@ def test_costed_holdout_folds_reconcile_and_report_insufficient_samples(market):
     assert (first.decisions, first.fills, first.completed_trades, first.open_quantity) == (2, 2, 1, 0)
     assert first.gross_pnl - first.commissions == first.net_pnl
     assert first.peak_gross_exposure > 0
+    assert first.matched_trade_lots == 1 and first.executed_slippage > 0
+    assert first.gross_profit_factor == first.net_profit_factor == 0
     assert (second.decisions, second.fills, second.completed_trades, second.net_pnl) == (0, 0, 0, 0)
+    assert second.matched_trade_lots == second.executed_slippage == 0
+    assert second.gross_profit_factor is second.net_profit_factor is None
+    winning = run(bars=bars_for(INSTRUMENT, (100, 103, 110, 115, 116, 140, 200, 201, 202, 205, 206, 210, 999))).folds[0]
+    assert winning.net_pnl > 0
+    assert winning.gross_profit_factor is winning.net_profit_factor is None
     assert not result.sample_sufficient
+    receipt = json.loads(result.evidence_json)
+    assert sha256(result.evidence_json.encode()).hexdigest() == result.evidence_sha256
+    assert (receipt["market"], receipt["hypothesis"], receipt["regime"]) == (market.value, "BREAKOUT", "BULL_TREND")
+    assert receipt["study_sha256"] == study.digest and receipt["sample_sufficient"] is False
+    assert receipt["folds"][0]["measurements"]["executed_slippage"] == str(first.executed_slippage)
+    assert receipt["folds"][1]["measurements"]["net_profit_factor"] is None
     assert run(bars=series[:-1]) == result
     assert run(replace(study, minimum_completed_trades=1)).sample_sufficient
     with pytest.raises(ValueError, match="OVERLAPPING_HOLDOUTS"):
@@ -145,3 +162,13 @@ def test_costed_holdout_folds_reconcile_and_report_insufficient_samples(market):
         run(evidence=(regimes[0], regimes[0]))
     with pytest.raises(ValueError, match="HOLDOUT_DATA_UNAVAILABLE"):
         run(bars=series[:5] + series[6:])
+    with pytest.raises(ValueError, match="DUPLICATE_HOLDOUT_OBSERVATION"):
+        run(bars=series[:5] + (series[4],) + series[5:])
+    if output := os.getenv("HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR"):
+        path = Path(output) / f"SYNTHETIC_HOLDOUT_{market.value}.json"
+        path.write_text(json.dumps({
+            "source_commit": os.environ["HOPE_SOURCE_COMMIT"],
+            "tested_commit": os.environ["HOPE_TESTED_COMMIT"],
+            "evidence": result.evidence_json,
+            "sha256": result.evidence_sha256,
+        }, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")

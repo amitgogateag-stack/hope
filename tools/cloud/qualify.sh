@@ -96,4 +96,25 @@ if str(major) != sys.argv[1] or database != url.database or occupied:
     raise SystemExit("Unexpected PostgreSQL major, database identity, or nonempty database.")
 print(f"Verified empty disposable PostgreSQL {major}.")
 PY
-HOPE_DATABASE_URL="$HOPE_CLOUD_TEST_DATABASE_URL" HOPE_TEST_POSTGRES_MAJOR="$postgres_major"     "$py" -m pytest -q -p no:cacheprovider     tests/integration/test_certified_regime_postgres.py     tests/integration/test_dashboard_market_data_permission_pg.py
+mkdir "$scratch/scenarios" "$scratch/regimes" "$scratch/holdouts"
+export HOPE_DATABASE_URL="$HOPE_CLOUD_TEST_DATABASE_URL" HOPE_TEST_POSTGRES_MAJOR="$postgres_major"
+export HOPE_DISPOSABLE_POSTGRES_ACCEPTANCE=1 HOPE_SOURCE_COMMIT="$expected_commit" HOPE_TESTED_COMMIT="$expected_commit"
+export HOPE_SYNTHETIC_RECEIPT_DIR="$scratch/scenarios" HOPE_SYNTHETIC_REGIME_RECEIPT_DIR="$scratch/regimes"
+export HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR="$scratch/holdouts"
+"$py" -m pytest -q -p no:cacheprovider \
+    tests/integration/test_synthetic_research_chain_postgres.py \
+    tests/integration/test_certified_regime_postgres.py \
+    tests/integration/test_dashboard_market_data_permission_pg.py \
+    tests/unit/test_regime_hypotheses.py
+"$py" tests/synthetic_receipt_bundle.py --directory "$scratch/scenarios" \
+    --source-commit "$expected_commit" --tested-commit "$expected_commit"
+"$py" -m hope.api.synthetic_preview --directory "$scratch/scenarios" --output "$scratch/preview" \
+    --source "$expected_commit" --tested "$expected_commit" --regime-directory "$scratch/regimes" \
+    --holdout-directory "$scratch/holdouts" --postgres-major "$postgres_major"
+printf 'Verified preview file digests\n'
+cat "$scratch/preview/FILES.sha256.json"
+if [[ -n ${HOPE_CLOUD_EVIDENCE_DIR:-} ]]; then
+    mkdir -- "$HOPE_CLOUD_EVIDENCE_DIR"
+    cp -R -- "$scratch/scenarios" "$scratch/regimes" "$scratch/holdouts" "$scratch/preview" "$HOPE_CLOUD_EVIDENCE_DIR"
+    printf 'Synthetic qualification evidence saved to %s\n' "$HOPE_CLOUD_EVIDENCE_DIR"
+fi

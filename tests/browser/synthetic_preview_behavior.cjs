@@ -37,6 +37,25 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
 (async()=>{
  const x=fixture(),model=await validate(x);assert.equal(model.cases.length,6);
  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,{textContent:''});return elements.get(id);};
+ api.render(model,el,now);
+ assert.equal(el('holdout-research').textContent,'UNAVAILABLE');
+ const withHoldouts=fixture();
+ const sample=market=>({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis:'BREAKOUT',
+  regime:'BULL_TREND',strategy_family:'TIME_SERIES_TREND',study_sha256:'a'.repeat(64),minimum_completed_trades:2,sample_sufficient:false,
+  folds:[{start:'2026-12-01T08:00:00Z',end:'2026-12-01T09:00:00Z',fills:[{},{}],
+   measurements:{completed_trades:'1',gross_pnl:'1',net_pnl:'-1',commissions:'2',drawdown:'0.01',executed_slippage:'0.1',
+    gross_profit_factor:null,net_profit_factor:'0'}}]});
+ const bound=study=>{const evidence=JSON.stringify(study);return {source_commit:source,tested_commit:tested,evidence,sha256:digest(evidence)};};
+ withHoldouts.holdout_evidence={INDIA:bound(sample('INDIA')),USA:bound(sample('USA'))};
+ api.render(await validate(withHoldouts),el,now);
+ assert.match(el('holdout-research').textContent,/INDIA · BREAKOUT · BULL_TREND · INSUFFICIENT SAMPLE/);
+ assert.match(el('holdout-research').textContent,/net -1 INR/);
+ assert.match(el('holdout-research').textContent,/net -1 USD/);
+ assert.match(el('holdout-research').textContent,/gross profit factor UNAVAILABLE/);
+ withHoldouts.holdout_evidence.USA=bound({...sample('USA'),sample_sufficient:true});
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_SAMPLE_MISMATCH/);
+ withHoldouts.holdout_evidence.USA=bound(sample('INDIA'));
+ await assert.rejects(validate(withHoldouts),/HOLDOUT_STUDY_INVALID/);
  const regime=mutate(d=>{
   const decision={decision_at:'2026-12-01T08:00:00Z',label:'RECOVERY',reason:'PERSISTENT_CLASSIFICATION',disposition:'RESEARCH_ONLY',config_sha256:'1'.repeat(64),input_sha256:'2'.repeat(64),session_end:'2026-12-01T07:59:00Z',fresh_until:'2026-12-01T10:01:00Z'};
   d.snapshot.regime_research={schema:'hope.dashboard.synthetic-regimes.v1',markets:{INDIA:{freshness:'CURRENT',history:[decision]},USA:{freshness:'UNAVAILABLE',history:[]}}};

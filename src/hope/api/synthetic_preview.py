@@ -45,7 +45,8 @@ def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_majo
 
 
 def build_preview(directory: Path, output: Path, *, source: str, tested: str,
-                  regime_directory: Path | None = None, postgres_major: int | None = None) -> dict:
+                  regime_directory: Path | None = None, postgres_major: int | None = None,
+                  holdout_directory: Path | None = None) -> dict:
     root = Path(__file__).resolve().parents[3]
     verifier = runpy.run_path(str(root / "tests/synthetic_receipt_bundle.py"))
     names = verifier["EXPECTED_RECEIPTS"]
@@ -78,6 +79,27 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str,
         evidence["regime_evidence"] = _regime_evidence(
             regime_directory, source=source, tested=tested, postgres_major=postgres_major,
         )
+    if holdout_directory is not None:
+        studies = {}
+        for market in ("INDIA", "USA"):
+            path = holdout_directory / f"SYNTHETIC_HOLDOUT_{market}.json"
+            with path.open("rb") as stream:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("HOLDOUT_RECEIPT_TOO_LARGE")
+            receipt = strict_json(raw)
+            if (not isinstance(receipt, dict)
+                    or set(receipt) != {"source_commit", "tested_commit", "evidence", "sha256"}
+                    or receipt["source_commit"] != source or receipt["tested_commit"] != tested
+                    or not isinstance(receipt["evidence"], str)
+                    or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
+                raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
+            study = strict_json(receipt["evidence"].encode())
+            if (not isinstance(study, dict) or study.get("market") != market
+                    or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
+                raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
+            studies[market] = receipt
+        evidence["holdout_evidence"] = studies
     payload = (
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()
@@ -106,6 +128,7 @@ def main() -> None:
     parser.add_argument("--source", required=True)
     parser.add_argument("--tested", required=True)
     parser.add_argument("--regime-directory", type=Path)
+    parser.add_argument("--holdout-directory", type=Path)
     parser.add_argument("--postgres-major", type=int, choices=(16, 17))
     args = parser.parse_args()
     print(
@@ -113,6 +136,7 @@ def main() -> None:
             build_preview(
                 args.directory, args.output, source=args.source, tested=args.tested,
                 regime_directory=args.regime_directory, postgres_major=args.postgres_major,
+                holdout_directory=args.holdout_directory,
             )
         )
     )

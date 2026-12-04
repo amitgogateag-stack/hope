@@ -94,10 +94,10 @@ def probe_socket(args):
 
     socket = args.socket.resolve(strict=True)
     if (str(socket), args.pg_port, args.pg_user) != (
-        "/run/hope-synthetic-postgres", 55438, "hope_synth_runner"
+        "/run/hope-synthetic-postgres-next", 55439, "hope_synth_next_runner"
     ) and not (
         args.local_fixture and (str(socket), args.pg_port, args.pg_user)
-        == ("/run/postgresql", 5432, "hope_synth_runner")
+        == ("/run/postgresql", 5432, "hope_synth_next_runner")
     ):
         raise ValueError("unexpected synthetic socket")
     if not stat.S_ISSOCK((socket / f".s.PGSQL.{args.pg_port}").lstat().st_mode):
@@ -291,10 +291,10 @@ def main():
     parser.add_argument("action", choices=("refresh", "serve"))
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--repo", type=Path)
-    parser.add_argument("--socket", type=Path, default=Path("/run/hope-synthetic-postgres"))
-    parser.add_argument("--pg-port", type=int, default=55438)
-    parser.add_argument("--pg-user", default="hope_synth_runner")
-    parser.add_argument("--port", type=int, default=8795)
+    parser.add_argument("--socket", type=Path, default=Path("/run/hope-synthetic-postgres-next"))
+    parser.add_argument("--pg-port", type=int, default=55439)
+    parser.add_argument("--pg-user", default="hope_synth_next_runner")
+    parser.add_argument("--port", type=int, default=8798)
     parser.add_argument("--local-fixture", action="store_true")
     args = parser.parse_args()
     args.state = args.state.absolute()

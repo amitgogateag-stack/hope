@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from itertools import pairwise
 from re import fullmatch
 from uuid import NAMESPACE_URL, uuid5
 
 from hope.application.backtests.analytics import calculate_metrics
 from hope.application.backtests.engine import DeterministicBacktest, RiskFn
-from hope.application.experiments.config_hash import configuration_hash
+from hope.application.experiments.config_hash import canonical_json, configuration_hash
 from hope.application.experiments.market_regime import RegimeDecision, _utc
-from hope.application.experiments.regime_hypotheses import HypothesisPlan, evaluate_regime_hypothesis
+from hope.application.experiments.regime_hypotheses import HYPOTHESES, HypothesisPlan, evaluate_regime_hypothesis
 from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.domain.execution.models import OrderSide
 from hope.domain.execution.simulator import CostModel
@@ -92,6 +93,10 @@ class HypothesisFoldResult:
     drawdown: Decimal
     return_over_cash: Decimal
     peak_gross_exposure: Decimal
+    matched_trade_lots: int
+    gross_profit_factor: Decimal | None
+    net_profit_factor: Decimal | None
+    executed_slippage: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +106,7 @@ class HypothesisStudyResult:
     evidence_sha256: str
     folds: tuple[HypothesisFoldResult, ...]
     sample_sufficient: bool
+    evidence_json: str = field(repr=False)
 
 
 def run_synthetic_hypothesis_study(
@@ -129,6 +135,8 @@ def run_synthetic_hypothesis_study(
                                   (bar.available_time, bar.effective_time, bar.ingestion_time)))
         expected = plan.calendar.expected_times(warmup, end, plan.expected_interval)
         observed = {(bar.instrument_id, _utc(bar.event_time)) for bar in fold_bars}
+        if len(observed) != len(fold_bars):
+            raise ValueError("HYPOTHESIS_STUDY_DUPLICATE_HOLDOUT_OBSERVATION")
         if not any(stamp >= start for stamp in expected) or observed != {(key, stamp) for key in instruments for stamp in expected}:
             raise ValueError("HYPOTHESIS_STUDY_HOLDOUT_DATA_UNAVAILABLE")
         position_seen = None
@@ -182,11 +190,16 @@ def run_synthetic_hypothesis_study(
             running_quantity = next_quantity
         quantity = sum((position.quantity for position in simulation.final_state.positions.values()), Decimal(0))
         final = test_marks[-1]
+        trades = simulation.trade_metrics
         result = HypothesisFoldResult(start, end, len(simulation.decisions), len(fills), completed,
                                       len(simulation.unfilled_order_ids), quantity,
                                       final.realized_pnl + final.unrealized_pnl, metrics.total_pnl, final.commissions,
                                       metrics.max_drawdown, metrics.total_return,
-                                      max(abs(value.market_value) for value in test_marks))
+                                      max(abs(value.market_value) for value in test_marks),
+                                      matched_trade_lots=trades.completed_trades,
+                                      gross_profit_factor=trades.profit_factor if trades.gross_loss else None,
+                                      net_profit_factor=trades.net_profit_factor,
+                                      executed_slippage=trades.total_slippage)
         results.append(result)
         evidence.append({
             "start": start.isoformat(), "end": end.isoformat(), "trace": trace,
@@ -195,10 +208,23 @@ def run_synthetic_hypothesis_study(
                        "at": _utc(fill.fill_time).isoformat() if fill.fill_time else None} for fill in fills],
             "decisions": [{"input_sha256": decision.signal.inputs_hash,
                            "risk": decision.risk.model_dump(mode="json")} for decision in simulation.decisions],
-            "measurements": {name: str(getattr(result, name)) for name in result.__dataclass_fields__
-                             if name not in ("test_start", "test_end")},
+            "measurements": {name: None if value is None else str(value)
+                             for name, value in asdict(result).items() if name not in ("test_start", "test_end")},
         })
 
-    result_sha256 = configuration_hash({"study_sha256": plan.digest, "folds": evidence})
     sufficient = sum(result.completed_trades for result in results) >= plan.minimum_completed_trades
-    return HypothesisStudyResult(plan.hypothesis.market, plan.digest, result_sha256, tuple(results), sufficient)
+    hypothesis = plan.hypothesis.hypothesis
+    regime, family = HYPOTHESES[hypothesis]
+    evidence_json = canonical_json({
+        "schema": "hope.research.synthetic-hypothesis-evidence.v1",
+        "market": plan.hypothesis.market.value,
+        "hypothesis": hypothesis.value,
+        "regime": regime.value,
+        "strategy_family": family,
+        "study_sha256": plan.digest,
+        "minimum_completed_trades": plan.minimum_completed_trades,
+        "sample_sufficient": sufficient,
+        "folds": evidence,
+    })
+    result_sha256 = sha256(evidence_json.encode("utf-8")).hexdigest()
+    return HypothesisStudyResult(plan.hypothesis.market, plan.digest, result_sha256, tuple(results), sufficient, evidence_json)

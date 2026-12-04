@@ -8,11 +8,14 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime import LIMIT, RUNTIME_EVENT, SOURCE, TESTED, trusted_file
 
-UNIT = "hope-synthetic-research-refresh.service"
+UNIT = "hope-synthetic-research-next-refresh.service"
+PUBLICATION_PATH = Path("/var/lib/hope-synth-runtime-next/current.json")
 CONTROL = "hope_research_fixture_control"
 DROP_ERROR = re.compile(r'^E\s+\[SQL: DROP DATABASE "(hope_lab_chain_[0-9a-f]{32})" WITH \(FORCE\)\]$')
 RECEIPTS = {
@@ -21,8 +24,8 @@ RECEIPTS = {
     for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
 }
 TEMPORARY_DATABASE = re.compile(r"hope_lab_chain_[0-9a-f]{32}")
-RUNNER = "hope_synth_runner"
-CONTROL_OWNER = "hope_synth_dbo"
+RUNNER = "hope_synth_next_runner"
+CONTROL_OWNER = "hope_synth_next_dbo"
 ACCEPTANCE_SLOTS = 288
 MAX_PUBLICATION_AGE_SECONDS = 390
 
@@ -432,6 +435,39 @@ def runtime_acceptance(report):
     }
 
 
+def cluster_storage(data_directory):
+    """Report child allocations and root overhead from one du traversal."""
+    root = Path(data_directory)
+    total = None
+    components = {}
+    for line in command("du", "-k", "--max-depth=1", "--", str(root)).splitlines():
+        count, name = line.split("\t", 1)
+        kib = int(count)
+        path = Path(name)
+        if kib < 0:
+            raise ValueError("invalid cluster allocation")
+        if path == root and total is None:
+            total = kib
+        elif path.parent == root and path.name not in components:
+            components[path.name] = kib
+        else:
+            raise ValueError("unexpected cluster allocation path")
+    allocated = sum(components.values())
+    if total is None or allocated > total or "pg_wal" not in components:
+        raise ValueError("incomplete cluster allocation")
+    return total, components, total - allocated
+
+
+def observe_publication(path=PUBLICATION_PATH):
+    try:
+        raw = trusted_file(path, LIMIT)
+        publication = json.loads(raw)
+    except (OSError, ValueError):
+        raw = None
+        publication = {}
+    return publication_status(publication, time.time(), raw)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--first-slot", type=int, required=True)
@@ -452,25 +488,17 @@ def main():
         report["failures_in_unsettled_slots"] = open_slots["failures"]
     else:
         report["failures_in_unsettled_slots"] = {}
-    try:
-        publication_bytes = trusted_file(
-            Path("/var/lib/hope-synth-runtime/current.json"), LIMIT
-        )
-        publication = json.loads(publication_bytes)
-    except (OSError, ValueError):
-        publication_bytes = None
-        publication = {}
-    report["publication"] = publication_status(publication, now, publication_bytes)
+    report["publication"] = observe_publication()
     sql = """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
       SELECT coalesce(json_agg(row_to_json(i)), '[]') FROM
         (SELECT oid::bigint AS oid, datname AS name, pg_get_userbyid(datdba) AS owner,
           pg_database_size(oid) AS bytes,
           (SELECT count(*) FROM pg_stat_activity a WHERE a.datid=d.oid AND a.pid<>pg_backend_pid()) AS connections
-         FROM pg_database d WHERE left(datname,5)='hope_') i;
+         FROM pg_database d WHERE datname NOT IN ('postgres','template0','template1')) i;
       ROLLBACK;"""
     catalog = json.loads(command(
-        "runuser", "-u", "hope-synth-run", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
-        "-h", "/run/hope-synthetic-postgres", "-p", "55438", "-U", "hope_synth_runner", "-d", CONTROL,
+        "runuser", "-u", "hope-synth-next-run", "--", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+        "-h", "/run/hope-synthetic-postgres-next", "-p", "55439", "-U", "hope_synth_next_runner", "-d", CONTROL,
         "-c", sql,
     ))
     proven = {
@@ -484,14 +512,15 @@ def main():
     inventory.update(inventory_baseline_status(
         inventory, args.baseline_inventory_identity_sha256
     ))
-    disk = int(command("du", "-sk", "/var/lib/hope-synth-postgres").split()[0])
+    disk, components, root_overhead = cluster_storage("/var/lib/hope-synth-postgres-next")
     report.update(
         observed_epoch=now, **inventory, cluster_disk_kib=disk,
+        cluster_components_kib=components, cluster_root_overhead_kib=root_overhead,
         database_growth_bytes=None if args.baseline_db_bytes is None else inventory["database_bytes"] - args.baseline_db_bytes,
         disk_growth_kib=None if args.baseline_disk_kib is None else disk - args.baseline_disk_kib,
     )
     report["timer"] = dict(line.split("=", 1) for line in command(
-        "systemctl", "show", "hope-synthetic-research-refresh.timer", "-p", "ActiveState",
+        "systemctl", "show", "hope-synthetic-research-next-refresh.timer", "-p", "ActiveState",
         "-p", "SubState", "-p", "UnitFileState", "-p", "LastTriggerUSec", "-p", "NextElapseUSecRealtime",
     ).splitlines())
     report["runtime_acceptance"] = runtime_acceptance(report)
