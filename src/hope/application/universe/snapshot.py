@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from uuid import UUID
 
 from hope.application.experiments.config_hash import configuration_hash
@@ -65,11 +65,12 @@ class UniverseSnapshot:
     def active_members(self, as_of: datetime) -> tuple[UniverseMember, ...]:
         """Return members active at ``as_of`` using half-open [valid_from, valid_to) intervals."""
         _require_timezone_aware(as_of, field_name="AS_OF")
+        instant = as_of.astimezone(UTC)
         return tuple(
             member
             for member in self.members
-            if (member.valid_from is None or member.valid_from <= as_of)
-            and (member.valid_to is None or as_of < member.valid_to)
+            if (member.valid_from is None or member.valid_from.astimezone(UTC) <= instant)
+            and (member.valid_to is None or instant < member.valid_to.astimezone(UTC))
         )
 
     def active_instrument_ids(self, as_of: datetime) -> tuple[UUID, ...]:

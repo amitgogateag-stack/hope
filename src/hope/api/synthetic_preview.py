@@ -12,6 +12,7 @@ from pathlib import Path
 
 from hope.api.dashboard_regimes import verified_synthetic_regimes
 from hope.api.snapshot_contract import strict_json
+from hope.application.experiments.regime_hypotheses import ResearchHypothesis
 
 
 def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_major: int) -> dict:
@@ -42,6 +43,36 @@ def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_majo
             raise ValueError("REGIME_RECEIPT_PROJECTION_MISMATCH")
         evidence[market] = {"sha256": hashlib.sha256(raw).hexdigest(), "receipt": raw.decode("utf-8")}
     return evidence
+
+
+def _holdout_evidence(directory: Path, *, source: str, tested: str) -> dict:
+    markets = ("INDIA", "USA")
+    filenames = {
+        (market, item.value): f"SYNTHETIC_HOLDOUT_{market}_{item.value}.json"
+        for market in markets for item in ResearchHypothesis
+    }
+    if {path.name for path in directory.iterdir()} != set(filenames.values()):
+        raise ValueError("HOLDOUT_RECEIPT_SET_MISMATCH")
+    studies: dict[str, dict] = {market: {} for market in markets}
+    for (market, hypothesis), name in filenames.items():
+        with (directory / name).open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("HOLDOUT_RECEIPT_TOO_LARGE")
+        receipt = strict_json(raw)
+        if (not isinstance(receipt, dict)
+                or set(receipt) != {"source_commit", "tested_commit", "evidence", "sha256"}
+                or receipt["source_commit"] != source or receipt["tested_commit"] != tested
+                or not isinstance(receipt["evidence"], str)
+                or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
+            raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
+        study = strict_json(receipt["evidence"].encode())
+        if (not isinstance(study, dict) or study.get("market") != market
+                or study.get("hypothesis") != hypothesis
+                or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
+            raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
+        studies[market][hypothesis] = receipt
+    return studies
 
 
 def build_preview(directory: Path, output: Path, *, source: str, tested: str,
@@ -80,26 +111,7 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str,
             regime_directory, source=source, tested=tested, postgres_major=postgres_major,
         )
     if holdout_directory is not None:
-        studies = {}
-        for market in ("INDIA", "USA"):
-            path = holdout_directory / f"SYNTHETIC_HOLDOUT_{market}.json"
-            with path.open("rb") as stream:
-                raw = stream.read(65537)
-            if len(raw) > 65536:
-                raise ValueError("HOLDOUT_RECEIPT_TOO_LARGE")
-            receipt = strict_json(raw)
-            if (not isinstance(receipt, dict)
-                    or set(receipt) != {"source_commit", "tested_commit", "evidence", "sha256"}
-                    or receipt["source_commit"] != source or receipt["tested_commit"] != tested
-                    or not isinstance(receipt["evidence"], str)
-                    or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
-                raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
-            study = strict_json(receipt["evidence"].encode())
-            if (not isinstance(study, dict) or study.get("market") != market
-                    or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
-                raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
-            studies[market] = receipt
-        evidence["holdout_evidence"] = studies
+        evidence["holdout_evidence"] = _holdout_evidence(holdout_directory, source=source, tested=tested)
     payload = (
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()

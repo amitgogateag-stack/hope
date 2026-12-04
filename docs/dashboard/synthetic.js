@@ -128,14 +128,20 @@ const SyntheticPreview = (() => {
     keys(evidence,['INDIA','USA'],'HOLDOUT_MARKETS_INVALID');
     const hypotheses={BREAKOUT:['BULL_TREND','TIME_SERIES_TREND'],DEFENSIVE_RELATIVE_STRENGTH:['BEAR_TREND','LOW_VOLATILITY_DEFENSIVE'],
       RSI2_REVERSAL:['SIDEWAYS','SHORT_TERM_REVERSAL'],RELATIVE_STRENGTH_RECOVERY:['RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
-    return Promise.all(['INDIA','USA'].map(async market=>{
-      const record=evidence[market];
+    const inventory=Object.keys(hypotheses);
+    const legacy=evidence.INDIA?.evidence!==undefined;
+    const pairs=['INDIA','USA'].flatMap(market=>{
+      if(legacy)return [[market,'BREAKOUT',evidence[market]]];
+      keys(evidence[market],[...inventory].sort(),'HOLDOUT_HYPOTHESES_INVALID');
+      return inventory.map(hypothesis=>[market,hypothesis,evidence[market][hypothesis]]);
+    });
+    return Promise.all(pairs.map(async ([market,hypothesis,record])=>{
       keys(record,['evidence','sha256','source_commit','tested_commit'],'HOLDOUT_RECEIPT_INVALID');
       require(record.source_commit===source&&record.tested_commit===tested&&typeof record.evidence==='string'&&
         bytes(record.evidence).length<=65536&&await hash(bytes(record.evidence))===record.sha256,'HOLDOUT_RECEIPT_IDENTITY_MISMATCH');
       const study=JSON.parse(record.evidence);
       keys(study,['folds','hypothesis','market','minimum_completed_trades','regime','sample_sufficient','schema','strategy_family','study_sha256'],'HOLDOUT_STUDY_INVALID');
-      require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&
+      require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&study.hypothesis===hypothesis&&
         equal(hypotheses[study.hypothesis],[study.regime,study.strategy_family])&&Array.isArray(study.folds)&&
         study.folds.length>0&&study.folds.length<=24&&Number.isSafeInteger(study.minimum_completed_trades)&&
         study.minimum_completed_trades>0&&typeof study.sample_sufficient==='boolean','HOLDOUT_STUDY_INVALID');
@@ -144,6 +150,7 @@ const SyntheticPreview = (() => {
       for(const row of study.folds){
         const start=stamp(row.start), finish=stamp(row.end), metrics=row.measurements;
         require(start>=end&&finish>start&&finish<=now&&metrics&&Array.isArray(row.fills),'HOLDOUT_WINDOW_INVALID');
+        if(!legacy)digest(row.bars_sha256,'HOLDOUT_BAR_DIGEST_INVALID');
         end=finish;
         const trades=number(metrics.completed_trades,'HOLDOUT_TRADE_COUNT_INVALID');
         require(Number.isSafeInteger(trades)&&trades>=0&&trades<=row.fills.length,'HOLDOUT_TRADE_COUNT_INVALID');
@@ -153,6 +160,9 @@ const SyntheticPreview = (() => {
           const value=number(metrics[key],'HOLDOUT_METRIC_INVALID');
           require(key.endsWith('_pnl')||value>=0,'HOLDOUT_METRIC_INVALID');
         }
+        const [gross,net,commission]=[metrics.gross_pnl,metrics.net_pnl,metrics.commissions].map(Number);
+        const tolerance=8*Number.EPSILON*Math.max(1,Math.abs(gross),Math.abs(net),commission);
+        require(Math.abs(gross-commission-net)<=tolerance,'HOLDOUT_PNL_MISMATCH');
       }
       require(study.sample_sufficient===(completed>=study.minimum_completed_trades),'HOLDOUT_SAMPLE_MISMATCH');
       return study;

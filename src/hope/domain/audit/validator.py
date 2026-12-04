@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from .models import AuditEvent, AuditEventType
 
 
@@ -40,9 +40,10 @@ def validate_audit_sequence(events: tuple[AuditEvent, ...] | list[AuditEvent]) -
         required = _REQUIRED_REFERENCES[event.event_type]
         if any(getattr(event, name) is None for name in required):
             raise AuditSequenceError(f"AUDIT_MISSING_REFERENCE:{event.event_type}")
-        if previous is not None and event.event_time < previous:
+        event_instant = event.event_time.astimezone(UTC)
+        if previous is not None and event_instant < previous:
             raise AuditSequenceError("AUDIT_EVENT_TIME_REGRESSION")
-        previous = event.event_time
+        previous = event_instant
 
         if event.signal_id != active_signal_id or event.instrument_id != active_instrument_id:
             raise AuditSequenceError("AUDIT_CROSS_ENTITY_REFERENCE_MISMATCH")

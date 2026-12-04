@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
@@ -228,14 +228,14 @@ class TradingKernel:
 
         if environment is Environment.PAPER and (quote is None or cost_model is None):
             raise ValueError("PAPER_EXECUTION_REQUIRES_QUOTE_AND_COST_MODEL")
-        if quote is not None and quote.event_time < signal.decision_time:
+        if quote is not None and quote.event_time.astimezone(UTC) < signal.decision_time.astimezone(UTC):
             raise ValueError("QUOTE_PRECEDES_SIGNAL_DECISION_TIME")
         if quote is not None and timeline is None:
             raise ValueError("QUOTE_EXECUTION_REQUIRES_TIMELINE")
         if timeline is not None:
-            if timeline.decision_time != signal.decision_time:
+            if timeline.decision_time.astimezone(UTC) != signal.decision_time.astimezone(UTC):
                 raise ValueError("TIMELINE_SIGNAL_DECISION_MISMATCH")
-            if timeline.order_time < signal.decision_time:
+            if timeline.order_time.astimezone(UTC) < signal.decision_time.astimezone(UTC):
                 raise ValueError("TIMELINE_ORDER_PRECEDES_SIGNAL")
 
         risk_payload_hash = self._hash_payload(
@@ -304,13 +304,13 @@ class TradingKernel:
         reason_code: str,
     ) -> TradingKernelResult:
         """Terminally reject a registered, still-unfilled order with explicit evidence."""
-        if timeline.decision_time != decision_time:
+        if timeline.decision_time.astimezone(UTC) != decision_time.astimezone(UTC):
             raise ValueError("TIMELINE_SIGNAL_DECISION_MISMATCH")
-        if timeline.order_time < decision_time:
+        if timeline.order_time.astimezone(UTC) < decision_time.astimezone(UTC):
             raise ValueError("TIMELINE_ORDER_PRECEDES_SIGNAL")
         if rejection_time.tzinfo is None or rejection_time.utcoffset() is None:
             raise ValueError("EXECUTION_REJECTION_TIME_MUST_BE_TIMEZONE_AWARE")
-        if rejection_time < timeline.order_time:
+        if rejection_time.astimezone(UTC) < timeline.order_time.astimezone(UTC):
             raise ValueError("EXECUTION_REJECTION_PRECEDES_ORDER_TIME")
         if not reason_code.strip():
             raise ValueError("EXECUTION_REJECTION_REASON_REQUIRED")
@@ -363,13 +363,13 @@ class TradingKernel:
         reason_code: str,
     ) -> TradingKernelResult:
         """Terminally cancel a registered open/partial order with explicit evidence."""
-        if timeline.decision_time != decision_time:
+        if timeline.decision_time.astimezone(UTC) != decision_time.astimezone(UTC):
             raise ValueError("TIMELINE_SIGNAL_DECISION_MISMATCH")
-        if timeline.order_time < decision_time:
+        if timeline.order_time.astimezone(UTC) < decision_time.astimezone(UTC):
             raise ValueError("TIMELINE_ORDER_PRECEDES_SIGNAL")
         if cancellation_time.tzinfo is None or cancellation_time.utcoffset() is None:
             raise ValueError("EXECUTION_CANCELLATION_TIME_MUST_BE_TIMEZONE_AWARE")
-        if cancellation_time < timeline.order_time:
+        if cancellation_time.astimezone(UTC) < timeline.order_time.astimezone(UTC):
             raise ValueError("EXECUTION_CANCELLATION_PRECEDES_ORDER_TIME")
         if not reason_code.strip():
             raise ValueError("EXECUTION_CANCELLATION_REASON_REQUIRED")
@@ -428,9 +428,9 @@ class TradingKernel:
         timeline: ExecutionTimeline,
         quantity: Decimal | None = None,
     ) -> TradingKernelResult:
-        if timeline.decision_time != decision_time:
+        if timeline.decision_time.astimezone(UTC) != decision_time.astimezone(UTC):
             raise ValueError("TIMELINE_SIGNAL_DECISION_MISMATCH")
-        if timeline.order_time < decision_time:
+        if timeline.order_time.astimezone(UTC) < decision_time.astimezone(UTC):
             raise ValueError("TIMELINE_ORDER_PRECEDES_SIGNAL")
 
         session = self._execution_session(intent, order_id)
