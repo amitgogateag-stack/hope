@@ -13,11 +13,11 @@ const SyntheticPreview = (() => {
   const receiptFields=['cost_assumptions','currency','dashboard_refresh','independent_production_admission','inputs_sha256','live_enabled','manifest_sha256','market','max_volume_participation','operational_paper','other_stage_scope','persisted_bars','pit_bars','portfolio','reconciliation_receipts','release_commit','research_summary','reviewer_authority','scenario','scope','simulated_execution','snapshot','source_commit','strategy_qualification','synthetic_provider','technical_indicators','tested_commit','walk_forward'].sort();
   const snapshotFields=['deployed_commit','generated_at','paper','projections','provenance','research','schema_version','source'];
   const projectionFields=['blocked_runs','certified_chain','certified_outcomes','dataset_certification','datasets','decision_activity','decisions','execution_ledger','experiments','market_data','paper_activity','portfolio','strategies','strategy_catalog'];
-  const snapshotKeys = (value,reason) => {keys(value,snapshotFields,`${reason}_SNAPSHOT_SCHEMA_INVALID`);keys(value.research,['run_count'],`${reason}_RESEARCH_SCHEMA_INVALID`);keys(value.paper,['environment_state','job_runs','recovery'],`${reason}_PAPER_SCHEMA_INVALID`);keys(value.paper.job_runs,['claimed','failed','succeeded','total'],`${reason}_JOB_RUN_SCHEMA_INVALID`);keys(value.paper.recovery,['claimed_with_effects','claimed_without_effects','claims_older_than_one_hour','reconciliation_receipts'],`${reason}_RECOVERY_SCHEMA_INVALID`);keys(value.projections,projectionFields,`${reason}_PROJECTION_SCHEMA_INVALID`);};
+  const snapshotKeys = (value,reason) => {keys(value,value.regime_research===undefined?snapshotFields:[...snapshotFields,'regime_research'].sort(),`${reason}_SNAPSHOT_SCHEMA_INVALID`);if(value.regime_research!==undefined){require(value.provenance?.data_classification==='DISPOSABLE_LAB','REGIME_PROVENANCE_INVALID');regimeMarkets(value.regime_research,stamp(value.generated_at));}keys(value.research,['run_count'],`${reason}_RESEARCH_SCHEMA_INVALID`);keys(value.paper,['environment_state','job_runs','recovery'],`${reason}_PAPER_SCHEMA_INVALID`);keys(value.paper.job_runs,['claimed','failed','succeeded','total'],`${reason}_JOB_RUN_SCHEMA_INVALID`);keys(value.paper.recovery,['claimed_with_effects','claimed_without_effects','claims_older_than_one_hour','reconciliation_receipts'],`${reason}_RECOVERY_SCHEMA_INVALID`);keys(value.projections,projectionFields,`${reason}_PROJECTION_SCHEMA_INVALID`);};
   async function validate(raw, expectedHash, source, now=Date.now()) {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
-    keys(data,['manifest','receipts','schema'],'EVIDENCE_SCHEMA_INVALID');
+    keys(data,data.regime_evidence===undefined?['manifest','receipts','schema']:['manifest','receipts','regime_evidence','schema'],'EVIDENCE_SCHEMA_INVALID');
     require(data.schema==='hope.synthetic-preview.v1', 'SCHEMA_MISMATCH');
     const m=JSON.parse(data.manifest), cases=[];
     keys(m,['independent_production_admission','live_enabled','operational_paper','receipts','schema_version','scope','source_commit','tested_commit'],'MANIFEST_SCHEMA_INVALID');
@@ -94,16 +94,108 @@ const SyntheticPreview = (() => {
       require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count===2, 'REFRESH_COUNT_MISMATCH');
       require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.data_classification==='DISPOSABLE_LAB' && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false && s.provenance?.live_enabled===false), 'REFRESH_IDENTITY_MISMATCH');
       require([before,after].every(s=>s.schema_version===d.snapshot.schema_version && s.source===d.snapshot.source), 'REFRESH_SCHEMA_MISMATCH');
-      require(equal(after.paper,d.snapshot.paper) && equal(after.projections,d.snapshot.projections), 'REFRESH_GENERATION_CONTRADICTION');
+      require(equal(after.paper,d.snapshot.paper) && equal(after.projections,d.snapshot.projections) && equal(after.regime_research,d.snapshot.regime_research), 'REFRESH_GENERATION_CONTRADICTION');
       require(before.projections?.market_data?.bar_count===0 && before.projections?.execution_ledger?.fills===0 && before.projections?.certified_outcomes?.total===0, 'REFRESH_BASELINE_CONTRADICTION');
       require(stamp(before.generated_at)<generation && generation<=stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
       cases.push(d);
     }
-    return {source, tested:m.tested_commit, cases, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+    const regimes=[];
+    if(data.regime_evidence!==undefined){
+      keys(data.regime_evidence,['INDIA','USA'],'REGIME_RECEIPTS_INVALID');
+      let major;
+      for(const market of ['INDIA','USA']){
+        const bound=data.regime_evidence[market];
+        keys(bound,['receipt','sha256'],'REGIME_RECEIPT_INVALID');
+        require(typeof bound.receipt==='string'&&bytes(bound.receipt).byteLength<=16384&&await hash(bytes(bound.receipt))===bound.sha256,'REGIME_RECEIPT_HASH_MISMATCH');
+        const receipt=JSON.parse(bound.receipt);
+        keys(receipt,['generated_at','market','postgres_major','projection','schema','source_commit','tested_commit'],'REGIME_RECEIPT_FIELDS_INVALID');
+        require(receipt.market===market&&receipt.schema==='hope.synthetic-regime-receipt.v1'&&receipt.source_commit===source&&receipt.tested_commit===m.tested_commit&&[16,17].includes(receipt.postgres_major)&&(major===undefined||major===receipt.postgres_major),'REGIME_RECEIPT_IDENTITY_MISMATCH');
+        major=receipt.postgres_major;
+        const generated=stamp(receipt.generated_at);
+        require(generated<=now,'REGIME_RECEIPT_FROM_FUTURE');
+        for(const [name,result] of regimeMarkets(receipt.projection,generated)){
+          require((name===market)===(result.history.length>0),'REGIME_RECEIPT_MARKET_MISMATCH');
+          if(name===market)regimes.push([name,result]);
+        }
+      }
+    }
+    return {source, tested:m.tested_commit, cases, regimes, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+  }
+  function regimeMarkets(evidence,generated) {
+    keys(evidence,['markets','schema'],'REGIME_PROJECTION_INVALID');
+    require(evidence.schema==='hope.dashboard.synthetic-regimes.v1','REGIME_PROVENANCE_INVALID');
+    keys(evidence.markets,['INDIA','USA'],'REGIME_MARKETS_INVALID');
+    const markets=['INDIA','USA'].map(market=>{
+      const result=evidence.markets[market];
+      const fields=['freshness','history'];
+      for(const field of ['eligibility_at_decision','portfolio_at_decision']) if(result[field]!==undefined)fields.push(field);
+      keys(result,fields.sort(),'REGIME_MARKET_INVALID');
+      require(['CURRENT','STALE','UNAVAILABLE'].includes(result.freshness)&&Array.isArray(result.history)&&result.history.length<=12,'REGIME_HISTORY_INVALID');
+      let previous=-Infinity;
+      for(const row of result.history){
+        keys(row,['config_sha256','decision_at','disposition','fresh_until','input_sha256','label','reason','session_end'],'REGIME_FIELDS_INVALID');
+        const decision=stamp(row.decision_at), classified=row.label!=='UNKNOWN';
+        require(decision>previous&&decision<=generated&&['BULL_TREND','BEAR_TREND','SIDEWAYS','RECOVERY','UNKNOWN'].includes(row.label)&&row.disposition===(classified?'RESEARCH_ONLY':'NO_TRADE')&&/^[A-Z_]{1,48}$/.test(row.reason)&&/^[a-f0-9]{64}$/.test(row.config_sha256),'REGIME_DECISION_INVALID');
+        if(row.input_sha256!==null) require(/^[a-f0-9]{64}$/.test(row.input_sha256)&&stamp(row.session_end)<=decision&&stamp(row.fresh_until)>=decision&&stamp(row.fresh_until)>stamp(row.session_end),'REGIME_EVIDENCE_INVALID');
+        else require(!classified&&row.session_end===null&&row.fresh_until===null,'REGIME_EVIDENCE_REQUIRED');
+        previous=decision;
+      }
+      if(result.eligibility_at_decision!==undefined){
+        const families=result.eligibility_at_decision;
+        require(result.history.length>0&&Array.isArray(families)&&families.length===10,'REGIME_ELIGIBILITY_INVALID');
+        for(const row of families){
+          keys(row,['family','reason'],'REGIME_ELIGIBILITY_ROW_INVALID');
+          require(/^[A-Z_]{1,48}$/.test(row.family)&&['ELIGIBLE_FOR_RESEARCH','FAMILY_MARKET_INELIGIBLE','FAMILY_REGIME_INELIGIBLE','REGIME_UNKNOWN'].includes(row.reason),'REGIME_ELIGIBILITY_ROW_INVALID');
+        }
+        require(new Set(families.map(row=>row.family)).size===families.length,'REGIME_ELIGIBILITY_DUPLICATE');
+        if(result.history.at(-1).label==='UNKNOWN')require(families.every(row=>row.reason==='REGIME_UNKNOWN'),'REGIME_ELIGIBILITY_CONTRADICTION');
+      }
+      if(result.portfolio_at_decision!==undefined)verifyRegimePortfolio(result.portfolio_at_decision,market,result.history.at(-1));
+      return [market,result];
+    });
+    return markets;
+  }
+  function regimeText(snapshot,now){
+    if(snapshot.regime_research===undefined)return 'Regime evidence unavailable';
+    return renderRegimes(regimeMarkets(snapshot.regime_research,stamp(snapshot.generated_at)),now);
+  }
+  function verifyRegimePortfolio(portfolio,market,decision){
+    const mandatory=['cash','commissions','drawdown','equity','gross_pnl','long_gross_exposure','net_exposure','realized_pnl','short_gross_exposure','total_pnl','unrealized_pnl'];
+    const optional=['cash_to_equity','gross_to_equity','max_exit_bars_at_observed_volume'];
+    keys(portfolio,[...mandatory,...optional,'as_of','currency','regime_input_sha256','scope_sha256','sectors'].sort(),'REGIME_PORTFOLIO_FIELDS_INVALID');
+    require(decision&&portfolio.currency===({INDIA:'INR',USA:'USD'})[market]&&stamp(portfolio.as_of)===stamp(decision.decision_at)&&portfolio.regime_input_sha256===decision.input_sha256,'REGIME_PORTFOLIO_IDENTITY_INVALID');
+    digest(portfolio.scope_sha256,'REGIME_PORTFOLIO_SCOPE_INVALID');
+    for(const field of mandatory)number(portfolio[field],'REGIME_PORTFOLIO_NUMBER_INVALID');
+    for(const field of optional)if(portfolio[field]!==null)number(portfolio[field],'REGIME_PORTFOLIO_NUMBER_INVALID');
+    require(Array.isArray(portfolio.sectors)&&portfolio.sectors.length<=24,'REGIME_PORTFOLIO_SECTORS_INVALID');
+    let previous='';
+    for(const row of portfolio.sectors){
+      keys(row,['long_exposure','sector','short_exposure'],'REGIME_PORTFOLIO_SECTOR_INVALID');
+      require(/^[A-Z][A-Z_]{0,31}$/.test(row.sector)&&row.sector>previous&&number(row.long_exposure,'REGIME_PORTFOLIO_NUMBER_INVALID')>=0&&number(row.short_exposure,'REGIME_PORTFOLIO_NUMBER_INVALID')>=0,'REGIME_PORTFOLIO_SECTOR_INVALID');
+      previous=row.sector;
+    }
+  }
+  function regimePortfolioText(p){
+    if(!p)return '';
+    return '\nPortfolio at decision ('+p.currency+'): long '+p.long_gross_exposure+' · short '+p.short_gross_exposure+' · net '+p.net_exposure+' · equity '+p.equity+' · ledger cash '+p.cash+'\nGross P&L '+p.gross_pnl+' · net P&L '+p.total_pnl+' · commissions '+p.commissions+' · drawdown '+p.drawdown+' · gross/equity '+(p.gross_to_equity??'UNAVAILABLE')+' · estimated exit bars '+(p.max_exit_bars_at_observed_volume??'UNAVAILABLE')+'\nSector exposure (long/short): '+(p.sectors.map(row=>row.sector+' '+row.long_exposure+'/'+row.short_exposure).join(', ')||'none');
+  }
+  function renderRegimes(markets,now){
+    return markets.map(([market,result])=>{
+      const history=result.history.filter(row=>stamp(row.decision_at)<=now), latest=history.at(-1);
+      if(!latest)return market+' · UNAVAILABLE';
+      const freshness=latest.fresh_until!==null?(now>stamp(latest.fresh_until)?'STALE':'CURRENT'):(latest.reason==='STALE_SESSION'?'STALE':'UNAVAILABLE');
+      const transitions=history.filter((entry,index)=>index===0||entry.label!==history[index-1].label);
+      const families=latest===result.history.at(-1)?result.eligibility_at_decision:undefined;
+      const eligibility=families?'\nEligible for research at decision: '+(families.filter(row=>row.reason==='ELIGIBLE_FOR_RESEARCH').map(row=>row.family).join(', ')||'none')+'\nBlocked at decision: '+(families.filter(row=>row.reason!=='ELIGIBLE_FOR_RESEARCH').map(row=>row.family+' ('+row.reason+')').join(', ')||'none'):'';
+      const session=latest.session_end?' · completed session '+latest.session_end:'';
+      const portfolio=latest===result.history.at(-1)?regimePortfolioText(result.portfolio_at_decision):'';
+      return market+' · '+freshness+' · '+latest.label+' · '+latest.disposition+' · '+latest.reason+session+'\n'+transitions.map(entry=>entry.decision_at+' '+entry.label).join(' → ')+eligibility+portfolio;
+    }).join('\n');
   }
   function render(model, element, now=Date.now()) {
     element('identity').textContent=`Source ${model.source}\nTested ${model.tested}\nUnsigned CI audit receipts · not independent admission`;
     element('freshness').textContent=`STATIC TEST EVIDENCE · ${now-model.latest>300000?'HISTORICAL / STALE':'RECENT TEST RUN'}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nPage checked ${new Date(now).toISOString()} · page refresh does not refresh database evidence`;
+    element('regime-research').textContent=model.regimes.length?renderRegimes(model.regimes,now):'UNAVAILABLE';
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
       element(market).textContent=rows.map(d=>{
@@ -113,7 +205,7 @@ const SyntheticPreview = (() => {
         const refresh=d.dashboard_refresh;
         const grant=d.synthetic_provider?.display_authorized===true && marketData?.status==='AVAILABLE' ? 'GRANTED FOR SYNTHETIC FIXTURE' : 'UNAVAILABLE';
         const execution=d.simulated_execution;
-        return `${d.scenario} · ${d.currency}\nSnapshot generated ${d.snapshot.generated_at}\nLatest fixture market observation ${marketData?.latest_event_at??'UNAVAILABLE'}\nFixture freshness policy ${marketData?.freshness_policy??'UNAVAILABLE'}\nProvider display authorization ${grant}\n${d.persisted_bars} persisted bars → ${d.pit_bars} PIT bars → sealed manifest ${d.manifest_sha256}\nINDICATORS\n${indicators}\nRESEARCH / WALK-FORWARD\nCommitted research runs ${d.snapshot.research?.run_count??'UNAVAILABLE'}\n${refresh?`Isolated refresh observed ${refresh.before_research.research.run_count} → ${refresh.after_research.research.run_count} committed runs\n`:''}${JSON.stringify(d.research_summary??{status:'UNAVAILABLE'},null,2)}\n${JSON.stringify(d.walk_forward,null,2)}\nSIMULATED EXECUTION / LEDGER\nFills ${l.fills}; applications ${l.fill_applications}; accounting ${l.accounting_receipts}; reconciliation ${d.reconciliation_receipts}\nSignals ${execution?JSON.stringify(execution.signals,null,2):'UNAVAILABLE'}\nOrders ${execution?JSON.stringify(execution.orders,null,2):'UNAVAILABLE'}\nPORTFOLIO\n${JSON.stringify(d.portfolio,null,2)}\nPositions: ${JSON.stringify(d.portfolio.positions??'UNAVAILABLE in this receipt')}\nCOSTS\n${d.cost_assumptions}\nVolume participation cap ${d.max_volume_participation}\nQualification: ${d.strategy_qualification}\n`;
+        return `${d.scenario} · ${d.currency}\nSnapshot generated ${d.snapshot.generated_at}\nLatest fixture market observation ${marketData?.latest_event_at??'UNAVAILABLE'}\nFixture freshness policy ${marketData?.freshness_policy??'UNAVAILABLE'}\nProvider display authorization ${grant}\n${d.persisted_bars} persisted bars → ${d.pit_bars} PIT bars → sealed manifest ${d.manifest_sha256}\nINDICATORS\n${indicators}\nSYNTHETIC REGIMES\n${regimeText(d.snapshot,now)}\nRESEARCH / WALK-FORWARD\nCommitted research runs ${d.snapshot.research?.run_count??'UNAVAILABLE'}\n${refresh?`Isolated refresh observed ${refresh.before_research.research.run_count} → ${refresh.after_research.research.run_count} committed runs\n`:''}${JSON.stringify(d.research_summary??{status:'UNAVAILABLE'},null,2)}\n${JSON.stringify(d.walk_forward,null,2)}\nSIMULATED EXECUTION / LEDGER\nFills ${l.fills}; applications ${l.fill_applications}; accounting ${l.accounting_receipts}; reconciliation ${d.reconciliation_receipts}\nSignals ${execution?JSON.stringify(execution.signals,null,2):'UNAVAILABLE'}\nOrders ${execution?JSON.stringify(execution.orders,null,2):'UNAVAILABLE'}\nPORTFOLIO\n${JSON.stringify(d.portfolio,null,2)}\nPositions: ${JSON.stringify(d.portfolio.positions??'UNAVAILABLE in this receipt')}\nCOSTS\n${d.cost_assumptions}\nVolume participation cap ${d.max_volume_participation}\nQualification: ${d.strategy_qualification}\n`;
       }).join('\n────────────────────────\n\n');
     }
   }

@@ -18,6 +18,36 @@ class StrategyFamilyResearchBinding:
     research_only: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class RegimeFamilyEligibility:
+    family: str
+    reason: str
+
+    @property
+    def eligible(self) -> bool:
+        return self.reason == "ELIGIBLE_FOR_RESEARCH"
+
+
+def catalog_regime_eligibility(
+    market: ResearchMarket, regime: ResearchRegime | None, *, blocker: str | None = None,
+) -> tuple[RegimeFamilyEligibility, ...]:
+    """Apply the canonical catalog to an already validated regime label."""
+    findings = []
+    for contract in STRATEGY_FAMILY_REGISTRY:
+        if blocker:
+            reason = blocker
+        elif regime is None:
+            reason = "REGIME_UNKNOWN"
+        elif market not in contract.markets:
+            reason = "FAMILY_MARKET_INELIGIBLE"
+        elif regime not in contract.regimes:
+            reason = "FAMILY_REGIME_INELIGIBLE"
+        else:
+            reason = "ELIGIBLE_FOR_RESEARCH"
+        findings.append(RegimeFamilyEligibility(contract.family, reason))
+    return tuple(findings)
+
+
 def _contract_for_family(family: str) -> StrategyFamilyResearchContract:
     matches = tuple(contract for contract in STRATEGY_FAMILY_REGISTRY if contract.family == family)
     if len(matches) != 1:

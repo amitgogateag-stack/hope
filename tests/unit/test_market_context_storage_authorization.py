@@ -192,3 +192,26 @@ def test_repository_enforces_database_clock_at_bar_read_boundaries(
     assert sum("market_bars" in sql for sql in statements) == (
         0 if expire_on_check == 2 else 2
     )
+
+def test_sealed_manifest_rejects_intraday_cadence_before_loading_bars(monkeypatch):
+    from unittest.mock import Mock
+
+    import hope.infrastructure.repositories.market_contexts as contexts
+
+    universe_id, dataset_id = uuid4(), uuid4()
+    manifest = {"windows": [{"interval_seconds": 86400}, {"interval_seconds": 300}]}
+    row = {
+        "immutable": True, "pit_certified": True, "vintage_label": "sealed",
+        "manifest": manifest, "manifest_hash": "a" * 64, "universe_version_id": universe_id,
+    }
+    connection = Mock()
+    connection.execute.return_value.mappings.return_value.first.return_value = row
+    verify = Mock()
+    monkeypatch.setattr(contexts, "_verify_read_side_evidence", verify)
+    repository = contexts.PITMarketContextRepository(connection)
+    with pytest.raises(ValueError, match="MANIFEST_CADENCE_MISMATCH"):
+        repository.manifest_hash(dataset_id, universe_version_id=universe_id, required_interval_seconds=86400)
+    verify.assert_called_once_with(row)
+    assert connection.execute.call_count == 1
+    assert "market_bars" not in str(connection.execute.call_args.args[0])
+    assert repository.manifest_hash(dataset_id, universe_version_id=universe_id) == "a" * 64

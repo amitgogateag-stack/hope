@@ -18,6 +18,8 @@ from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from hope.api.dashboard_m2_snapshot import readers as m2_readers
+from hope.api.dashboard_regimes import synthetic_regime_projection, verified_synthetic_regimes
+from hope.application.experiments.market_regime import RegimeDecision
 from hope.api.dashboard_projection import (
     EXPERIMENT_STATES,
     MARKET_DATA_UNAVAILABLE_REASONS,
@@ -218,6 +220,7 @@ def build_dashboard_snapshot(
     deployed_commit: str | None = None,
     data_classification: str | None = None,
     expected_database: str | None = None,
+    synthetic_regimes: tuple[RegimeDecision, ...] = (),
 ) -> dict[str, object]:
     """Read a transactionally consistent snapshot; fail closed on missing state."""
     # The first SQL statement establishes a read-only repeatable-read snapshot.
@@ -232,6 +235,8 @@ def build_dashboard_snapshot(
         raise ValueError("HOPE_DASHBOARD_PROVENANCE_INCOMPLETE")
     if data_classification not in {None, "DISPOSABLE_LAB", "PRODUCTION_READ_ONLY"}:
         raise ValueError("HOPE_DASHBOARD_DATA_CLASSIFICATION_INVALID")
+    if synthetic_regimes and data_classification != "DISPOSABLE_LAB":
+        raise ValueError("HOPE_DASHBOARD_REGIME_SYNTHETIC_PROVENANCE_REQUIRED")
     if expected_database is not None and (
         not isinstance(expected_database, str)
         or not re.fullmatch(r"[A-Za-z0-9_]{1,63}", expected_database)
@@ -337,6 +342,10 @@ def build_dashboard_snapshot(
     }
     if provenance is not None:
         snapshot["provenance"] = provenance
+    if synthetic_regimes:
+        snapshot["regime_research"] = verified_synthetic_regimes(
+            synthetic_regime_projection(synthetic_regimes), generated=timestamp, observed_at=timestamp,
+        )
     return snapshot
 
 
