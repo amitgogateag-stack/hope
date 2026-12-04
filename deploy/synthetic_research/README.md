@@ -22,3 +22,9 @@ evidence means the clean-window acceptance check fails. Omitting it,
 changing it, or recreating the control database makes `runtime_acceptance`
 fail closed. A PASS is synthetic-runtime evidence only; it never authorizes
 operational PAPER or LIVE activity.
+
+The report includes `refresh_service_cpu` from systemd completion records
+matched to successful publications in the same slot. Unmeasured slots are
+listed explicitly. These values cover the refresh service's CPU time. They
+exclude PostgreSQL, memory and disk usage. CPU coverage is informational and
+does not change clean-window acceptance.
