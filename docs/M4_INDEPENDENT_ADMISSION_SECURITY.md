@@ -76,6 +76,22 @@ Challenge generation, request-digest distribution, key custody and execution rem
 external operator/reviewer responsibilities; HOPE neither generates nor stores private
 keys and the manifest's `admission_authority` is always false.
 
+Operator custody sequence (not yet production-qualified):
+1. The independent reviewer supplies its managed-host identity, raw Ed25519 public key,
+   reviewer identity and separate PostgreSQL 16/17 cluster identities. The private key
+   never enters the HOPE repository, worker host, request or verifier process.
+2. A trusted operator creates two unpredictable challenges outside the HOPE worker,
+   builds the canonical request and records/distributes its SHA-256 over an authenticated
+   channel. The worker must not choose the expected digest used for verification.
+3. The reviewer verifies that exact request digest, checks out the pinned source/tested
+   commits and runs the separately pinned harness on both independently managed clusters.
+4. The reviewer signs each complete matrix. The operator validates both signed responses
+   with `verify_matrices_from_request`, the pinned public key and the original request
+   digest before its deadline.
+5. A complete result remains evidence only. No current function converts it into a
+   migration-237 approval, session binding or financial authority; that issuer and its
+   independent review remain mandatory future work.
+
 ## Database privileges and COMMIT limitations
 
 Disposable CI role matrix:
