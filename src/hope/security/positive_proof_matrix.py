@@ -60,8 +60,8 @@ _PAYLOAD_KEYS = {
     "protocol", "signer", "public_key_sha256", "source_commit",
     "tested_commit", "postgres_major", "challenge_sha256", "harness_sha256",
     "observer_host_sha256", "database_cluster_sha256", "policy_generation",
-    "request_sha256", "observed_from", "observed_until", "issued_at",
-    "expires_at", "cases",
+    "request_sha256", "execution_plan_sha256", "observed_from", "observed_until",
+    "issued_at", "expires_at", "cases",
 }
 _CASE_KEYS = {"requirement", "status", "evidence_sha256", "case_nonce_sha256"}
 _CASE_EVIDENCE_KEYS = {
@@ -318,6 +318,7 @@ def verify_signed_matrix(
     expected_challenge_sha256: str,
     expected_harness_sha256: str,
     expected_request_sha256: str,
+    expected_execution_plan_sha256: str,
     expected_policy_generation: int,
     case_evidence: Mapping[str, bytes],
     now: datetime,
@@ -357,6 +358,9 @@ def verify_signed_matrix(
     challenge = _require_hex(payload["challenge_sha256"], _HEX64, "challenge")
     harness = _require_hex(payload["harness_sha256"], _HEX64, "harness digest")
     request_digest = _require_hex(payload["request_sha256"], _HEX64, "request digest")
+    plan_digest = _require_hex(
+        payload["execution_plan_sha256"], _HEX64, "execution plan digest"
+    )
     _require_hex(payload["observer_host_sha256"], _HEX64, "observer host identity")
     _require_hex(payload["database_cluster_sha256"], _HEX64, "database cluster identity")
     if source != expected_source_commit or tested != expected_tested_commit:
@@ -367,6 +371,8 @@ def verify_signed_matrix(
         raise PositiveProofError("harness binding mismatch")
     if request_digest != expected_request_sha256:
         raise PositiveProofError("request binding mismatch")
+    if plan_digest != expected_execution_plan_sha256:
+        raise PositiveProofError("execution plan binding mismatch")
     if payload["postgres_major"] != expected_postgres_major or expected_postgres_major not in (16, 17):
         raise PositiveProofError("PostgreSQL major mismatch")
     if (type(payload["policy_generation"]) is not int
@@ -482,6 +488,7 @@ def verify_signed_matrix(
         "harness_sha256": harness,
         "challenge_sha256": challenge,
         "request_sha256": request_digest,
+        "execution_plan_sha256": plan_digest,
         "observer_host_sha256": payload["observer_host_sha256"],
         "database_cluster_sha256": payload["database_cluster_sha256"],
         "policy_generation": payload["policy_generation"],
@@ -503,6 +510,7 @@ def verify_pg16_pg17_matrices(
     expected_challenges: Mapping[int, str],
     expected_harness_sha256: str,
     expected_request_sha256: str,
+    expected_execution_plan_sha256: str,
     expected_policy_generation: int,
     case_evidence_by_major: Mapping[int, Mapping[str, bytes]],
     now: datetime,
@@ -524,6 +532,7 @@ def verify_pg16_pg17_matrices(
             expected_challenge_sha256=expected_challenges[major],
             expected_harness_sha256=expected_harness_sha256,
             expected_request_sha256=expected_request_sha256,
+            expected_execution_plan_sha256=expected_execution_plan_sha256,
             expected_policy_generation=expected_policy_generation, now=now,
             case_evidence=case_evidence_by_major[major],
         )
@@ -543,6 +552,7 @@ def verify_pg16_pg17_matrices(
         "tested_commit": expected_tested_commit,
         "harness_sha256": expected_harness_sha256,
         "request_sha256": expected_request_sha256,
+        "execution_plan_sha256": expected_execution_plan_sha256,
         "policy_generation": expected_policy_generation,
         "evidence_artifact_count": sum(
             result["evidence_artifact_count"] for result in results.values()
@@ -569,6 +579,13 @@ def verify_matrices_from_request(
         request_raw, expected_request_sha256=expected_request_sha256,
         pinned_public_key=pinned_public_key, now=now,
     )
+    execution_plan = json.loads(build_execution_plan(
+        request_raw,
+        expected_request_sha256=expected_request_sha256,
+        pinned_public_key=pinned_public_key,
+        now=now,
+    ))
+    execution_plan_digest = execution_plan["execution_plan_sha256"]
     result = verify_pg16_pg17_matrices(
         bundles, pinned_public_key=pinned_public_key,
         expected_signer=request["signer"],
@@ -577,12 +594,14 @@ def verify_matrices_from_request(
         expected_challenges=request["challenges"],
         expected_harness_sha256=request["harness_sha256"],
         expected_request_sha256=request["request_sha256"],
+        expected_execution_plan_sha256=execution_plan_digest,
         expected_policy_generation=request["policy_generation"],
         case_evidence_by_major=case_evidence_by_major, now=now,
     )
     input_manifest = {
         "protocol": "hope-independent-positive-verification-input-v1",
         "request_sha256": request["request_sha256"],
+        "execution_plan_sha256": execution_plan_digest,
         "public_key_sha256": _sha256(pinned_public_key),
         "matrices": [
             {

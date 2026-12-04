@@ -120,7 +120,9 @@ public key. The plan enumerates all 20 ordered requirement/nonces per major and 
 the exact commits, harness, policy generation and deadline. It generates no challenge,
 holds no private key, connects to no database, executes no proof and always declares
 `admission_authority:false`. The independent reviewer must still run the pinned harness
-on its separately managed host and sign the resulting evidence matrices.
+on its separately managed host and sign the resulting evidence matrices. Each matrix
+must repeat the exact execution-plan digest; missing or substituted plan bindings fail
+before a complete PG16/17 pair can be reported.
 
 ## Database privileges and COMMIT limitations
 

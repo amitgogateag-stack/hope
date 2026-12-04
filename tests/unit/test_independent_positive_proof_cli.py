@@ -21,6 +21,7 @@ from hope.security.positive_proof_matrix import (
     DOMAIN,
     PROTOCOL,
     REQUIREMENTS,
+    build_execution_plan,
     build_proof_request,
 )
 
@@ -48,6 +49,10 @@ def prepare(tmp_path: Path) -> tuple[list[str], dict[int, Path]]:
         not_after=now + timedelta(minutes=10),
     )
     request_sha = hashlib.sha256(request).hexdigest()
+    execution_plan_sha = json.loads(build_execution_plan(
+        request, expected_request_sha256=request_sha,
+        pinned_public_key=public, now=now,
+    ))["execution_plan_sha256"]
     request_path = tmp_path / "request.json"; request_path.write_bytes(request)
     key_path = tmp_path / "reviewer.pub"; key_path.write_bytes(public)
     matrix_paths: dict[int, Path] = {}
@@ -92,6 +97,7 @@ def prepare(tmp_path: Path) -> tuple[list[str], dict[int, Path]]:
             "challenge_sha256": challenges[major],
             "harness_sha256": HARNESS,
             "request_sha256": request_sha,
+            "execution_plan_sha256": execution_plan_sha,
             "observer_host_sha256": "d" * 64,
             "database_cluster_sha256": ("e" if major == 16 else "f") * 64,
             "policy_generation": 7,

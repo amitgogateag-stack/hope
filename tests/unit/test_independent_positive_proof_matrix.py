@@ -55,6 +55,14 @@ def request_digest() -> str:
     return hashlib.sha256(request_bytes()).hexdigest()
 
 
+def execution_plan_digest() -> str:
+    plan = json.loads(build_execution_plan(
+        request_bytes(), expected_request_sha256=request_digest(),
+        pinned_public_key=PUBLIC, now=NOW,
+    ))
+    return plan["execution_plan_sha256"]
+
+
 def canonical(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
 
@@ -83,6 +91,7 @@ def proof_payload(major: int = 16) -> dict[str, object]:
         "challenge_sha256": challenge,
         "harness_sha256": HARNESS,
         "request_sha256": request_digest(),
+        "execution_plan_sha256": execution_plan_digest(),
         "observer_host_sha256": "d" * 64,
         "database_cluster_sha256": ("e" if major == 16 else "f") * 64,
         "policy_generation": 7,
@@ -148,6 +157,7 @@ def verify(raw: bytes, *, major: int = 16, now: datetime = NOW):
         expected_challenge_sha256=("1" if major == 16 else "2") * 64,
         expected_harness_sha256=HARNESS,
         expected_request_sha256=request_digest(),
+        expected_execution_plan_sha256=execution_plan_digest(),
         expected_policy_generation=7,
         case_evidence=evidence_for_major(major),
         now=now,
@@ -159,6 +169,7 @@ def test_complete_signed_matrix_is_evidence_not_admission():
     assert result["matrix_complete"] is True
     assert result["postgres_major"] == 16
     assert result["evidence_artifact_count"] == len(REQUIREMENTS)
+    assert result["execution_plan_sha256"] == execution_plan_digest()
     assert result["admission_issued"] is False
 
 
@@ -177,6 +188,7 @@ def test_requirement_inventory_matches_standalone_runner():
     ("challenge_sha256", "0" * 64, "challenge binding"),
     ("harness_sha256", "0" * 64, "harness binding"),
     ("request_sha256", "0" * 64, "request binding"),
+    ("execution_plan_sha256", "0" * 64, "execution plan binding"),
     ("observer_host_sha256", "INVALID", "observer host"),
     ("database_cluster_sha256", "INVALID", "database cluster"),
     ("policy_generation", True, "policy generation"),
@@ -190,6 +202,13 @@ def test_payload_binding_mutations_fail_closed(field, value, message):
     payload = proof_payload()
     payload[field] = value
     with pytest.raises(PositiveProofError, match=message):
+        verify(signed(payload))
+
+
+def test_signed_matrix_requires_execution_plan_binding_field():
+    payload = proof_payload()
+    payload.pop("execution_plan_sha256")
+    with pytest.raises(PositiveProofError, match="payload"):
         verify(signed(payload))
 
 
@@ -283,6 +302,7 @@ def test_case_evidence_artifacts_are_complete_bounded_and_digest_verified(fault)
             expected_postgres_major=16, expected_challenge_sha256="1" * 64,
             expected_harness_sha256=HARNESS,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
+            expected_execution_plan_sha256=execution_plan_digest(),
             case_evidence=artifacts, now=NOW,
         )
 
@@ -322,6 +342,7 @@ def test_case_artifact_fields_are_bound_to_signed_matrix(field, value, message):
             expected_postgres_major=16, expected_challenge_sha256="1" * 64,
             expected_harness_sha256=HARNESS,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
+            expected_execution_plan_sha256=execution_plan_digest(),
             case_evidence=artifacts, now=NOW,
         )
 
@@ -355,6 +376,7 @@ def test_case_artifact_rejects_noncanonical_json_and_reused_transcript():
                 expected_challenge_sha256="1" * 64,
                 expected_harness_sha256=HARNESS,
                 expected_request_sha256=request_digest(), expected_policy_generation=7,
+                expected_execution_plan_sha256=execution_plan_digest(),
                 case_evidence=artifacts, now=NOW,
             )
 
@@ -367,6 +389,7 @@ def test_dual_matrix_requires_distinct_pg16_pg17_evidence():
         expected_challenges={16: "1" * 64, 17: "2" * 64},
         expected_harness_sha256=HARNESS,
         expected_request_sha256=request_digest(), expected_policy_generation=7,
+        expected_execution_plan_sha256=execution_plan_digest(),
         case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         now=NOW,
     )
@@ -395,6 +418,7 @@ def test_dual_matrix_cross_binding_faults_fail_closed(fault):
             expected_source_commit=SOURCE, expected_tested_commit=TESTED,
             expected_challenges=challenges, expected_harness_sha256=HARNESS, now=NOW,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
+            expected_execution_plan_sha256=execution_plan_digest(),
             case_evidence_by_major={16: evidence_for_major(16), 17: evidence_for_major(17)},
         )
 
@@ -535,5 +559,6 @@ def test_dual_matrix_rejects_reused_transcript_across_postgres_majors():
             expected_challenges={16: "1" * 64, 17: "2" * 64},
             expected_harness_sha256=HARNESS,
             expected_request_sha256=request_digest(), expected_policy_generation=7,
+            expected_execution_plan_sha256=execution_plan_digest(),
             case_evidence_by_major={16: evidence16, 17: evidence17}, now=NOW,
         )
