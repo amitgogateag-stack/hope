@@ -116,6 +116,13 @@ def test_windows_native_validation_is_secretless_and_path_scoped():
     assert "tests/unit/test_windows_dashboard_launcher.py" in value
     assert "tests/windows/Test-HopeDashboardLauncher.ps1" in value
     assert "tools/windows/Start-HopeDashboard.ps1" in value
+    for served_contract in (
+        "deploy/synthetic_research/runtime.py",
+        "deploy/synthetic_research/index.html",
+        "deploy/synthetic_research/runtime.js",
+        "deploy/synthetic_research/verified_renderer.js",
+    ):
+        assert value.count(served_contract) == 2
     assert "Run native adversarial publication checks" in value
     assert "secrets." not in value
     assert "aws " not in value.lower()

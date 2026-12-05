@@ -5,12 +5,20 @@ on:
     paths:
       - '.github/workflows/windows-dashboard-launcher.yml'
       - 'tools/windows/Start-HopeDashboard.ps1'
+      - 'deploy/synthetic_research/runtime.py'
+      - 'deploy/synthetic_research/index.html'
+      - 'deploy/synthetic_research/runtime.js'
+      - 'deploy/synthetic_research/verified_renderer.js'
       - 'tests/unit/test_windows_dashboard_launcher.py'
       - 'tests/windows/Test-HopeDashboardLauncher.ps1'
   pull_request:
     paths:
       - '.github/workflows/windows-dashboard-launcher.yml'
       - 'tools/windows/Start-HopeDashboard.ps1'
+      - 'deploy/synthetic_research/runtime.py'
+      - 'deploy/synthetic_research/index.html'
+      - 'deploy/synthetic_research/runtime.js'
+      - 'deploy/synthetic_research/verified_renderer.js'
       - 'tests/unit/test_windows_dashboard_launcher.py'
       - 'tests/windows/Test-HopeDashboardLauncher.ps1'
   workflow_dispatch:
