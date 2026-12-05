@@ -39,6 +39,8 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,{textContent:''});return elements.get(id);};
  api.render(model,el,now);
  assert.equal(el('holdout-research').textContent,'UNAVAILABLE');
+ assert.match(el('ranking-readiness').textContent,/UNAVAILABLE · HOLDOUT_EVIDENCE_ABSENT/);
+ assert.match(el('ranking-readiness').textContent,/No rank, winner, score, execution authority/);
  const withHoldouts=fixture();
  const sample=market=>({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis:'BREAKOUT',
   regime:'BULL_TREND',strategy_family:'TIME_SERIES_TREND',study_sha256:'a'.repeat(64),minimum_completed_trades:2,sample_sufficient:false,
@@ -91,6 +93,19 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  assert.match(el('holdout-research').textContent,/return on starting cash -0.01 · peak gross exposure 40 USD/);
  assert.match(el('holdout-research').textContent,/missing regime decisions 1/);
  assert.match(el('holdout-research').textContent,/open quantity 2 · pending orders 1 · net P&L includes open-position marks/);
+ assert.match(el('ranking-readiness').textContent,/UNAVAILABLE · SAMPLE_INSUFFICIENT/);
+ assert.match(el('ranking-readiness').textContent,/Digest-verified holdout studies 8 · sample sufficient 0/);
+ for(const market of ['INDIA','USA'])for(const [hypothesis,regime,strategy_family] of hypotheses){
+  const study=measured(market,hypothesis,regime,strategy_family);
+  study.minimum_completed_trades=1;
+  study.sample_sufficient=true;
+  study.folds[0].measurements.completed_trades='1';
+  withHoldouts.holdout_evidence[market][hypothesis]=bound(study);
+ }
+ const sufficientMatrix=await validate(withHoldouts);
+ api.render(sufficientMatrix,el,now);
+ assert.match(el('ranking-readiness').textContent,/UNAVAILABLE · COMPARABLE_CANDIDATE_SET_ABSENT/);
+ assert.match(el('ranking-readiness').textContent,/Digest-verified holdout studies 8 · sample sufficient 8/);
  const invalidPending=measured('INDIA',...hypotheses[0]);
  invalidPending.folds[0].measurements.pending_orders='1.5';
  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidPending);
