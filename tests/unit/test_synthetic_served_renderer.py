@@ -124,3 +124,44 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
     assert json.loads(evidence)["receipts"] == {"case.json": "{}"}
     assert postgres == "17"
     assert json.loads(metrics)["cases"] == {"case.json": {}}
+
+
+def test_runtime_qualification_requires_complete_research_matrices() -> None:
+    qualification_path = ROOT / "deploy/synthetic_research/qualification.py"
+    specification = importlib.util.spec_from_file_location(
+        "synthetic_research_qualification_under_test", qualification_path
+    )
+    assert specification and specification.loader
+    qualification = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(qualification)
+
+    bound = {"sha256": "a" * 64, "receipt": "{}"}
+    holdout = {
+        "source_commit": "a" * 40,
+        "tested_commit": "b" * 40,
+        "evidence": "{}",
+        "sha256": "c" * 64,
+    }
+    evidence = {
+        "schema": "hope.synthetic-preview.v1",
+        "manifest": "{}",
+        "receipts": {},
+        "regime_evidence": {market: dict(bound) for market in qualification.MARKETS},
+        "holdout_evidence": {
+            market: {name: dict(holdout) for name in qualification.HYPOTHESES}
+            for market in qualification.MARKETS
+        },
+        "ranking_evidence": {
+            market: {name: dict(bound) for name in qualification.REGIMES}
+            for market in qualification.MARKETS
+        },
+    }
+    qualification.assert_complete_research_evidence({"evidence": json.dumps(evidence)})
+
+    del evidence["ranking_evidence"]["USA"]["SIDEWAYS"]
+    try:
+        qualification.assert_complete_research_evidence({"evidence": json.dumps(evidence)})
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("incomplete served ranking matrix was accepted")
