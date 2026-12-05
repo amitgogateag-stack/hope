@@ -4,6 +4,8 @@ global.crypto=crypto.webcrypto;
 const api=require('../../docs/dashboard/synthetic.js');
 const source='1'.repeat(40),tested='2'.repeat(40),now=Date.parse('2026-12-01T10:00:00Z');
 const digest=raw=>crypto.createHash('sha256').update(raw).digest('hex');
+const canonical=value=>JSON.stringify(Array.isArray(value)?value.map(item=>JSON.parse(canonical(item))):
+ (value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,JSON.parse(canonical(value[key]))])):value));
 function fixture(){
  const receipts={},hashes={};
  for(const market of ['INDIA','USA'])for(const scenario of ['FILLED','NO_TRADE','RISK_BLOCKED']){
@@ -48,6 +50,22 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
    measurements:{completed_trades:'1',gross_pnl:'1',net_pnl:'-1',commissions:'2',drawdown:'0.01',executed_slippage:'0.1',
     gross_profit_factor:null,net_profit_factor:'0'}}]});
  const bound=study=>{const evidence=JSON.stringify(study);return {source_commit:source,tested_commit:tested,evidence,sha256:digest(evidence)};};
+ const rankingMatrix=()=>{
+  const regimes={BULL_TREND:['BREAKOUT','TIME_SERIES_TREND'],BEAR_TREND:['DEFENSIVE_RELATIVE_STRENGTH','LOW_VOLATILITY_DEFENSIVE'],
+   SIDEWAYS:['RSI2_REVERSAL','SHORT_TERM_REVERSAL'],RECOVERY:['RELATIVE_STRENGTH_RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
+  return Object.fromEntries(['INDIA','USA'].map(market=>[market,Object.fromEntries(Object.entries(regimes).map(([regime,[hypothesis,strategy_family]])=>{
+   const studies=['a','b'].map(marker=>canonical({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis,regime,strategy_family,
+    study_sha256:marker.repeat(64),minimum_completed_trades:1,sample_sufficient:true,folds:[]}));
+   const policy=canonical({schema:'hope.research.regime-ranking-policy.v1',market,regime,currency:market==='INDIA'?'INR':'USD',
+    expected_study_sha256s:['a'.repeat(64),'b'.repeat(64)],minimum_folds:2,minimum_completed_trades:2});
+   const candidates=['b','a'].map((marker,index)=>({rank:index+1,study_sha256:marker.repeat(64),evidence_sha256:digest(studies[marker==='a'?0:1]),
+    hypothesis,strategy_family,worst_fold_return:marker==='b'?'0.02':'0.01',total_return:marker==='b'?'0.05':'0.02',maximum_drawdown:'0.02',completed_trades:4}));
+   const result=canonical({schema:'hope.research.regime-ranking-result.v1',policy_sha256:digest(policy),market,regime,currency:market==='INDIA'?'INR':'USD',research_only:true,candidates});
+   const receipt=canonical({schema:'hope.research.regime-ranking-receipt.v1',source_commit:source,tested_commit:tested,research_only:true,
+    policy_sha256:digest(policy),policy,result_sha256:digest(result),result,studies});
+   return [regime,{receipt,sha256:digest(receipt)}];
+  }))]));
+ };
  withHoldouts.holdout_evidence={INDIA:bound(sample('INDIA')),USA:bound(sample('USA'))};
  api.render(await validate(withHoldouts),el,now);
  assert.match(el('holdout-research').textContent,/INDIA · BREAKOUT · BULL_TREND · INSUFFICIENT SAMPLE/);
@@ -106,6 +124,19 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  api.render(sufficientMatrix,el,now);
  assert.match(el('ranking-readiness').textContent,/UNAVAILABLE · COMPARABLE_CANDIDATE_SET_ABSENT/);
  assert.match(el('ranking-readiness').textContent,/Digest-verified holdout studies 8 · sample sufficient 8/);
+ const ranked=fixture();ranked.ranking_evidence=rankingMatrix();
+ const rankedModel=await validate(ranked);api.render(rankedModel,el,now);
+ assert.match(el('ranking-readiness').textContent,/RESEARCH_ONLY · VERIFIED_COMPARABLE_CANDIDATES/);
+ assert.match(el('ranking-readiness').textContent,/Digest-verified ranking publications 8/);
+ assert.match(el('ranking-readiness').textContent,/INDIA · SIDEWAYS · INR · RESEARCH_ONLY/);
+ assert.match(el('ranking-readiness').textContent,/#1 RSI2_REVERSAL \/ SHORT_TERM_REVERSAL/);
+ assert.match(el('ranking-readiness').textContent,/No execution authority, PAPER authority or LIVE authority is published/);
+ const crossedRanking=fixture();crossedRanking.ranking_evidence=rankingMatrix();
+ crossedRanking.ranking_evidence.INDIA.BULL_TREND=crossedRanking.ranking_evidence.USA.BULL_TREND;
+ await assert.rejects(validate(crossedRanking),/RANKING_SCOPE_INVALID/);
+ const incompleteRanking=fixture();incompleteRanking.ranking_evidence=rankingMatrix();
+ delete incompleteRanking.ranking_evidence.USA.RECOVERY;
+ await assert.rejects(validate(incompleteRanking),/RANKING_REGIMES_INVALID/);
  const invalidPending=measured('INDIA',...hypotheses[0]);
  invalidPending.folds[0].measurements.pending_orders='1.5';
  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidPending);
