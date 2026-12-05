@@ -6,7 +6,7 @@ from synthetic_receipt_bundle import verify_and_manifest
 from test_synthetic_receipt_bundle import SOURCE, TESTED, _bundle
 
 from hope.api.synthetic_preview import build_preview
-from hope.application.experiments.regime_hypotheses import ResearchHypothesis
+from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
 
 
 def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_path):
@@ -79,9 +79,13 @@ def test_preview_refuses_missing_regime_observations_outside_the_holdout_fold(tm
     finish = "2026-10-12T11:00:00+00:00"
     for market in ("INDIA", "USA"):
         for hypothesis in ResearchHypothesis:
+            regime, family = HYPOTHESES[hypothesis]
             evidence = json.dumps({
                 "schema": "hope.research.synthetic-hypothesis-evidence.v1",
                 "market": market, "hypothesis": hypothesis.value,
+                "regime": regime.value, "strategy_family": family,
+                "study_sha256": "1" * 64, "minimum_completed_trades": 1,
+                "sample_sufficient": False,
                 "folds": [{"start": start, "end": finish, "measurements": {"missing_regime_decisions": "1"},
                            "trace": [{"at": finish if market == "INDIA" else start,
                                       "reason": "REGIME_DECISION_UNAVAILABLE", "input_sha256": None}]}],
@@ -92,5 +96,51 @@ def test_preview_refuses_missing_regime_observations_outside_the_holdout_fold(tm
 
     output = tmp_path / "preview"
     with pytest.raises(ValueError, match="HOLDOUT_MISSING_REGIME_INVALID"):
+        build_preview(original, output, source=SOURCE, tested=TESTED, holdout_directory=holdouts)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("hypothesis", list(ResearchHypothesis))
+@pytest.mark.parametrize("field", ["regime", "strategy_family"])
+def test_preview_refuses_crossed_hypothesis_regime_bindings_before_publication(
+    tmp_path, hypothesis, field,
+):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    holdouts = tmp_path / "holdouts"
+    holdouts.mkdir()
+    start = "2026-10-12T10:00:00+00:00"
+    finish = "2026-10-12T11:00:00+00:00"
+
+    for market in ("INDIA", "USA"):
+        for item in ResearchHypothesis:
+            regime, family = HYPOTHESES[item]
+            study = {
+                "schema": "hope.research.synthetic-hypothesis-evidence.v1",
+                "market": market, "hypothesis": item.value,
+                "regime": regime.value, "strategy_family": family,
+                "study_sha256": "1" * 64, "minimum_completed_trades": 1,
+                "sample_sufficient": False,
+                "folds": [{"start": start, "end": finish, "measurements": {}, "trace": []}],
+            }
+            if market == "INDIA" and item is hypothesis:
+                study[field] = (
+                    "SIDEWAYS" if field == "regime" and regime.value != "SIDEWAYS"
+                    else "BULL_TREND" if field == "regime"
+                    else "CROSSED_STRATEGY_FAMILY"
+                )
+            evidence = json.dumps(study)
+            receipt = {
+                "source_commit": SOURCE, "tested_commit": TESTED, "evidence": evidence,
+                "sha256": hashlib.sha256(evidence.encode()).hexdigest(),
+            }
+            (holdouts / f"SYNTHETIC_HOLDOUT_{market}_{item.value}.json").write_text(
+                json.dumps(receipt)
+            )
+
+    output = tmp_path / "preview"
+    with pytest.raises(ValueError, match="HOLDOUT_RECEIPT_SCOPE_MISMATCH"):
         build_preview(original, output, source=SOURCE, tested=TESTED, holdout_directory=holdouts)
     assert not output.exists()

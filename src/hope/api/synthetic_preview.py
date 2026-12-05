@@ -12,7 +12,7 @@ from pathlib import Path
 
 from hope.api.dashboard_regimes import verified_synthetic_regimes
 from hope.api.snapshot_contract import strict_json
-from hope.application.experiments.regime_hypotheses import ResearchHypothesis
+from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
 
 
 def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_major: int) -> dict:
@@ -54,6 +54,10 @@ def _holdout_evidence(directory: Path, *, source: str, tested: str) -> dict:
     if {path.name for path in directory.iterdir()} != set(filenames.values()):
         raise ValueError("HOLDOUT_RECEIPT_SET_MISMATCH")
     studies: dict[str, dict] = {market: {} for market in markets}
+    study_fields = {
+        "schema", "market", "hypothesis", "regime", "strategy_family",
+        "study_sha256", "minimum_completed_trades", "sample_sufficient", "folds",
+    }
     for (market, hypothesis), name in filenames.items():
         with (directory / name).open("rb") as stream:
             raw = stream.read(65537)
@@ -67,8 +71,12 @@ def _holdout_evidence(directory: Path, *, source: str, tested: str) -> dict:
                 or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
             raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
         study = strict_json(receipt["evidence"].encode())
-        if (not isinstance(study, dict) or study.get("market") != market
+        expected_regime, expected_family = HYPOTHESES[ResearchHypothesis(hypothesis)]
+        if (not isinstance(study, dict) or set(study) != study_fields
+                or study.get("market") != market
                 or study.get("hypothesis") != hypothesis
+                or study.get("regime") != expected_regime.value
+                or study.get("strategy_family") != expected_family
                 or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
             raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
         _verify_missing_regime_windows(study.get("folds"))
