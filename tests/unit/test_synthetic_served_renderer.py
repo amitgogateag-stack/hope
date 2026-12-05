@@ -24,3 +24,28 @@ def test_served_page_exposes_optional_research_evidence_sections() -> None:
         "ranking-readiness",
     ):
         assert page.count(f'id="{section_id}"') == 1
+
+
+def test_runtime_publishes_all_verified_research_evidence() -> None:
+    runtime = (
+        ROOT / "deploy/synthetic_research/runtime.py"
+    ).read_text(encoding="utf-8")
+    for environment_variable in (
+        "HOPE_SYNTHETIC_REGIME_RECEIPT_DIR",
+        "HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR",
+        "HOPE_SYNTHETIC_RANKING_RECEIPT_DIR",
+    ):
+        assert runtime.count(environment_variable) == 1
+    for producer in (
+        "tests/integration/test_synthetic_research_chain_postgres.py",
+        "tests/integration/test_certified_regime_postgres.py",
+        "tests/unit/test_regime_hypotheses.py",
+    ):
+        assert runtime.count(producer) == 1
+    for preview_option in (
+        "--regime-directory",
+        "--holdout-directory",
+        "--ranking-directory",
+        "--postgres-major",
+    ):
+        assert runtime.count(preview_option) == 1

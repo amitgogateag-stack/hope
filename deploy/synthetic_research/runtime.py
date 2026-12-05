@@ -128,6 +128,11 @@ def probe_socket(args):
 
 def run_research(args, scratch, url, postgres, lock_fd):
     receipts = scratch / "receipts"
+    regimes = scratch / "regimes"
+    holdouts = scratch / "holdouts"
+    rankings = scratch / "rankings"
+    for directory in (receipts, regimes, holdouts, rankings):
+        directory.mkdir()
     env = {
         "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
@@ -136,12 +141,17 @@ def run_research(args, scratch, url, postgres, lock_fd):
         "HOPE_SOURCE_COMMIT": SOURCE, "HOPE_TESTED_COMMIT": TESTED,
         "HOPE_DISPOSABLE_POSTGRES_ACCEPTANCE": "1",
         "HOPE_SYNTHETIC_RECEIPT_DIR": str(receipts),
+        "HOPE_SYNTHETIC_REGIME_RECEIPT_DIR": str(regimes),
+        "HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR": str(holdouts),
+        "HOPE_SYNTHETIC_RANKING_RECEIPT_DIR": str(rankings),
         "HOPE_SYNTHETIC_DATABASE_RESERVATION": str(args.state / ".database-reservation.json"),
     }
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "--tb=short", "-p", "no:cacheprovider", "-p", "runtime_receipt",
          f"--basetemp={scratch / 'pytest'}",
-         "tests/integration/test_synthetic_research_chain_postgres.py"],
+         "tests/integration/test_synthetic_research_chain_postgres.py",
+         "tests/integration/test_certified_regime_postgres.py",
+         "tests/unit/test_regime_hypotheses.py"],
         cwd=args.repo, env=env, timeout=210, check=True, pass_fds=(lock_fd,),
     )
     subprocess.run(
@@ -151,7 +161,9 @@ def run_research(args, scratch, url, postgres, lock_fd):
     )
     subprocess.run(
         [sys.executable, "-m", "hope.api.synthetic_preview", "--directory", str(receipts),
-         "--output", str(scratch / "preview"), "--source", SOURCE, "--tested", TESTED],
+         "--output", str(scratch / "preview"), "--source", SOURCE, "--tested", TESTED,
+         "--regime-directory", str(regimes), "--holdout-directory", str(holdouts),
+         "--ranking-directory", str(rankings), "--postgres-major", postgres],
         cwd=args.repo, env=env, timeout=15, check=True, stdout=subprocess.DEVNULL,
     )
     evidence = trusted_file(scratch / "preview/evidence.json", EVIDENCE_LIMIT)
