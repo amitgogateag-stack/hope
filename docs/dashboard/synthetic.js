@@ -122,7 +122,14 @@ const SyntheticPreview = (() => {
       }
     }
     const holdouts=data.holdout_evidence===undefined?[]:await validateHoldouts(data.holdout_evidence,source,m.tested_commit,now);
-    return {source, tested:m.tested_commit, cases, regimes, holdouts, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+    const ranking=rankingReadiness(holdouts);
+    return {source, tested:m.tested_commit, cases, regimes, holdouts, ranking, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+  }
+  function rankingReadiness(holdouts){
+    const sufficient=holdouts.filter(study=>study.sample_sufficient).length;
+    if(!holdouts.length)return {status:'UNAVAILABLE',reason:'HOLDOUT_EVIDENCE_ABSENT',authenticated:0,sufficient:0};
+    if(sufficient<holdouts.length)return {status:'UNAVAILABLE',reason:'SAMPLE_INSUFFICIENT',authenticated:holdouts.length,sufficient};
+    return {status:'UNAVAILABLE',reason:'COMPARABLE_CANDIDATE_SET_ABSENT',authenticated:holdouts.length,sufficient};
   }
   async function validateHoldouts(evidence,source,tested,now){
     keys(evidence,['INDIA','USA'],'HOLDOUT_MARKETS_INVALID');
@@ -277,6 +284,10 @@ const SyntheticPreview = (() => {
           ' · open quantity '+(m.open_quantity??'UNAVAILABLE')+' · pending orders '+(m.pending_orders??'UNAVAILABLE')+
           (m.open_quantity!==undefined&&Number(m.open_quantity)!==0?' · net P&L includes open-position marks':'')).join('\n');
     }).join('\n\n')||'UNAVAILABLE';
+    const ranking=element('ranking-readiness');
+    if(ranking) ranking.textContent=model.ranking.status+' · '+model.ranking.reason+
+      '\nDigest-verified holdout studies '+model.ranking.authenticated+' · sample sufficient '+model.ranking.sufficient+
+      '\nNo rank, winner, score, execution authority, PAPER authority or LIVE authority is published.';
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
       element(market).textContent=rows.map(d=>{

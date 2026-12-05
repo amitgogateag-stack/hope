@@ -21,6 +21,9 @@ def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_pat
     assert "SYNTHETIC LAB" in (tmp_path / "preview/index.html").read_text(
         encoding="utf-8"
     )
+    assert "Strategy ranking readiness" in (tmp_path / "preview/index.html").read_text(
+        encoding="utf-8"
+    )
     manifest = original / "SYNTHETIC_LAB_MANIFEST.json"
     value = json.loads(manifest.read_text())
     value["tested_commit"] = "4" * 40
