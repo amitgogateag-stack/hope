@@ -52,7 +52,8 @@ def _study(
         "schema": "hope.research.synthetic-hypothesis-evidence.v1",
         "market": market.value, "hypothesis": hypothesis.value,
         "regime": regime.value, "strategy_family": crossed_family or family,
-        "study_sha256": study_sha, "minimum_completed_trades": 1,
+        "study_sha256": study_sha,
+        "minimum_completed_trades": 1 if sample_sufficient else sum(fold.completed_trades for fold in folds) + 1,
         "sample_sufficient": sample_sufficient, "folds": rows,
     })
     return HypothesisStudyResult(
@@ -165,6 +166,18 @@ def test_ranking_refuses_unsettled_folds_tampering_and_crossed_family_bindings()
     with pytest.raises(ValueError, match="EVIDENCE_SCOPE_MISMATCH"):
         rank_hypothesis_studies(crossed_policy, (valid, crossed),
                                 expected_policy_sha256=crossed_policy.digest)
+
+    sample_payload = json.loads(valid.evidence_json)
+    sample_payload["minimum_completed_trades"] = 100
+    sample_evidence = canonical_json(sample_payload)
+    false_sufficiency = replace(
+        valid, evidence_json=sample_evidence,
+        evidence_sha256=sha256(sample_evidence.encode()).hexdigest(),
+    )
+    sample_policy = _policy(false_sufficiency, unsettled)
+    with pytest.raises(ValueError, match="EVIDENCE_SAMPLE_MISMATCH"):
+        rank_hypothesis_studies(sample_policy, (false_sufficiency, unsettled),
+                                expected_policy_sha256=sample_policy.digest)
 
 
 def test_policy_must_be_predeclared_and_canonical():

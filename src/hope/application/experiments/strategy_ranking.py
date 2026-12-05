@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from decimal import Decimal
 from hashlib import sha256
 import json
+from itertools import pairwise
 from re import fullmatch
 
 from hope.application.experiments.config_hash import configuration_hash
@@ -114,6 +115,9 @@ def _candidate(study: HypothesisStudyResult) -> RegimeRankingCandidate:
         raise ValueError("REGIME_RANKING_STUDY_INVALID")
     if sha256(study.evidence_json.encode("utf-8")).hexdigest() != study.evidence_sha256:
         raise ValueError("REGIME_RANKING_EVIDENCE_DIGEST_MISMATCH")
+    if (not fullmatch(r"[a-f0-9]{64}", study.study_sha256)
+            or not fullmatch(r"[a-f0-9]{64}", study.evidence_sha256)):
+        raise ValueError("REGIME_RANKING_EVIDENCE_DIGEST_MISMATCH")
     evidence = _strict_object(study.evidence_json)
     fields = {
         "schema", "market", "hypothesis", "regime", "strategy_family",
@@ -132,8 +136,16 @@ def _candidate(study: HypothesisStudyResult) -> RegimeRankingCandidate:
             or evidence.get("sample_sufficient") is not study.sample_sufficient
             or regime is not expected_regime or evidence.get("strategy_family") != family):
         raise ValueError("REGIME_RANKING_EVIDENCE_SCOPE_MISMATCH")
+    minimum = evidence.get("minimum_completed_trades")
+    if (type(minimum) is not int or minimum < 1
+            or type(study.sample_sufficient) is not bool
+            or study.sample_sufficient is not (sum(fold.completed_trades for fold in study.folds) >= minimum)):
+        raise ValueError("REGIME_RANKING_EVIDENCE_SAMPLE_MISMATCH")
     rows = evidence.get("folds")
-    if not isinstance(rows, list) or len(rows) != len(study.folds):
+    windows = tuple((_utc(fold.test_start), _utc(fold.test_end)) for fold in study.folds)
+    if (not windows or any(start >= end for start, end in windows)
+            or any(left[1] > right[0] for left, right in pairwise(windows))
+            or not isinstance(rows, list) or len(rows) != len(study.folds)):
         raise ValueError("REGIME_RANKING_FOLD_EVIDENCE_MISMATCH")
     for row, fold in zip(rows, study.folds, strict=True):
         expected_measurements = {
@@ -141,8 +153,15 @@ def _candidate(study: HypothesisStudyResult) -> RegimeRankingCandidate:
             for name, value in asdict(fold).items()
             if name not in {"test_start", "test_end"}
         }
-        if (not isinstance(row, dict) or row.get("start") != _utc(fold.test_start).isoformat()
+        if (not isinstance(row, dict)
+                or set(row) != {"start", "end", "trace", "bars_sha256", "fills", "decisions", "measurements"}
+                or row.get("start") != _utc(fold.test_start).isoformat()
                 or row.get("end") != _utc(fold.test_end).isoformat()
+                or not isinstance(row.get("trace"), list)
+                or not isinstance(row.get("fills"), list)
+                or not isinstance(row.get("decisions"), list)
+                or not isinstance(row.get("bars_sha256"), str)
+                or not fullmatch(r"[a-f0-9]{64}", row["bars_sha256"])
                 or row.get("measurements") != expected_measurements):
             raise ValueError("REGIME_RANKING_FOLD_EVIDENCE_MISMATCH")
     return RegimeRankingCandidate(
