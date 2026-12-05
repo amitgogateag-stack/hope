@@ -1,6 +1,10 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[0-9]{12}$')]
+    [string] $ExpectedAccountId,
+
+    [Parameter(Mandatory = $true)]
     [ValidatePattern('^i-[0-9a-f]{8,17}$')]
     [string] $InstanceId,
 
@@ -60,6 +64,12 @@ function Invoke-AwsJson([string[]] $Arguments) {
         throw "AWS read-only preflight failed: aws $($Arguments -join ' ')"
     }
     return $raw | ConvertFrom-Json
+}
+
+function Confirm-AwsAccount([string] $Actual, [string] $Expected) {
+    if ($Actual -cne $Expected) {
+        throw "AWS account identity mismatch."
+    }
 }
 
 function Test-LoopbackPortAvailable([int] $Port) {
@@ -325,6 +335,7 @@ function Confirm-DashboardPublication(
 function Start-HopeDashboard {
     $script:AwsCommand = Require-Command 'aws'
     $identity = Invoke-AwsJson -Arguments @('sts', 'get-caller-identity')
+    Confirm-AwsAccount $identity.Account $ExpectedAccountId
     $information = Invoke-AwsJson -Arguments @(
         'ssm', 'describe-instance-information',
         '--filters', "Key=InstanceIds,Values=$InstanceId"

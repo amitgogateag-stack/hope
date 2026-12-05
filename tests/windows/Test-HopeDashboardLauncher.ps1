@@ -4,7 +4,8 @@ $launcher = (Resolve-Path "$PSScriptRoot/../../tools/windows/Start-HopeDashboard
 function Assert-UnsafeProfileRejected([string] $Value, [string] $Name) {
     $rejected = $false
     try {
-        & $launcher -InstanceId i-12345678 -Profile $Value -CheckOnly
+        & $launcher -ExpectedAccountId 123456789012 `
+            -InstanceId i-12345678 -Profile $Value -CheckOnly
     }
     catch {
         if (-not $_.FullyQualifiedErrorId.StartsWith('ParameterArgumentValidationError')) {
@@ -21,7 +22,23 @@ function Assert-UnsafeProfileRejected([string] $Value, [string] $Name) {
 Assert-UnsafeProfileRejected 'operator --region us-east-1' 'whitespace split'
 Assert-UnsafeProfileRejected '--region' 'standalone option'
 
-. $launcher -InstanceId i-12345678
+. $launcher -ExpectedAccountId 123456789012 -InstanceId i-12345678
+
+Confirm-AwsAccount '123456789012' '123456789012'
+$wrongAccountRejected = $false
+try {
+    Confirm-AwsAccount '210987654321' '123456789012'
+}
+catch {
+    if ($_.Exception.Message -cne 'AWS account identity mismatch.') {
+        throw
+    }
+    Write-Host 'PASS wrong AWS account'
+    $wrongAccountRejected = $true
+}
+if (-not $wrongAccountRejected) {
+    throw 'wrong AWS account unexpectedly passed.'
+}
 
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $now = [DateTimeOffset]::Parse('2026-12-03T16:00:00+00:00')

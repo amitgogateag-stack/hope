@@ -16,7 +16,9 @@ def source():
 def test_launcher_requires_explicit_instance_and_bounded_ports():
     value = source()
 
-    assert "[Parameter(Mandatory = $true)]" in value
+    assert value.count("[Parameter(Mandatory = $true)]") == 2
+    assert "[string] $ExpectedAccountId" in value
+    assert "^[0-9]{12}$" in value
     assert "^i-[0-9a-f]{8,17}$" in value
     assert value.count("[ValidateRange(1024, 65535)]") == 2
     assert "[int] $RemotePort = 8795" in value
@@ -27,11 +29,16 @@ def test_launcher_verifies_identity_and_exact_online_ssm_target():
     value = source()
 
     assert "get-caller-identity" in value
+    assert "Confirm-AwsAccount $identity.Account $ExpectedAccountId" in value
+    assert "AWS account identity mismatch" in value
     assert "describe-instance-information" in value
     assert "$nodes.Count -ne 1" in value
     assert "$node.InstanceId -ne $InstanceId" in value
     assert "$node.PingStatus -ne 'Online'" in value
     assert "CHECK_ONLY_OK" in value
+    assert value.index("Confirm-AwsAccount $identity.Account") < value.index(
+        "describe-instance-information"
+    )
 
 
 def test_launcher_restricts_profile_to_one_conservative_cli_token():
@@ -135,6 +142,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "chunked oversized response",
         "empty streamed response",
         "unsafe profile argument",
+        "wrong AWS account",
     ):
         assert case in value
 

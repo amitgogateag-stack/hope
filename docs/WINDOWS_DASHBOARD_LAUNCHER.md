@@ -10,6 +10,7 @@ opening a tunnel:
 
 ```powershell
 PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
+  -ExpectedAccountId <approved-12-digit-account-id> `
   -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
   -CheckOnly
 ```
@@ -19,6 +20,7 @@ loopback port from the current release evidence:
 
 ```powershell
 PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
+  -ExpectedAccountId <approved-12-digit-account-id> `
   -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
   -ExpectedPageSha256 <approved-lowercase-index-sha256> `
   -ExpectedSourceCommit <approved-source-commit> `
@@ -32,6 +34,10 @@ the dashboard. Closing it terminates the local SSM process. Profile names must
 be a single 1-128 character token, start with a letter or digit, and then use
 only letters, digits, `_+=,.@-`; whitespace and option-shaped values fail
 before the AWS CLI is invoked.
+
+The account ID must come from the same approved deployment evidence as the
+instance ID. The launcher compares it to STS before querying SSM, so a matching
+instance ID in a different AWS account fails closed.
 
 Tunnel mode requires the exact lowercase SHA-256 of the approved served index
 bytes. Before opening a browser the launcher requires HTTP 200, refuses
