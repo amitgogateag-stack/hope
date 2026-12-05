@@ -1,21 +1,25 @@
 $ErrorActionPreference = 'Stop'
 $launcher = (Resolve-Path "$PSScriptRoot/../../tools/windows/Start-HopeDashboard.ps1").Path
 
-$unsafeProfileRejected = $false
-try {
-    & $launcher -InstanceId i-12345678 `
-        -Profile 'operator --region us-east-1' -CheckOnly
-}
-catch {
-    if (-not $_.FullyQualifiedErrorId.StartsWith('ParameterArgumentValidationError')) {
-        throw
+function Assert-UnsafeProfileRejected([string] $Value, [string] $Name) {
+    $rejected = $false
+    try {
+        & $launcher -InstanceId i-12345678 -Profile $Value -CheckOnly
     }
-    Write-Host 'PASS unsafe profile argument'
-    $unsafeProfileRejected = $true
+    catch {
+        if (-not $_.FullyQualifiedErrorId.StartsWith('ParameterArgumentValidationError')) {
+            throw
+        }
+        Write-Host "PASS unsafe profile argument: $Name"
+        $rejected = $true
+    }
+    if (-not $rejected) {
+        throw "unsafe profile argument unexpectedly passed parameter validation: $Name"
+    }
 }
-if (-not $unsafeProfileRejected) {
-    throw 'unsafe profile argument unexpectedly passed parameter validation.'
-}
+
+Assert-UnsafeProfileRejected 'operator --region us-east-1' 'whitespace split'
+Assert-UnsafeProfileRejected '--region' 'standalone option'
 
 . $launcher -InstanceId i-12345678
 
