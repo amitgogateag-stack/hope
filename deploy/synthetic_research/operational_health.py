@@ -379,6 +379,9 @@ def inventory_status(catalog, proven):
         "invalid_inventory_rows": invalid_rows,
         "duplicate_database_names": duplicate_names,
         "control_database_count": len(controls),
+        "control_database_connections": (
+            controls[0]["connections"] if len(controls) == 1 else None
+        ),
         "temporary_name_count": len(temporary),
         "confirmed_orphan_count": len(confirmed),
         "confirmed_orphans": confirmed,
@@ -484,6 +487,9 @@ def runtime_acceptance(report):
             report.get("inventory_row_count") == 1
             and report.get("control_database_count") == 1
             and report.get("temporary_name_count") == 0
+        ),
+        "control_database_quiescent": (
+            report.get("control_database_connections") == 0
         ),
         "no_orphan_candidates": all(
             report.get(field) == [] for field in (
