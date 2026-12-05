@@ -139,6 +139,20 @@ jobs:
           mkdir -p "$HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR"
           mkdir -p "$HOPE_SYNTHETIC_RANKING_RECEIPT_DIR"
           pytest --cov=hope --cov-report=term-missing --cov-fail-under=89
+      - name: Qualify served runtime producer orchestration
+        env:
+          HOPE_DATABASE_URL: postgresql+psycopg://hope:hope@localhost:5432/hope
+          HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
+          HOPE_SERVED_RUNTIME_ACCEPTANCE: "1"
+          HOPE_SYNTHETIC_RUNTIME_QUALIFICATION_DIR: artifacts/synthetic-runtime-qualification
+        run: pytest -q -s tests/integration/test_synthetic_served_runtime_postgres.py
+      - name: Preserve served runtime qualification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-served-runtime-qualification-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-runtime-qualification/*
+          if-no-files-found: error
+          retention-days: 7
       - name: Preserve synthetic regime research receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
