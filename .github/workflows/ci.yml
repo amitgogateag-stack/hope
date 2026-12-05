@@ -157,6 +157,15 @@ jobs:
           --holdout-directory artifacts/synthetic-holdout
           --ranking-directory artifacts/synthetic-ranking
           --postgres-major "${{ matrix.postgres.major }}"
+      - name: Verify ranking preview in actual Chrome
+        run: |
+          mkdir -p artifacts/chrome-verification
+          python tools/cloud/verify-preview-chrome.py \
+            artifacts/synthetic-preview artifacts/chrome-verification \
+            --source "$HOPE_SOURCE_COMMIT" \
+            --tested "$HOPE_TESTED_COMMIT" \
+            --postgres-major "${{ matrix.postgres.major }}" \
+            --require-holdouts --require-rankings
       - name: Preserve synthetic strategy holdout receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -169,6 +178,13 @@ jobs:
         with:
           name: SYNTHETIC-LAB-ranking-research-pg${{ matrix.postgres.major }}
           path: artifacts/synthetic-ranking/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve actual Chrome ranking verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-ranking-chrome-pg${{ matrix.postgres.major }}
+          path: artifacts/chrome-verification/*
           if-no-files-found: error
           retention-days: 7
       - name: Preserve static preview (not continuously updating market data)
