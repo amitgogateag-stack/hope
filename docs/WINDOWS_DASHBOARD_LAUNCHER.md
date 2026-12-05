@@ -33,7 +33,10 @@ the dashboard. Closing it terminates the local SSM process.
 Tunnel mode requires the exact lowercase SHA-256 of the approved served index
 bytes. Before opening a browser the launcher requires HTTP 200, refuses
 redirects, requires `text/html`, hashes the response bytes and compares them to
-that value. A reachable unrelated or stale page therefore does not pass.
+that value. It reads the response as a bounded stream under a ten-second
+deadline; a missing or false `Content-Length` cannot make it buffer beyond the
+approved limit. A reachable unrelated, oversized or stale page therefore does
+not pass.
 
 The launcher also authenticates `/current.json` before opening the browser. It
 requires the approved source and tested commit identities, a `CURRENT`

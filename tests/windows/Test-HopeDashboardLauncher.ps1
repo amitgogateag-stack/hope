@@ -65,6 +65,63 @@ function Assert-Rejected([string] $Name, $Publication, [string] $Message) {
     throw "$Name unexpectedly passed."
 }
 
+$bounded = [System.IO.MemoryStream]::new($utf8.GetBytes('12345678'))
+try {
+    $boundedResult = Read-BoundedStreamBytes $bounded 8 `
+        ([System.Threading.CancellationToken]::None)
+    if ($utf8.GetString($boundedResult) -cne '12345678') {
+        throw 'bounded response returned different bytes.'
+    }
+}
+finally {
+    $bounded.Dispose()
+}
+Write-Host 'PASS exact-size bounded response'
+
+$oversized = [System.IO.MemoryStream]::new($utf8.GetBytes('123456789'))
+$oversizedRejected = $false
+try {
+    try {
+        Read-BoundedStreamBytes $oversized 8 `
+            ([System.Threading.CancellationToken]::None) | Out-Null
+    }
+    catch {
+        if ($_.Exception.Message -cne 'Dashboard response exceeds the approved size limit.') {
+            throw
+        }
+        Write-Host 'PASS chunked oversized response'
+        $oversizedRejected = $true
+    }
+    if (-not $oversizedRejected) {
+        throw 'chunked oversized response unexpectedly passed.'
+    }
+}
+finally {
+    $oversized.Dispose()
+}
+
+$empty = [System.IO.MemoryStream]::new()
+$emptyRejected = $false
+try {
+    try {
+        Read-BoundedStreamBytes $empty 8 `
+            ([System.Threading.CancellationToken]::None) | Out-Null
+    }
+    catch {
+        if ($_.Exception.Message -cne 'Dashboard response has an invalid size.') {
+            throw
+        }
+        Write-Host 'PASS empty streamed response'
+        $emptyRejected = $true
+    }
+    if (-not $emptyRejected) {
+        throw 'empty streamed response unexpectedly passed.'
+    }
+}
+finally {
+    $empty.Dispose()
+}
+
 $valid = New-Publication
 $result = Confirm-DashboardPublicationBytes (Encode-Json $valid) `
     $sourceCommit $testedCommit 390 $now

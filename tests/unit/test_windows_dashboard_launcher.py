@@ -54,6 +54,12 @@ def test_launcher_authenticates_exact_page_bytes_before_opening_browser():
     assert "[int] $response.StatusCode -ne 200" in value
     assert "$contentType.MediaType -cne $ExpectedMediaType" in value
     assert "Read-DashboardBytes $Url 'text/html' 1048576" in value
+    assert "HttpCompletionOption]::ResponseHeadersRead" in value
+    assert "Read-BoundedStreamBytes $stream $MaximumBytes $deadline.Token" in value
+    assert "ReadAsByteArrayAsync" not in value
+    assert "$output.Length + $read -gt $MaximumBytes" in value
+    assert "return ,$output.ToArray()" in value
+    assert "Dashboard response timed out" in value
     assert "System.Security.Cryptography.SHA256" in value
     assert "$actual -cne $ExpectedSha256" in value
     assert value.index("Confirm-DashboardPage $url") < value.index("Start-Process $url")
@@ -118,5 +124,8 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "unbound metrics",
         "incomplete receipt set",
         "unknown publication field",
+        "exact-size bounded response",
+        "chunked oversized response",
+        "empty streamed response",
     ):
         assert case in value

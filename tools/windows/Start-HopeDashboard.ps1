@@ -108,6 +108,36 @@ function Get-Sha256Hex([byte[]] $Bytes) {
     }
 }
 
+function Read-BoundedStreamBytes(
+    [System.IO.Stream] $Stream,
+    [int] $MaximumBytes,
+    [System.Threading.CancellationToken] $CancellationToken
+) {
+    $buffer = [byte[]]::new(65536)
+    $output = [System.IO.MemoryStream]::new()
+    try {
+        while ($true) {
+            $read = $Stream.ReadAsync(
+                $buffer, 0, $buffer.Length, $CancellationToken
+            ).GetAwaiter().GetResult()
+            if ($read -eq 0) {
+                break
+            }
+            if ($output.Length + $read -gt $MaximumBytes) {
+                throw "Dashboard response exceeds the approved size limit."
+            }
+            $output.Write($buffer, 0, $read)
+        }
+        if ($output.Length -eq 0) {
+            throw "Dashboard response has an invalid size."
+        }
+        return ,$output.ToArray()
+    }
+    finally {
+        $output.Dispose()
+    }
+}
+
 function Read-DashboardBytes(
     [string] $Url,
     [string] $ExpectedMediaType,
@@ -116,9 +146,17 @@ function Read-DashboardBytes(
     $handler = [System.Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $client = [System.Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds(10)
+    $deadline = [System.Threading.CancellationTokenSource]::new(
+        [TimeSpan]::FromSeconds(10)
+    )
+    $response = $null
+    $stream = $null
     try {
-        $response = $client.GetAsync($Url).GetAwaiter().GetResult()
+        $response = $client.GetAsync(
+            $Url,
+            [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead,
+            $deadline.Token
+        ).GetAwaiter().GetResult()
         if ([int] $response.StatusCode -ne 200) {
             throw "Dashboard returned HTTP $([int] $response.StatusCode), expected 200."
         }
@@ -129,13 +167,20 @@ function Read-DashboardBytes(
         if ($response.Content.Headers.ContentLength -gt $MaximumBytes) {
             throw "Dashboard response exceeds the approved size limit."
         }
-        $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
-        if ($bytes.Length -eq 0 -or $bytes.Length -gt $MaximumBytes) {
-            throw "Dashboard response has an invalid size."
-        }
-        return $bytes
+        $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+        return Read-BoundedStreamBytes $stream $MaximumBytes $deadline.Token
+    }
+    catch [System.OperationCanceledException] {
+        throw "Dashboard response timed out."
     }
     finally {
+        if ($null -ne $stream) {
+            $stream.Dispose()
+        }
+        if ($null -ne $response) {
+            $response.Dispose()
+        }
+        $deadline.Dispose()
         $client.Dispose()
         $handler.Dispose()
     }
