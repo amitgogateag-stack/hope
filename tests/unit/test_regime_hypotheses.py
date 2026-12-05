@@ -16,12 +16,20 @@ from hope.application.experiments.regime_hypotheses import (
     ResearchHypothesis,
     evaluate_regime_hypothesis,
 )
+from hope.application.experiments.ranking_publication import (
+    ranking_publication_receipt,
+    verify_ranking_publication_receipt,
+)
+from hope.application.experiments.strategy_ranking import (
+    RegimeRankingPolicy,
+    rank_hypothesis_studies,
+)
 from hope.domain.execution.models import OrderSide
 from hope.domain.execution.simulator import CostModel
 from hope.domain.market_data.context import build_pit_market_context
 from hope.domain.market_data.models import MarketBar
 from hope.domain.risk.models import RiskAssessment, RiskDecision
-from hope.domain.strategy_family import ResearchMarket, ResearchRegime
+from hope.domain.strategy_family import RESEARCH_CURRENCIES, ResearchMarket, ResearchRegime
 
 D = Decimal
 NOW = datetime(2026, 12, 4, tzinfo=UTC)
@@ -39,10 +47,10 @@ def holdout_instruments(market):
     )
 
 
-def bars_for(token, prices, *, latest_volume=1000):
+def bars_for(token, prices, *, latest_volume=1000, start=NOW):
     return tuple(
-        MarketBar(instrument_id=str(token), event_time=NOW + index * MINUTE,
-                  available_time=NOW + index * MINUTE, ingestion_time=NOW + index * MINUTE,
+        MarketBar(instrument_id=str(token), event_time=start + index * MINUTE,
+                  available_time=start + index * MINUTE, ingestion_time=start + index * MINUTE,
                   open=price, high=price, low=price, close=price,
                   volume=latest_volume if index == len(prices) - 1 else 1000)
         for index, price in enumerate(prices)
@@ -170,6 +178,90 @@ def test_each_regime_hypothesis_runs_a_complete_costed_holdout(market, hypothesi
     assert (blocked.fills, blocked.net_pnl, blocked.executed_slippage) == (0, 0, 0)
     if hypothesis is not ResearchHypothesis.BREAKOUT:
         preserve_holdout(market, hypothesis, matched)
+
+
+@pytest.mark.parametrize("market", list(ResearchMarket))
+@pytest.mark.parametrize(("hypothesis", "regime", "prices", "benchmark", "threshold"), HYPOTHESIS_CASES)
+def test_publish_complete_costed_regime_ranking_receipt(
+    market, hypothesis, regime, prices, benchmark, threshold,
+):
+    from hope.application.experiments.synthetic_hypothesis_study import (
+        HypothesisFold, HypothesisStudyPlan, run_synthetic_hypothesis_study,
+    )
+    from hope.application.market_data.calendar import MarketSessionCalendar
+
+    instrument_id, benchmark_id = holdout_instruments(market)
+    starts = (NOW, NOW + 10 * MINUTE)
+    folds = tuple(HypothesisFold(start, start + 2 * MINUTE, start + 6 * MINUTE) for start in starts)
+    traded = tuple(
+        bar for start in starts
+        for bar in bars_for(instrument_id, (*prices, prices[-1], prices[-1], prices[-1] + 1), start=start)
+    )
+    comparison = tuple(
+        bar for start in starts
+        for bar in (
+            bars_for(benchmark_id, (*benchmark, *([benchmark[-1]] * 3)), start=start)
+            if benchmark else ()
+        )
+    )
+    classifications = tuple(
+        classification
+        for fold in folds
+        for classification in (
+            replace(
+                decision(market, regime), as_of=fold.test_start,
+                latest_session_end=fold.test_start, fresh_until=fold.test_start + MINUTE,
+            ),
+            replace(
+                decision(market, regime), as_of=fold.test_end - MINUTE, regime=None,
+                latest_session_end=fold.test_end - MINUTE, fresh_until=fold.test_end,
+            ),
+        )
+    )
+
+    def risk(signal):
+        return RiskAssessment(
+            signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
+            reason_code="SYNTHETIC_TEST_RISK", approved_quantity=D(2),
+        )
+
+    studies = []
+    for candidate_threshold in (D(threshold), D(threshold) / 2):
+        hypothesis_plan = HypothesisPlan(
+            hypothesis, market, instrument_id, benchmark_id if benchmark else None,
+            CONFIG, 3, 60, D(".5"), candidate_threshold, D(".5"),
+        )
+        study = HypothesisStudyPlan(
+            hypothesis_plan, NOW - MINUTE, folds, D(2000),
+            CostModel("costs", D(".01"), D(100)), D(".1"), timedelta(0),
+            MINUTE, MINUTE, 2, "c" * 64,
+            MarketSessionCalendar(tuple((fold.warmup_start, fold.test_end) for fold in folds)),
+        )
+        studies.append(run_synthetic_hypothesis_study(
+            study, traded + comparison, classifications, risk,
+            expected_study_sha256=study.digest,
+        ))
+    candidates = tuple(studies)
+    assert all(item.sample_sufficient for item in candidates)
+    assert all(sum(fold.completed_trades for fold in item.folds) == 2 for item in candidates)
+    policy = RegimeRankingPolicy(
+        market, regime, RESEARCH_CURRENCIES[market],
+        tuple(sorted(item.study_sha256 for item in candidates)), 2, 2,
+    )
+    result = rank_hypothesis_studies(
+        policy, candidates, expected_policy_sha256=policy.digest,
+    )
+    source = os.getenv("HOPE_SOURCE_COMMIT", "1" * 40)
+    tested = os.getenv("HOPE_TESTED_COMMIT", "2" * 40)
+    receipt = ranking_publication_receipt(
+        policy, result, candidates, source_commit=source, tested_commit=tested,
+    )
+    assert verify_ranking_publication_receipt(
+        receipt, source_commit=source, tested_commit=tested,
+    ) == json.loads(result.evidence_json)
+    if output := os.getenv("HOPE_SYNTHETIC_RANKING_RECEIPT_DIR"):
+        path = Path(output) / f"SYNTHETIC_RANKING_{market.value}_{regime.value}.json"
+        path.write_text(receipt, encoding="utf-8", newline="\n")
 
 @pytest.mark.parametrize("market", list(ResearchMarket))
 def test_costed_holdout_folds_reconcile_and_report_insufficient_samples(market):
