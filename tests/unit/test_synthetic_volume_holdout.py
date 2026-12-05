@@ -31,6 +31,11 @@ def artifact(schema, key, rows):
     return {"schema": schema, key: rows, "result_fingerprint": configuration_hash(rows)}
 
 
+def risk(signal):
+    return RiskAssessment(signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
+                          reason_code="SYNTHETIC_TEST_RISK", approved_quantity=D(2))
+
+
 @pytest.mark.parametrize("market", list(ResearchMarket))
 def test_paired_volume_filter_walk_forward_and_cost_stress(market):
     instrument, _ = holdout_instruments(market)
@@ -50,10 +55,6 @@ def test_paired_volume_filter_walk_forward_and_cost_stress(market):
                            latest_session_end=fold.test_start, fresh_until=fold.test_start + MINUTE)
                     for fold in folds)
     costs = (study.costs, CostModel("stressed", D(".02"), D(200)))
-
-    def risk(signal):
-        return RiskAssessment(signal_id=signal.signal_id, decision=RiskDecision.APPROVE,
-                              reason_code="SYNTHETIC_TEST_RISK", approved_quantity=D(2))
 
     def run(cost, volume_filter):
         plan = replace(study, costs=cost, volume_entry_filter=volume_filter)
@@ -110,3 +111,53 @@ def test_paired_volume_filter_walk_forward_and_cost_stress(market):
     assert D(stressed["stressed"]["metrics"]["total_pnl"]["variant"]) < D(
         stressed["base"]["metrics"]["total_pnl"]["variant"]
     )
+
+
+@pytest.mark.parametrize("market", list(ResearchMarket))
+@pytest.mark.parametrize("condition", ["complete", "late_availability", "late_effective", "new_session"])
+def test_volume_filter_requires_current_session_evidence_at_entry(market, condition):
+    instrument, _ = holdout_instruments(market)
+    hypothesis = HypothesisPlan(ResearchHypothesis.BREAKOUT, market, instrument, None, CONFIG,
+                                3, 60, D(".5"), D(".02"), D(".5"))
+    entry = NOW + 3 * MINUTE
+    end = NOW + 7 * MINUTE
+    fold = HypothesisFold(NOW, entry, end)
+    sessions = ((NOW, entry), (entry, end)) if condition == "new_session" else ((NOW, end),)
+    study = HypothesisStudyPlan(
+        hypothesis, NOW, (fold,), D(2000), CostModel("base", D(".01"), D(100)),
+        D(".1"), timedelta(0), MINUTE, MINUTE, 3, "c" * 64, MarketSessionCalendar(sessions),
+    )
+    bars = bars_for(instrument, (100, 101, 102, 110, 115, 116, 117))
+    late = entry + MINUTE
+    if condition == "late_availability":
+        bars = (bars[0].model_copy(update={"available_time": late, "ingestion_time": late}), *bars[1:])
+    if condition == "late_effective":
+        bars = (bars[0].model_copy(update={"effective_time": late}), *bars[1:])
+    regime = replace(decision(market, ResearchRegime.BULL_TREND), as_of=entry,
+                     latest_session_end=entry, fresh_until=entry + MINUTE)
+
+    def run(plan, observations=bars):
+        return run_synthetic_hypothesis_study(plan, observations, (regime,), risk,
+                                              expected_study_sha256=plan.digest)
+
+    baseline = run(study)
+    filtered = replace(study, volume_entry_filter=SessionVolumeEntryFilter(D(5), D(".05")))
+    result = run(filtered)
+    assert baseline.folds[0].completed_trades == 1
+    control_trace = json.loads(baseline.evidence_json)["folds"][0]
+    variant_trace = json.loads(result.evidence_json)["folds"][0]
+    assert control_trace["bars_sha256"] == variant_trace["bars_sha256"]
+    entry_trace = variant_trace["trace"][0]
+    if condition == "complete":
+        assert result.folds[0] == baseline.folds[0]
+        assert entry_trace["reason"] == "VOLUME_FILTER_MATCHED"
+        features = entry_trace["volume_features"]
+        assert features["close"] == "102"
+        assert features["latest_bar_close"] == entry.isoformat()
+        different_opening_bar = bars_for(instrument, (100, 101, 102, 112, 115, 116, 117))
+        changed = json.loads(run(filtered, different_opening_bar).evidence_json)["folds"][0]
+        assert changed["trace"][0]["volume_features"] == features
+    else:
+        assert result.folds[0].decisions == result.folds[0].fills == 0
+        assert entry_trace["reason"] == "VOLUME_FILTER_UNAVAILABLE"
+        assert entry_trace["volume_features"] is None
