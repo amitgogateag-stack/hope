@@ -13,11 +13,13 @@ const SyntheticPreview = (() => {
   const receiptFields=['cost_assumptions','currency','dashboard_refresh','independent_production_admission','inputs_sha256','live_enabled','manifest_sha256','market','max_volume_participation','operational_paper','other_stage_scope','persisted_bars','pit_bars','portfolio','reconciliation_receipts','release_commit','research_summary','reviewer_authority','scenario','scope','simulated_execution','snapshot','source_commit','strategy_qualification','synthetic_provider','technical_indicators','tested_commit','walk_forward'].sort();
   const snapshotFields=['deployed_commit','generated_at','paper','projections','provenance','research','schema_version','source'];
   const projectionFields=['blocked_runs','certified_chain','certified_outcomes','dataset_certification','datasets','decision_activity','decisions','execution_ledger','experiments','market_data','paper_activity','portfolio','strategies','strategy_catalog'];
-  const snapshotKeys = (value,reason) => {keys(value,snapshotFields,`${reason}_SNAPSHOT_SCHEMA_INVALID`);keys(value.research,['run_count'],`${reason}_RESEARCH_SCHEMA_INVALID`);keys(value.paper,['environment_state','job_runs','recovery'],`${reason}_PAPER_SCHEMA_INVALID`);keys(value.paper.job_runs,['claimed','failed','succeeded','total'],`${reason}_JOB_RUN_SCHEMA_INVALID`);keys(value.paper.recovery,['claimed_with_effects','claimed_without_effects','claims_older_than_one_hour','reconciliation_receipts'],`${reason}_RECOVERY_SCHEMA_INVALID`);keys(value.projections,projectionFields,`${reason}_PROJECTION_SCHEMA_INVALID`);};
+  const snapshotKeys = (value,reason) => {keys(value,value.regime_research===undefined?snapshotFields:[...snapshotFields,'regime_research'].sort(),`${reason}_SNAPSHOT_SCHEMA_INVALID`);if(value.regime_research!==undefined){require(value.provenance?.data_classification==='DISPOSABLE_LAB','REGIME_PROVENANCE_INVALID');regimeMarkets(value.regime_research,stamp(value.generated_at));}keys(value.research,['run_count'],`${reason}_RESEARCH_SCHEMA_INVALID`);keys(value.paper,['environment_state','job_runs','recovery'],`${reason}_PAPER_SCHEMA_INVALID`);keys(value.paper.job_runs,['claimed','failed','succeeded','total'],`${reason}_JOB_RUN_SCHEMA_INVALID`);keys(value.paper.recovery,['claimed_with_effects','claimed_without_effects','claims_older_than_one_hour','reconciliation_receipts'],`${reason}_RECOVERY_SCHEMA_INVALID`);keys(value.projections,projectionFields,`${reason}_PROJECTION_SCHEMA_INVALID`);};
   async function validate(raw, expectedHash, source, now=Date.now()) {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
-    keys(data,['manifest','receipts','schema'],'EVIDENCE_SCHEMA_INVALID');
+    const fields=['manifest','receipts','schema'];
+    for(const field of ['regime_evidence','holdout_evidence','ranking_evidence']) if(data[field]!==undefined)fields.push(field);
+    keys(data,fields.sort(),'EVIDENCE_SCHEMA_INVALID');
     require(data.schema==='hope.synthetic-preview.v1', 'SCHEMA_MISMATCH');
     const m=JSON.parse(data.manifest), cases=[];
     keys(m,['independent_production_admission','live_enabled','operational_paper','receipts','schema_version','scope','source_commit','tested_commit'],'MANIFEST_SCHEMA_INVALID');
@@ -94,16 +96,268 @@ const SyntheticPreview = (() => {
       require(before?.research?.run_count===0 && after?.research?.run_count===d.snapshot.research?.run_count && after.research.run_count===2, 'REFRESH_COUNT_MISMATCH');
       require([before,after].every(s=>s.deployed_commit===source && s.provenance?.database_identity_sha256===p.database_identity_sha256 && s.provenance?.data_classification==='DISPOSABLE_LAB' && s.provenance?.synthetic_activity===true && s.provenance?.execution_authorized===false && s.provenance?.live_enabled===false), 'REFRESH_IDENTITY_MISMATCH');
       require([before,after].every(s=>s.schema_version===d.snapshot.schema_version && s.source===d.snapshot.source), 'REFRESH_SCHEMA_MISMATCH');
-      require(equal(after.paper,d.snapshot.paper) && equal(after.projections,d.snapshot.projections), 'REFRESH_GENERATION_CONTRADICTION');
+      require(equal(after.paper,d.snapshot.paper) && equal(after.projections,d.snapshot.projections) && equal(after.regime_research,d.snapshot.regime_research), 'REFRESH_GENERATION_CONTRADICTION');
       require(before.projections?.market_data?.bar_count===0 && before.projections?.execution_ledger?.fills===0 && before.projections?.certified_outcomes?.total===0, 'REFRESH_BASELINE_CONTRADICTION');
       require(stamp(before.generated_at)<generation && generation<=stamp(after.generated_at) && stamp(after.generated_at)<=now, 'REFRESH_TIME_INVALID');
       cases.push(d);
     }
-    return {source, tested:m.tested_commit, cases, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+    const regimes=[];
+    if(data.regime_evidence!==undefined){
+      keys(data.regime_evidence,['INDIA','USA'],'REGIME_RECEIPTS_INVALID');
+      let major;
+      for(const market of ['INDIA','USA']){
+        const bound=data.regime_evidence[market];
+        keys(bound,['receipt','sha256'],'REGIME_RECEIPT_INVALID');
+        require(typeof bound.receipt==='string'&&bytes(bound.receipt).byteLength<=16384&&await hash(bytes(bound.receipt))===bound.sha256,'REGIME_RECEIPT_HASH_MISMATCH');
+        const receipt=JSON.parse(bound.receipt);
+        keys(receipt,['generated_at','market','postgres_major','projection','schema','source_commit','tested_commit'],'REGIME_RECEIPT_FIELDS_INVALID');
+        require(receipt.market===market&&receipt.schema==='hope.synthetic-regime-receipt.v1'&&receipt.source_commit===source&&receipt.tested_commit===m.tested_commit&&[16,17].includes(receipt.postgres_major)&&(major===undefined||major===receipt.postgres_major),'REGIME_RECEIPT_IDENTITY_MISMATCH');
+        major=receipt.postgres_major;
+        const generated=stamp(receipt.generated_at);
+        require(generated<=now,'REGIME_RECEIPT_FROM_FUTURE');
+        for(const [name,result] of regimeMarkets(receipt.projection,generated)){
+          require((name===market)===(result.history.length>0),'REGIME_RECEIPT_MARKET_MISMATCH');
+          if(name===market)regimes.push([name,result]);
+        }
+      }
+    }
+    const holdouts=data.holdout_evidence===undefined?[]:await validateHoldouts(data.holdout_evidence,source,m.tested_commit,now);
+    const rankings=data.ranking_evidence===undefined?[]:await validateRankings(data.ranking_evidence,source,m.tested_commit);
+    const ranking=rankingReadiness(holdouts,rankings);
+    return {source, tested:m.tested_commit, cases, regimes, holdouts, ranking, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
+  }
+  function rankingReadiness(holdouts,rankings){
+    const sufficient=holdouts.filter(study=>study.sample_sufficient).length;
+    if(rankings.length)return {status:'RESEARCH_ONLY',reason:'VERIFIED_COMPARABLE_CANDIDATES',authenticated:holdouts.length,sufficient,published:rankings.length,results:rankings};
+    if(!holdouts.length)return {status:'UNAVAILABLE',reason:'HOLDOUT_EVIDENCE_ABSENT',authenticated:0,sufficient:0};
+    if(sufficient<holdouts.length)return {status:'UNAVAILABLE',reason:'SAMPLE_INSUFFICIENT',authenticated:holdouts.length,sufficient};
+    return {status:'UNAVAILABLE',reason:'COMPARABLE_CANDIDATE_SET_ABSENT',authenticated:holdouts.length,sufficient};
+  }
+  async function validateRankings(evidence,source,tested){
+    const markets=['INDIA','USA'],regimes=['BULL_TREND','BEAR_TREND','SIDEWAYS','RECOVERY'];
+    const hypotheses={BULL_TREND:['BREAKOUT','TIME_SERIES_TREND'],BEAR_TREND:['DEFENSIVE_RELATIVE_STRENGTH','LOW_VOLATILITY_DEFENSIVE'],
+      SIDEWAYS:['RSI2_REVERSAL','SHORT_TERM_REVERSAL'],RECOVERY:['RELATIVE_STRENGTH_RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
+    keys(evidence,markets,'RANKING_MARKETS_INVALID');
+    const results=[];
+    for(const market of markets){
+      keys(evidence[market],[...regimes].sort(),'RANKING_REGIMES_INVALID');
+      for(const regime of regimes){
+        const bound=evidence[market][regime];
+        keys(bound,['receipt','sha256'],'RANKING_RECEIPT_INVALID');
+        require(typeof bound.receipt==='string'&&bytes(bound.receipt).length<=32768&&
+          await hash(bytes(bound.receipt))===bound.sha256,'RANKING_RECEIPT_HASH_MISMATCH');
+        const receipt=JSON.parse(bound.receipt);
+        keys(receipt,['policy','policy_sha256','research_only','result','result_sha256','schema','source_commit','studies','tested_commit'],'RANKING_RECEIPT_FIELDS_INVALID');
+        require(receipt.schema==='hope.research.regime-ranking-receipt.v1'&&receipt.source_commit===source&&
+          receipt.tested_commit===tested&&receipt.research_only===true&&typeof receipt.policy==='string'&&
+          typeof receipt.result==='string'&&Array.isArray(receipt.studies),'RANKING_RECEIPT_IDENTITY_INVALID');
+        require(JSON.stringify(stable(receipt))===bound.receipt&&await hash(bytes(receipt.policy))===receipt.policy_sha256&&
+          await hash(bytes(receipt.result))===receipt.result_sha256,'RANKING_RECEIPT_BINDING_INVALID');
+        const policy=JSON.parse(receipt.policy),result=JSON.parse(receipt.result);
+        keys(policy,['currency','expected_study_sha256s','market','minimum_completed_trades','minimum_folds','regime','schema'],'RANKING_POLICY_INVALID');
+        keys(result,['candidates','currency','market','policy_sha256','regime','research_only','schema'],'RANKING_RESULT_INVALID');
+        const currency=market==='INDIA'?'INR':'USD';
+        require(JSON.stringify(stable(policy))===receipt.policy&&JSON.stringify(stable(result))===receipt.result&&
+          policy.schema==='hope.research.regime-ranking-policy.v1'&&result.schema==='hope.research.regime-ranking-result.v1'&&
+          policy.market===market&&result.market===market&&policy.regime===regime&&result.regime===regime&&
+          policy.currency===currency&&result.currency===currency&&result.research_only===true&&
+          result.policy_sha256===receipt.policy_sha256&&Number.isSafeInteger(policy.minimum_folds)&&policy.minimum_folds>0&&
+          Number.isSafeInteger(policy.minimum_completed_trades)&&policy.minimum_completed_trades>0,'RANKING_SCOPE_INVALID');
+        require(Array.isArray(policy.expected_study_sha256s)&&Array.isArray(result.candidates)&&
+          receipt.studies.length===result.candidates.length&&result.candidates.length===policy.expected_study_sha256s.length&&
+          result.candidates.length>0,'RANKING_INVENTORY_INVALID');
+        const publishedStudies=new Map();
+        for(const text of receipt.studies){
+          require(typeof text==='string'&&JSON.stringify(stable(JSON.parse(text)))===text,'RANKING_STUDY_INVALID');
+          const study=JSON.parse(text);
+          keys(study,['folds','hypothesis','market','minimum_completed_trades','regime','sample_sufficient','schema','strategy_family','study_sha256'],'RANKING_STUDY_INVALID');
+          const expected=hypotheses[regime];
+          require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&study.regime===regime&&
+            study.hypothesis===expected[0]&&study.strategy_family===expected[1]&&study.sample_sufficient===true&&
+            digest(study.study_sha256,'RANKING_STUDY_DIGEST_INVALID')&&!publishedStudies.has(study.study_sha256),'RANKING_STUDY_INVALID');
+          publishedStudies.set(study.study_sha256,await hash(bytes(text)));
+        }
+        const order=[];
+        result.candidates.forEach((row,index)=>{
+          keys(row,['completed_trades','evidence_sha256','hypothesis','maximum_drawdown','rank','strategy_family','study_sha256','total_return','worst_fold_return'],'RANKING_CANDIDATE_INVALID');
+          const expected=hypotheses[regime],worst=number(row.worst_fold_return,'RANKING_METRIC_INVALID'),total=number(row.total_return,'RANKING_METRIC_INVALID'),drawdown=number(row.maximum_drawdown,'RANKING_METRIC_INVALID');
+          require(row.rank===index+1&&row.hypothesis===expected[0]&&row.strategy_family===expected[1]&&
+            digest(row.study_sha256,'RANKING_CANDIDATE_DIGEST_INVALID')&&digest(row.evidence_sha256,'RANKING_CANDIDATE_DIGEST_INVALID')&&
+            publishedStudies.get(row.study_sha256)===row.evidence_sha256&&Number.isSafeInteger(row.completed_trades)&&
+            row.completed_trades>=policy.minimum_completed_trades&&drawdown>=0&&drawdown<=1,'RANKING_CANDIDATE_INVALID');
+          order.push([worst,total,drawdown,row.completed_trades,row.study_sha256]);
+        });
+        require(equal([...publishedStudies.keys()].sort(),[...policy.expected_study_sha256s].sort())&&
+          equal(order,[...order].sort((a,b)=>(b[0]-a[0])||(b[1]-a[1])||(a[2]-b[2])||(b[3]-a[3])||a[4].localeCompare(b[4]))),'RANKING_ORDER_INVALID');
+        results.push(result);
+      }
+    }
+    return results;
+  }
+  async function validateHoldouts(evidence,source,tested,now){
+    keys(evidence,['INDIA','USA'],'HOLDOUT_MARKETS_INVALID');
+    const hypotheses={BREAKOUT:['BULL_TREND','TIME_SERIES_TREND'],DEFENSIVE_RELATIVE_STRENGTH:['BEAR_TREND','LOW_VOLATILITY_DEFENSIVE'],
+      RSI2_REVERSAL:['SIDEWAYS','SHORT_TERM_REVERSAL'],RELATIVE_STRENGTH_RECOVERY:['RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
+    const inventory=Object.keys(hypotheses);
+    const legacy=evidence.INDIA?.evidence!==undefined;
+    const pairs=['INDIA','USA'].flatMap(market=>{
+      if(legacy)return [[market,'BREAKOUT',evidence[market]]];
+      keys(evidence[market],[...inventory].sort(),'HOLDOUT_HYPOTHESES_INVALID');
+      return inventory.map(hypothesis=>[market,hypothesis,evidence[market][hypothesis]]);
+    });
+    return Promise.all(pairs.map(async ([market,hypothesis,record])=>{
+      keys(record,['evidence','sha256','source_commit','tested_commit'],'HOLDOUT_RECEIPT_INVALID');
+      require(record.source_commit===source&&record.tested_commit===tested&&typeof record.evidence==='string'&&
+        bytes(record.evidence).length<=65536&&await hash(bytes(record.evidence))===record.sha256,'HOLDOUT_RECEIPT_IDENTITY_MISMATCH');
+      const study=JSON.parse(record.evidence);
+      keys(study,['folds','hypothesis','market','minimum_completed_trades','regime','sample_sufficient','schema','strategy_family','study_sha256'],'HOLDOUT_STUDY_INVALID');
+      require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&study.hypothesis===hypothesis&&
+        equal(hypotheses[study.hypothesis],[study.regime,study.strategy_family])&&Array.isArray(study.folds)&&
+        study.folds.length>0&&study.folds.length<=24&&Number.isSafeInteger(study.minimum_completed_trades)&&
+        study.minimum_completed_trades>0&&typeof study.sample_sufficient==='boolean','HOLDOUT_STUDY_INVALID');
+      digest(study.study_sha256,'HOLDOUT_DIGEST_INVALID');
+      let end=-Infinity,completed=0;
+      for(const row of study.folds){
+        const start=stamp(row.start), finish=stamp(row.end), metrics=row.measurements;
+        require(start>=end&&finish>start&&finish<=now&&metrics&&Array.isArray(row.fills),'HOLDOUT_WINDOW_INVALID');
+        if(!legacy)digest(row.bars_sha256,'HOLDOUT_BAR_DIGEST_INVALID');
+        end=finish;
+        const trades=number(metrics.completed_trades,'HOLDOUT_TRADE_COUNT_INVALID');
+        require(Number.isSafeInteger(trades)&&trades>=0&&trades<=row.fills.length,'HOLDOUT_TRADE_COUNT_INVALID');
+        completed+=trades;
+        for(const key of ['gross_pnl','net_pnl','commissions','drawdown','executed_slippage','gross_profit_factor','net_profit_factor']){
+          if(key.endsWith('_profit_factor')&&metrics[key]===null)continue;
+          const value=number(metrics[key],'HOLDOUT_METRIC_INVALID');
+          require(key.endsWith('_pnl')||value>=0,'HOLDOUT_METRIC_INVALID');
+        }
+        if(metrics.return_over_cash!==undefined)number(metrics.return_over_cash,'HOLDOUT_METRIC_INVALID');
+        if(metrics.peak_gross_exposure!==undefined)
+          require(number(metrics.peak_gross_exposure,'HOLDOUT_METRIC_INVALID')>=0,'HOLDOUT_METRIC_INVALID');
+        if(metrics.open_quantity!==undefined)number(metrics.open_quantity,'HOLDOUT_OPEN_QUANTITY_INVALID');
+        if(metrics.pending_orders!==undefined){
+          const pending=number(metrics.pending_orders,'HOLDOUT_PENDING_ORDERS_INVALID');
+          require(Number.isSafeInteger(pending)&&pending>=0,'HOLDOUT_PENDING_ORDERS_INVALID');
+        }
+        if(metrics.missing_regime_decisions!==undefined){
+          const count=number(metrics.missing_regime_decisions,'HOLDOUT_MISSING_REGIME_INVALID');
+          require(Number.isSafeInteger(count)&&count>=0&&Array.isArray(row.trace),'HOLDOUT_MISSING_REGIME_INVALID');
+          const observations=row.trace.filter(entry=>entry?.reason==='REGIME_DECISION_UNAVAILABLE');
+          const times=observations.map(entry=>entry.at);
+          require(count===times.length&&new Set(times).size===count&&
+            observations.every(entry=>{
+              const decisionAt=stamp(entry.at);
+              return entry.input_sha256===null&&decisionAt>=start&&decisionAt<finish;
+            }),
+            'HOLDOUT_MISSING_REGIME_INVALID');
+        }
+        const [gross,net,commission]=[metrics.gross_pnl,metrics.net_pnl,metrics.commissions].map(Number);
+        const tolerance=8*Number.EPSILON*Math.max(1,Math.abs(gross),Math.abs(net),commission);
+        require(Math.abs(gross-commission-net)<=tolerance,'HOLDOUT_PNL_MISMATCH');
+      }
+      require(study.sample_sufficient===(completed>=study.minimum_completed_trades),'HOLDOUT_SAMPLE_MISMATCH');
+      return study;
+    }));
+  }
+  function regimeMarkets(evidence,generated) {
+    keys(evidence,['markets','schema'],'REGIME_PROJECTION_INVALID');
+    require(evidence.schema==='hope.dashboard.synthetic-regimes.v1','REGIME_PROVENANCE_INVALID');
+    keys(evidence.markets,['INDIA','USA'],'REGIME_MARKETS_INVALID');
+    const markets=['INDIA','USA'].map(market=>{
+      const result=evidence.markets[market];
+      const fields=['freshness','history'];
+      for(const field of ['eligibility_at_decision','portfolio_at_decision']) if(result[field]!==undefined)fields.push(field);
+      keys(result,fields.sort(),'REGIME_MARKET_INVALID');
+      require(['CURRENT','STALE','UNAVAILABLE'].includes(result.freshness)&&Array.isArray(result.history)&&result.history.length<=12,'REGIME_HISTORY_INVALID');
+      let previous=-Infinity;
+      for(const row of result.history){
+        keys(row,['config_sha256','decision_at','disposition','fresh_until','input_sha256','label','reason','session_end'],'REGIME_FIELDS_INVALID');
+        const decision=stamp(row.decision_at), classified=row.label!=='UNKNOWN';
+        require(decision>previous&&decision<=generated&&['BULL_TREND','BEAR_TREND','SIDEWAYS','RECOVERY','UNKNOWN'].includes(row.label)&&row.disposition===(classified?'RESEARCH_ONLY':'NO_TRADE')&&/^[A-Z_]{1,48}$/.test(row.reason)&&/^[a-f0-9]{64}$/.test(row.config_sha256),'REGIME_DECISION_INVALID');
+        if(row.input_sha256!==null) require(/^[a-f0-9]{64}$/.test(row.input_sha256)&&stamp(row.session_end)<=decision&&stamp(row.fresh_until)>=decision&&stamp(row.fresh_until)>stamp(row.session_end),'REGIME_EVIDENCE_INVALID');
+        else require(!classified&&row.session_end===null&&row.fresh_until===null,'REGIME_EVIDENCE_REQUIRED');
+        previous=decision;
+      }
+      if(result.eligibility_at_decision!==undefined){
+        const families=result.eligibility_at_decision;
+        require(result.history.length>0&&Array.isArray(families)&&families.length===10,'REGIME_ELIGIBILITY_INVALID');
+        for(const row of families){
+          keys(row,['family','reason'],'REGIME_ELIGIBILITY_ROW_INVALID');
+          require(/^[A-Z_]{1,48}$/.test(row.family)&&['ELIGIBLE_FOR_RESEARCH','FAMILY_MARKET_INELIGIBLE','FAMILY_REGIME_INELIGIBLE','REGIME_UNKNOWN'].includes(row.reason),'REGIME_ELIGIBILITY_ROW_INVALID');
+        }
+        require(new Set(families.map(row=>row.family)).size===families.length,'REGIME_ELIGIBILITY_DUPLICATE');
+        if(result.history.at(-1).label==='UNKNOWN')require(families.every(row=>row.reason==='REGIME_UNKNOWN'),'REGIME_ELIGIBILITY_CONTRADICTION');
+      }
+      if(result.portfolio_at_decision!==undefined)verifyRegimePortfolio(result.portfolio_at_decision,market,result.history.at(-1));
+      return [market,result];
+    });
+    return markets;
+  }
+  function regimeText(snapshot,now){
+    if(snapshot.regime_research===undefined)return 'Regime evidence unavailable';
+    return renderRegimes(regimeMarkets(snapshot.regime_research,stamp(snapshot.generated_at)),now);
+  }
+  function verifyRegimePortfolio(portfolio,market,decision){
+    const mandatory=['cash','commissions','drawdown','equity','gross_pnl','long_gross_exposure','net_exposure','realized_pnl','short_gross_exposure','total_pnl','unrealized_pnl'];
+    const optional=['cash_to_equity','gross_to_equity','max_exit_bars_at_observed_volume'];
+    keys(portfolio,[...mandatory,...optional,'as_of','currency','regime_input_sha256','scope_sha256','sectors'].sort(),'REGIME_PORTFOLIO_FIELDS_INVALID');
+    require(decision&&portfolio.currency===({INDIA:'INR',USA:'USD'})[market]&&stamp(portfolio.as_of)===stamp(decision.decision_at)&&portfolio.regime_input_sha256===decision.input_sha256,'REGIME_PORTFOLIO_IDENTITY_INVALID');
+    digest(portfolio.scope_sha256,'REGIME_PORTFOLIO_SCOPE_INVALID');
+    for(const field of mandatory)number(portfolio[field],'REGIME_PORTFOLIO_NUMBER_INVALID');
+    for(const field of optional)if(portfolio[field]!==null)number(portfolio[field],'REGIME_PORTFOLIO_NUMBER_INVALID');
+    require(Array.isArray(portfolio.sectors)&&portfolio.sectors.length<=24,'REGIME_PORTFOLIO_SECTORS_INVALID');
+    let previous='';
+    for(const row of portfolio.sectors){
+      keys(row,['long_exposure','sector','short_exposure'],'REGIME_PORTFOLIO_SECTOR_INVALID');
+      require(/^[A-Z][A-Z_]{0,31}$/.test(row.sector)&&row.sector>previous&&number(row.long_exposure,'REGIME_PORTFOLIO_NUMBER_INVALID')>=0&&number(row.short_exposure,'REGIME_PORTFOLIO_NUMBER_INVALID')>=0,'REGIME_PORTFOLIO_SECTOR_INVALID');
+      previous=row.sector;
+    }
+  }
+  function regimePortfolioText(p){
+    if(!p)return '';
+    return '\nPortfolio at decision ('+p.currency+'): long '+p.long_gross_exposure+' · short '+p.short_gross_exposure+' · net '+p.net_exposure+' · equity '+p.equity+' · ledger cash '+p.cash+'\nGross P&L '+p.gross_pnl+' · net P&L '+p.total_pnl+' · commissions '+p.commissions+' · drawdown '+p.drawdown+' · gross/equity '+(p.gross_to_equity??'UNAVAILABLE')+' · estimated exit bars '+(p.max_exit_bars_at_observed_volume??'UNAVAILABLE')+'\nSector exposure (long/short): '+(p.sectors.map(row=>row.sector+' '+row.long_exposure+'/'+row.short_exposure).join(', ')||'none');
+  }
+  function renderRegimes(markets,now){
+    return markets.map(([market,result])=>{
+      const history=result.history.filter(row=>stamp(row.decision_at)<=now), latest=history.at(-1);
+      if(!latest)return market+' · UNAVAILABLE';
+      const freshness=latest.fresh_until!==null?(now>stamp(latest.fresh_until)?'STALE':'CURRENT'):(latest.reason==='STALE_SESSION'?'STALE':'UNAVAILABLE');
+      const transitions=history.filter((entry,index)=>index===0||entry.label!==history[index-1].label);
+      const families=latest===result.history.at(-1)?result.eligibility_at_decision:undefined;
+      const eligibility=families?'\nEligible for research at decision: '+(families.filter(row=>row.reason==='ELIGIBLE_FOR_RESEARCH').map(row=>row.family).join(', ')||'none')+'\nBlocked at decision: '+(families.filter(row=>row.reason!=='ELIGIBLE_FOR_RESEARCH').map(row=>row.family+' ('+row.reason+')').join(', ')||'none'):'';
+      const session=latest.session_end?' · completed session '+latest.session_end:'';
+      const portfolio=latest===result.history.at(-1)?regimePortfolioText(result.portfolio_at_decision):'';
+      return market+' · '+freshness+' · '+latest.label+' · '+latest.disposition+' · '+latest.reason+session+'\n'+transitions.map(entry=>entry.decision_at+' '+entry.label).join(' → ')+eligibility+portfolio;
+    }).join('\n');
   }
   function render(model, element, now=Date.now()) {
     element('identity').textContent=`Source ${model.source}\nTested ${model.tested}\nUnsigned CI audit receipts · not independent admission`;
     element('freshness').textContent=`STATIC TEST EVIDENCE · ${now-model.latest>300000?'HISTORICAL / STALE':'RECENT TEST RUN'}\nLatest snapshot generation ${new Date(model.latest).toISOString()}\nPage checked ${new Date(now).toISOString()} · page refresh does not refresh database evidence`;
+    element('regime-research').textContent=model.regimes.length?renderRegimes(model.regimes,now):'UNAVAILABLE';
+    const holdouts=element('holdout-research');
+    if(holdouts) holdouts.textContent=(model.holdouts||[]).map(study=>{
+      const currency=study.market==='INDIA'?'INR':'USD';
+      return study.market+' · '+study.hypothesis+' · '+study.regime+' · '+(study.sample_sufficient?'MINIMUM SAMPLE MET':'INSUFFICIENT SAMPLE')+
+        '\n'+study.folds.map(({start,end,measurements:m})=>start+' → '+end+' · '+m.completed_trades+' completed trades · gross '+m.gross_pnl+
+          ' '+currency+' · net '+m.net_pnl+' '+currency+' · commissions '+m.commissions+' · slippage '+m.executed_slippage+
+          ' · drawdown '+m.drawdown+' · gross profit factor '+(m.gross_profit_factor??'UNAVAILABLE')+
+          ' · net profit factor '+(m.net_profit_factor??'UNAVAILABLE')+
+          ' · return on starting cash '+(m.return_over_cash??'UNAVAILABLE')+
+          ' · peak gross exposure '+(m.peak_gross_exposure===undefined?'UNAVAILABLE':m.peak_gross_exposure+' '+currency)+
+          ' · missing regime decisions '+(m.missing_regime_decisions??'UNAVAILABLE')+
+          ' · open quantity '+(m.open_quantity??'UNAVAILABLE')+' · pending orders '+(m.pending_orders??'UNAVAILABLE')+
+          (m.open_quantity!==undefined&&Number(m.open_quantity)!==0?' · net P&L includes open-position marks':'')).join('\n');
+    }).join('\n\n')||'UNAVAILABLE';
+    const ranking=element('ranking-readiness');
+    if(ranking) {
+      const published=(model.ranking.results||[]).map(result=>result.market+' · '+result.regime+' · '+result.currency+' · RESEARCH_ONLY\n'+
+        result.candidates.map(row=>'#'+row.rank+' '+row.hypothesis+' / '+row.strategy_family+' · worst fold '+row.worst_fold_return+
+          ' · total '+row.total_return+' · max drawdown '+row.maximum_drawdown+' · completed trades '+row.completed_trades).join('\n')).join('\n\n');
+      ranking.textContent=model.ranking.status+' · '+model.ranking.reason+
+        '\nDigest-verified holdout studies '+model.ranking.authenticated+' · sample sufficient '+model.ranking.sufficient+
+        '\nDigest-verified ranking publications '+(model.ranking.published||0)+
+        (published?'\n\n'+published+'\n\nNo execution authority, PAPER authority or LIVE authority is published.':
+          '\nNo rank, winner, score, execution authority, PAPER authority or LIVE authority is published.');
+    }
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
       element(market).textContent=rows.map(d=>{
@@ -113,7 +367,7 @@ const SyntheticPreview = (() => {
         const refresh=d.dashboard_refresh;
         const grant=d.synthetic_provider?.display_authorized===true && marketData?.status==='AVAILABLE' ? 'GRANTED FOR SYNTHETIC FIXTURE' : 'UNAVAILABLE';
         const execution=d.simulated_execution;
-        return `${d.scenario} · ${d.currency}\nSnapshot generated ${d.snapshot.generated_at}\nLatest fixture market observation ${marketData?.latest_event_at??'UNAVAILABLE'}\nFixture freshness policy ${marketData?.freshness_policy??'UNAVAILABLE'}\nProvider display authorization ${grant}\n${d.persisted_bars} persisted bars → ${d.pit_bars} PIT bars → sealed manifest ${d.manifest_sha256}\nINDICATORS\n${indicators}\nRESEARCH / WALK-FORWARD\nCommitted research runs ${d.snapshot.research?.run_count??'UNAVAILABLE'}\n${refresh?`Isolated refresh observed ${refresh.before_research.research.run_count} → ${refresh.after_research.research.run_count} committed runs\n`:''}${JSON.stringify(d.research_summary??{status:'UNAVAILABLE'},null,2)}\n${JSON.stringify(d.walk_forward,null,2)}\nSIMULATED EXECUTION / LEDGER\nFills ${l.fills}; applications ${l.fill_applications}; accounting ${l.accounting_receipts}; reconciliation ${d.reconciliation_receipts}\nSignals ${execution?JSON.stringify(execution.signals,null,2):'UNAVAILABLE'}\nOrders ${execution?JSON.stringify(execution.orders,null,2):'UNAVAILABLE'}\nPORTFOLIO\n${JSON.stringify(d.portfolio,null,2)}\nPositions: ${JSON.stringify(d.portfolio.positions??'UNAVAILABLE in this receipt')}\nCOSTS\n${d.cost_assumptions}\nVolume participation cap ${d.max_volume_participation}\nQualification: ${d.strategy_qualification}\n`;
+        return `${d.scenario} · ${d.currency}\nSnapshot generated ${d.snapshot.generated_at}\nLatest fixture market observation ${marketData?.latest_event_at??'UNAVAILABLE'}\nFixture freshness policy ${marketData?.freshness_policy??'UNAVAILABLE'}\nProvider display authorization ${grant}\n${d.persisted_bars} persisted bars → ${d.pit_bars} PIT bars → sealed manifest ${d.manifest_sha256}\nINDICATORS\n${indicators}\nSYNTHETIC REGIMES\n${regimeText(d.snapshot,now)}\nRESEARCH / WALK-FORWARD\nCommitted research runs ${d.snapshot.research?.run_count??'UNAVAILABLE'}\n${refresh?`Isolated refresh observed ${refresh.before_research.research.run_count} → ${refresh.after_research.research.run_count} committed runs\n`:''}${JSON.stringify(d.research_summary??{status:'UNAVAILABLE'},null,2)}\n${JSON.stringify(d.walk_forward,null,2)}\nSIMULATED EXECUTION / LEDGER\nFills ${l.fills}; applications ${l.fill_applications}; accounting ${l.accounting_receipts}; reconciliation ${d.reconciliation_receipts}\nSignals ${execution?JSON.stringify(execution.signals,null,2):'UNAVAILABLE'}\nOrders ${execution?JSON.stringify(execution.orders,null,2):'UNAVAILABLE'}\nPORTFOLIO\n${JSON.stringify(d.portfolio,null,2)}\nPositions: ${JSON.stringify(d.portfolio.positions??'UNAVAILABLE in this receipt')}\nCOSTS\n${d.cost_assumptions}\nVolume participation cap ${d.max_volume_participation}\nQualification: ${d.strategy_qualification}\n`;
       }).join('\n────────────────────────\n\n');
     }
   }
