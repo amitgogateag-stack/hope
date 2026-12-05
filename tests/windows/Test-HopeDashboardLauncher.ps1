@@ -1,6 +1,44 @@
 $ErrorActionPreference = 'Stop'
 $launcher = (Resolve-Path "$PSScriptRoot/../../tools/windows/Start-HopeDashboard.ps1").Path
-. $launcher -InstanceId i-12345678
+
+function Assert-UnsafeProfileRejected([string] $Value, [string] $Name) {
+    $rejected = $false
+    try {
+        & $launcher -ExpectedAccountId 123456789012 `
+            -InstanceId i-12345678 -Profile $Value -CheckOnly
+    }
+    catch {
+        if (-not $_.FullyQualifiedErrorId.StartsWith('ParameterArgumentValidationError')) {
+            throw
+        }
+        Write-Host "PASS unsafe profile argument: $Name"
+        $rejected = $true
+    }
+    if (-not $rejected) {
+        throw "unsafe profile argument unexpectedly passed parameter validation: $Name"
+    }
+}
+
+Assert-UnsafeProfileRejected 'operator --region us-east-1' 'whitespace split'
+Assert-UnsafeProfileRejected '--region' 'standalone option'
+
+. $launcher -ExpectedAccountId 123456789012 -InstanceId i-12345678
+
+Confirm-AwsAccount '123456789012' '123456789012'
+$wrongAccountRejected = $false
+try {
+    Confirm-AwsAccount '210987654321' '123456789012'
+}
+catch {
+    if ($_.Exception.Message -cne 'AWS account identity mismatch.') {
+        throw
+    }
+    Write-Host 'PASS wrong AWS account'
+    $wrongAccountRejected = $true
+}
+if (-not $wrongAccountRejected) {
+    throw 'wrong AWS account unexpectedly passed.'
+}
 
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
 $now = [DateTimeOffset]::Parse('2026-12-03T16:00:00+00:00')
@@ -63,6 +101,63 @@ function Assert-Rejected([string] $Name, $Publication, [string] $Message) {
         return
     }
     throw "$Name unexpectedly passed."
+}
+
+$bounded = [System.IO.MemoryStream]::new($utf8.GetBytes('12345678'))
+try {
+    $boundedResult = Read-BoundedStreamBytes $bounded 8 `
+        ([System.Threading.CancellationToken]::None)
+    if ($utf8.GetString($boundedResult) -cne '12345678') {
+        throw 'bounded response returned different bytes.'
+    }
+}
+finally {
+    $bounded.Dispose()
+}
+Write-Host 'PASS exact-size bounded response'
+
+$oversized = [System.IO.MemoryStream]::new($utf8.GetBytes('123456789'))
+$oversizedRejected = $false
+try {
+    try {
+        Read-BoundedStreamBytes $oversized 8 `
+            ([System.Threading.CancellationToken]::None) | Out-Null
+    }
+    catch {
+        if ($_.Exception.Message -cne 'Dashboard response exceeds the approved size limit.') {
+            throw
+        }
+        Write-Host 'PASS chunked oversized response'
+        $oversizedRejected = $true
+    }
+    if (-not $oversizedRejected) {
+        throw 'chunked oversized response unexpectedly passed.'
+    }
+}
+finally {
+    $oversized.Dispose()
+}
+
+$empty = [System.IO.MemoryStream]::new()
+$emptyRejected = $false
+try {
+    try {
+        Read-BoundedStreamBytes $empty 8 `
+            ([System.Threading.CancellationToken]::None) | Out-Null
+    }
+    catch {
+        if ($_.Exception.Message -cne 'Dashboard response has an invalid size.') {
+            throw
+        }
+        Write-Host 'PASS empty streamed response'
+        $emptyRejected = $true
+    }
+    if (-not $emptyRejected) {
+        throw 'empty streamed response unexpectedly passed.'
+    }
+}
+finally {
+    $empty.Dispose()
 }
 
 $valid = New-Publication

@@ -10,6 +10,7 @@ opening a tunnel:
 
 ```powershell
 PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
+  -ExpectedAccountId <approved-12-digit-account-id> `
   -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
   -CheckOnly
 ```
@@ -19,6 +20,7 @@ loopback port from the current release evidence:
 
 ```powershell
 PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
+  -ExpectedAccountId <approved-12-digit-account-id> `
   -InstanceId <approved-instance-id> -RemotePort <verified-dashboard-port> `
   -ExpectedPageSha256 <approved-lowercase-index-sha256> `
   -ExpectedSourceCommit <approved-source-commit> `
@@ -28,12 +30,22 @@ PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
 Use `-Profile <aws-profile>` when the approved AWS session is profile-scoped,
 `-LocalPort <port>` when 18795 is already occupied, or `-NoBrowser` to print
 the local URL without opening it. Keep the PowerShell window open while using
-the dashboard. Closing it terminates the local SSM process.
+the dashboard. Closing it terminates the local SSM process. Profile names must
+be a single 1-128 character token, start with a letter or digit, and then use
+only letters, digits, `_+=,.@-`; whitespace and option-shaped values fail
+before the AWS CLI is invoked.
+
+The account ID must come from the same approved deployment evidence as the
+instance ID. The launcher compares it to STS before querying SSM, so a matching
+instance ID in a different AWS account fails closed.
 
 Tunnel mode requires the exact lowercase SHA-256 of the approved served index
 bytes. Before opening a browser the launcher requires HTTP 200, refuses
 redirects, requires `text/html`, hashes the response bytes and compares them to
-that value. A reachable unrelated or stale page therefore does not pass.
+that value. It reads the response as a bounded stream under a ten-second
+deadline; a missing or false `Content-Length` cannot make it buffer beyond the
+approved limit. A reachable unrelated, oversized or stale page therefore does
+not pass.
 
 The launcher also authenticates `/current.json` before opening the browser. It
 requires the approved source and tested commit identities, a `CURRENT`
