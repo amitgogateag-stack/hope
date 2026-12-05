@@ -6,7 +6,10 @@ try {
     & $launcher -InstanceId i-12345678 `
         -Profile 'operator --region us-east-1' -CheckOnly
 }
-catch [System.Management.Automation.ParameterBindingValidationException] {
+catch {
+    if (-not $_.FullyQualifiedErrorId.StartsWith('ParameterArgumentValidationError')) {
+        throw
+    }
     Write-Host 'PASS unsafe profile argument'
     $unsafeProfileRejected = $true
 }

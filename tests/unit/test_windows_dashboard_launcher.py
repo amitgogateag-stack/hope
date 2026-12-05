@@ -134,5 +134,8 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "exact-size bounded response",
         "chunked oversized response",
         "empty streamed response",
+        "unsafe profile argument",
     ):
         assert case in value
+
+    assert "ParameterArgumentValidationError" in value
