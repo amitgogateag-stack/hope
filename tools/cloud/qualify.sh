@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-    printf 'Usage: %s EXPECTED_COMMIT EXPECTED_TREE [--postgres-major 16|17] [--check-authority-host]\n' "$0"
+    printf 'Usage: %s EXPECTED_COMMIT EXPECTED_TREE [--postgres-major 16|17] [--check-authority-host OPENSSL_SHA256]\n' "$0"
 }
 die() {
     printf '%s\n' "$1" >&2
@@ -16,6 +16,7 @@ expected_tree=$2
 shift 2
 postgres_major=
 check_authority_host=false
+authority_verifier_sha256=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --postgres-major)
@@ -24,9 +25,11 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --check-authority-host)
-            [[ $check_authority_host == false ]] || die 'Duplicate authority host check.'
+            [[ $check_authority_host == false && $# -ge 2 && $2 =~ ^[0-9a-f]{64}$ ]] \
+                || die 'Invalid or duplicate authority host check.'
             check_authority_host=true
-            shift
+            authority_verifier_sha256=$2
+            shift 2
             ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -60,7 +63,7 @@ py=$scratch/test/bin/python
 printf 'Resolved test/type toolchain SHA-256 '
 sha256sum "$scratch/requirements-resolved.txt" | cut -d ' ' -f1
 if [[ $check_authority_host == true ]]; then
-    "$py" tools/cloud/authority_host_check.py
+    "$py" tools/cloud/authority_host_check.py "$authority_verifier_sha256"
 fi
 "$py" -m pytest -q -p no:cacheprovider     tests/unit/test_runtime_bootstrap.py     tests/unit/test_market_context_storage_authorization.py     tests/unit/test_dashboard_market_data_permission.py     tests/unit/test_dashboard_regimes.py     tests/unit/test_regime_hypotheses.py     tests/unit/test_regime_portfolio.py
 "$py" -m mypy --follow-imports=silent --check-untyped-defs     src/hope/api/dashboard_snapshot_refresh.py src/hope/api/dashboard_projection.py src/hope/api/dashboard_m2_snapshot.py
