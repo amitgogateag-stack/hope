@@ -207,7 +207,7 @@ def test_ranking_publication_binds_canonical_policy_result_and_exact_commits():
     )
 
     receipt = ranking_publication_receipt(
-        policy, result, source_commit=SOURCE, tested_commit=TESTED,
+        policy, result, (first, second), source_commit=SOURCE, tested_commit=TESTED,
     )
     verified = verify_ranking_publication_receipt(
         receipt, source_commit=SOURCE, tested_commit=TESTED,
@@ -227,15 +227,15 @@ def test_ranking_publication_refuses_mutated_result_object_and_commit_aliases():
     )
     with pytest.raises(ValueError, match="BINDING_INVALID"):
         ranking_publication_receipt(
-            policy, replace(result, evidence_json=result.evidence_json + " "),
+            policy, replace(result, evidence_json=result.evidence_json + " "), (first, second),
             source_commit=SOURCE, tested_commit=TESTED,
         )
     with pytest.raises(ValueError, match="IDENTITY_INVALID"):
         ranking_publication_receipt(
-            policy, result, source_commit="A" * 40, tested_commit=TESTED,
+            policy, result, (first, second), source_commit="A" * 40, tested_commit=TESTED,
         )
     receipt = ranking_publication_receipt(
-        policy, result, source_commit=SOURCE, tested_commit=TESTED,
+        policy, result, (first, second), source_commit=SOURCE, tested_commit=TESTED,
     )
     with pytest.raises(ValueError, match="BINDING_INVALID"):
         verify_ranking_publication_receipt(
@@ -266,7 +266,7 @@ def test_ranking_publication_refuses_semantic_tampering_even_with_rehashed_resul
         policy, (first, second), expected_policy_sha256=policy.digest,
     )
     receipt = json.loads(ranking_publication_receipt(
-        policy, result, source_commit=SOURCE, tested_commit=TESTED,
+        policy, result, (first, second), source_commit=SOURCE, tested_commit=TESTED,
     ))
     result_data = json.loads(receipt["result"])
     change(result_data)
@@ -274,6 +274,40 @@ def test_ranking_publication_refuses_semantic_tampering_even_with_rehashed_resul
     receipt["result_sha256"] = sha256(receipt["result"].encode()).hexdigest()
 
     with pytest.raises(ValueError, match=reason):
+        verify_ranking_publication_receipt(
+            canonical_json(receipt), source_commit=SOURCE, tested_commit=TESTED,
+        )
+
+
+def test_ranking_publication_binds_ranked_metrics_to_embedded_study_bytes():
+    first, second = _study("a"), _study("b")
+    policy = _policy(first, second)
+    result = rank_hypothesis_studies(
+        policy, (first, second), expected_policy_sha256=policy.digest,
+    )
+    receipt = json.loads(ranking_publication_receipt(
+        policy, result, (first, second), source_commit=SOURCE, tested_commit=TESTED,
+    ))
+    study = json.loads(receipt["studies"][0])
+    study["folds"][0]["measurements"]["return_over_cash"] = ".99"
+    receipt["studies"][0] = canonical_json(study)
+    result_data = json.loads(receipt["result"])
+    result_data["candidates"][0]["evidence_sha256"] = sha256(
+        receipt["studies"][0].encode()
+    ).hexdigest()
+    receipt["result"] = canonical_json(result_data)
+    receipt["result_sha256"] = sha256(receipt["result"].encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="STUDY_BINDING_INVALID"):
+        verify_ranking_publication_receipt(
+            canonical_json(receipt), source_commit=SOURCE, tested_commit=TESTED,
+        )
+
+    receipt = json.loads(ranking_publication_receipt(
+        policy, result, (first, second), source_commit=SOURCE, tested_commit=TESTED,
+    ))
+    receipt["studies"].reverse()
+    with pytest.raises(ValueError, match="INVENTORY_INVALID"):
         verify_ranking_publication_receipt(
             canonical_json(receipt), source_commit=SOURCE, tested_commit=TESTED,
         )
