@@ -126,8 +126,9 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
     assert json.loads(metrics)["cases"] == {"case.json": {}}
 
 
-def test_runtime_qualification_requires_complete_research_matrices() -> None:
+def test_runtime_qualification_requires_complete_research_matrices(monkeypatch) -> None:
     qualification_path = ROOT / "deploy/synthetic_research/qualification.py"
+    monkeypatch.syspath_prepend(str(qualification_path.parent))
     specification = importlib.util.spec_from_file_location(
         "synthetic_research_qualification_under_test", qualification_path
     )
