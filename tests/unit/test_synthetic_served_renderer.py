@@ -1,4 +1,7 @@
+import importlib.util
+import json
 from pathlib import Path
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,3 +27,100 @@ def test_served_page_exposes_optional_research_evidence_sections() -> None:
         "ranking-readiness",
     ):
         assert page.count(f'id="{section_id}"') == 1
+
+
+def test_runtime_publishes_all_verified_research_evidence() -> None:
+    runtime = (
+        ROOT / "deploy/synthetic_research/runtime.py"
+    ).read_text(encoding="utf-8")
+    for environment_variable in (
+        "HOPE_SYNTHETIC_REGIME_RECEIPT_DIR",
+        "HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR",
+        "HOPE_SYNTHETIC_RANKING_RECEIPT_DIR",
+    ):
+        assert runtime.count(environment_variable) == 1
+    for producer in (
+        "tests/integration/test_synthetic_research_chain_postgres.py",
+        "tests/integration/test_certified_regime_postgres.py",
+        "tests/unit/test_regime_hypotheses.py",
+    ):
+        assert runtime.count(producer) == 1
+    for preview_option in (
+        "--regime-directory",
+        "--holdout-directory",
+        "--ranking-directory",
+        "--postgres-major",
+    ):
+        assert runtime.count(preview_option) == 1
+
+
+def test_runtime_binds_every_producer_to_the_atomic_preview(
+    tmp_path: Path, monkeypatch
+) -> None:
+    runtime_path = ROOT / "deploy/synthetic_research/runtime.py"
+    specification = importlib.util.spec_from_file_location(
+        "synthetic_research_runtime_under_test", runtime_path
+    )
+    assert specification and specification.loader
+    runtime = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(runtime)
+
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        if "pytest" in command:
+            metrics = tmp_path / "metrics"
+            metrics.mkdir()
+            (metrics / "case.json").write_text("{}\n", encoding="utf-8")
+        if "hope.api.synthetic_preview" in command:
+            preview = tmp_path / "preview"
+            preview.mkdir()
+            (preview / "evidence.json").write_text(
+                json.dumps({"receipts": {"case.json": "{}"}}) + "\n",
+                encoding="utf-8",
+            )
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+    result = runtime.run_research(
+        SimpleNamespace(repo=ROOT, state=tmp_path / "state"),
+        tmp_path,
+        "postgresql+psycopg://runner@/control",
+        "17",
+        42,
+    )
+
+    pytest_command, pytest_options = calls[0]
+    assert pytest_options["pass_fds"] == (42,)
+    assert pytest_options["timeout"] == 210
+    assert pytest_command[-3:] == [
+        "tests/integration/test_synthetic_research_chain_postgres.py",
+        "tests/integration/test_certified_regime_postgres.py",
+        "tests/unit/test_regime_hypotheses.py",
+    ]
+    environment = pytest_options["env"]
+    for name, directory in (
+        ("HOPE_SYNTHETIC_RECEIPT_DIR", "receipts"),
+        ("HOPE_SYNTHETIC_REGIME_RECEIPT_DIR", "regimes"),
+        ("HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR", "holdouts"),
+        ("HOPE_SYNTHETIC_RANKING_RECEIPT_DIR", "rankings"),
+    ):
+        assert environment[name] == str(tmp_path / directory)
+        assert (tmp_path / directory).is_dir()
+
+    preview_command = calls[2][0]
+    assert preview_command[-8:] == [
+        "--regime-directory",
+        str(tmp_path / "regimes"),
+        "--holdout-directory",
+        str(tmp_path / "holdouts"),
+        "--ranking-directory",
+        str(tmp_path / "rankings"),
+        "--postgres-major",
+        "17",
+    ]
+    evidence, postgres, metrics = result
+    assert json.loads(evidence)["receipts"] == {"case.json": "{}"}
+    assert postgres == "17"
+    assert json.loads(metrics)["cases"] == {"case.json": {}}
