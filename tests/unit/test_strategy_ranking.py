@@ -8,12 +8,21 @@ import pytest
 
 from hope.application.experiments.config_hash import canonical_json
 from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
-from hope.application.experiments.strategy_ranking import RegimeRankingPolicy, rank_hypothesis_studies
+from hope.application.experiments.ranking_publication import (
+    ranking_publication_receipt,
+    verify_ranking_publication_receipt,
+)
+from hope.application.experiments.strategy_ranking import (
+    RegimeRankingPolicy,
+    rank_hypothesis_studies,
+)
 from hope.application.experiments.synthetic_hypothesis_study import HypothesisFoldResult, HypothesisStudyResult
 from hope.domain.strategy_family import RESEARCH_CURRENCIES, ResearchMarket, ResearchRegime
 
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
+SOURCE = "1" * 40
+TESTED = "2" * 40
 
 
 def _fold(index, *, result=".01", drawdown=".02", completed=2, pending=0, open_quantity="0", missing=0):
@@ -187,3 +196,84 @@ def test_policy_must_be_predeclared_and_canonical():
         rank_hypothesis_studies(policy, (first, second), expected_policy_sha256="0" * 64)
     with pytest.raises(ValueError, match="STUDY_INVENTORY_INVALID"):
         replace(policy, expected_study_sha256s=tuple(reversed(policy.expected_study_sha256s)))
+
+
+def test_ranking_publication_binds_canonical_policy_result_and_exact_commits():
+    first = _study("a")
+    second = _study("b", returns=(".02", ".03"))
+    policy = _policy(first, second)
+    result = rank_hypothesis_studies(
+        policy, (first, second), expected_policy_sha256=policy.digest,
+    )
+
+    receipt = ranking_publication_receipt(
+        policy, result, source_commit=SOURCE, tested_commit=TESTED,
+    )
+    verified = verify_ranking_publication_receipt(
+        receipt, source_commit=SOURCE, tested_commit=TESTED,
+    )
+
+    assert sha256(result.evidence_json.encode()).hexdigest() == result.evidence_sha256
+    assert verified == json.loads(result.evidence_json)
+    assert verified["research_only"] is True
+    assert not ({"paper_enabled", "live_enabled", "execution_authorized"} & set(verified))
+
+
+def test_ranking_publication_refuses_mutated_result_object_and_commit_aliases():
+    first, second = _study("a"), _study("b")
+    policy = _policy(first, second)
+    result = rank_hypothesis_studies(
+        policy, (first, second), expected_policy_sha256=policy.digest,
+    )
+    with pytest.raises(ValueError, match="BINDING_INVALID"):
+        ranking_publication_receipt(
+            policy, replace(result, evidence_json=result.evidence_json + " "),
+            source_commit=SOURCE, tested_commit=TESTED,
+        )
+    with pytest.raises(ValueError, match="IDENTITY_INVALID"):
+        ranking_publication_receipt(
+            policy, result, source_commit="A" * 40, tested_commit=TESTED,
+        )
+    receipt = ranking_publication_receipt(
+        policy, result, source_commit=SOURCE, tested_commit=TESTED,
+    )
+    with pytest.raises(ValueError, match="BINDING_INVALID"):
+        verify_ranking_publication_receipt(
+            receipt + "\n", source_commit=SOURCE, tested_commit=TESTED,
+        )
+
+
+def _reverse_published_candidates(data):
+    data["candidates"].reverse()
+    for rank, row in enumerate(data["candidates"], start=1):
+        row["rank"] = rank
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda data: data.update({"paper_enabled": False}), "BINDING_INVALID"),
+        (lambda data: data["candidates"][0].update({"rank": 2}), "CANDIDATE_INVALID"),
+        (lambda data: data["candidates"][0].update({"maximum_drawdown": "2"}), "CANDIDATE_INVALID"),
+        (lambda data: data["candidates"][0].update({"hypothesis": "RSI2_REVERSAL"}), "CANDIDATE_INVALID"),
+        (_reverse_published_candidates, "ORDER_INVALID"),
+    ],
+)
+def test_ranking_publication_refuses_semantic_tampering_even_with_rehashed_result(change, reason):
+    first, second = _study("a"), _study("b")
+    policy = _policy(first, second)
+    result = rank_hypothesis_studies(
+        policy, (first, second), expected_policy_sha256=policy.digest,
+    )
+    receipt = json.loads(ranking_publication_receipt(
+        policy, result, source_commit=SOURCE, tested_commit=TESTED,
+    ))
+    result_data = json.loads(receipt["result"])
+    change(result_data)
+    receipt["result"] = canonical_json(result_data)
+    receipt["result_sha256"] = sha256(receipt["result"].encode()).hexdigest()
+
+    with pytest.raises(ValueError, match=reason):
+        verify_ranking_publication_receipt(
+            canonical_json(receipt), source_commit=SOURCE, tested_commit=TESTED,
+        )
