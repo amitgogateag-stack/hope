@@ -107,6 +107,23 @@ def test_preview_refuses_missing_or_cross_scoped_rankings_before_output(tmp_path
         )
     assert not (tmp_path / "crossed-output").exists()
 
+
+def test_preview_refuses_oversized_ranking_receipt_before_output(tmp_path):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    rankings = tmp_path / "rankings"
+    _rankings(rankings)
+    path = rankings / "SYNTHETIC_RANKING_INDIA_BULL_TREND.json"
+    path.write_bytes(path.read_bytes() + b" " * 32769)
+    with pytest.raises(ValueError, match="RANKING_RECEIPT_TOO_LARGE"):
+        build_preview(
+            original, tmp_path / "oversized", source=SOURCE, tested=TESTED,
+            ranking_directory=rankings,
+        )
+    assert not (tmp_path / "oversized").exists()
+
 def test_preview_binds_both_regime_receipts_without_rewriting_base_bundle(tmp_path):
     original = tmp_path / "receipts"
     original.mkdir()

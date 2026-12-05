@@ -121,8 +121,8 @@ def _ranking_evidence(directory: Path, *, source: str, tested: str) -> dict:
     evidence: dict[str, dict] = {market: {} for market in markets}
     for (market, regime), name in filenames.items():
         with (directory / name).open("rb") as stream:
-            raw = stream.read(262145)
-        if len(raw) > 262144:
+            raw = stream.read(32769)
+        if len(raw) > 32768:
             raise ValueError("RANKING_RECEIPT_TOO_LARGE")
         try:
             receipt = raw.decode("utf-8")
@@ -186,6 +186,8 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str,
     payload = (
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()
+    if len(payload) > 650000:
+        raise ValueError("PREVIEW_EVIDENCE_TOO_LARGE")
     digest = hashlib.sha256(payload).hexdigest()
     output.mkdir(parents=True, exist_ok=False)
     (output / "evidence.json").write_bytes(payload)

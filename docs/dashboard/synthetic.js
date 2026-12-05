@@ -144,7 +144,7 @@ const SyntheticPreview = (() => {
       for(const regime of regimes){
         const bound=evidence[market][regime];
         keys(bound,['receipt','sha256'],'RANKING_RECEIPT_INVALID');
-        require(typeof bound.receipt==='string'&&bytes(bound.receipt).length<=262144&&
+        require(typeof bound.receipt==='string'&&bytes(bound.receipt).length<=32768&&
           await hash(bytes(bound.receipt))===bound.sha256,'RANKING_RECEIPT_HASH_MISMATCH');
         const receipt=JSON.parse(bound.receipt);
         keys(receipt,['policy','policy_sha256','research_only','result','result_sha256','schema','source_commit','studies','tested_commit'],'RANKING_RECEIPT_FIELDS_INVALID');
