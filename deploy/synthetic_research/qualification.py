@@ -22,6 +22,39 @@ from database_lifecycle import DatabaseLifecycle
 URL = "postgresql+psycopg://hope_synth_next_runner@/hope_research_fixture_control?host=/run/postgresql"
 REPO = Path("/candidate/repo")
 OVERLAY = Path("/candidate/overlay")
+MARKETS = {"INDIA", "USA"}
+REGIMES = {"BULL_TREND", "BEAR_TREND", "SIDEWAYS", "RECOVERY"}
+HYPOTHESES = {
+    "BREAKOUT",
+    "DEFENSIVE_RELATIVE_STRENGTH",
+    "RSI2_REVERSAL",
+    "RELATIVE_STRENGTH_RECOVERY",
+}
+
+
+def assert_complete_research_evidence(publication):
+    """Require the served runtime to bind every qualified research matrix."""
+    evidence = json.loads(publication["evidence"])
+    assert set(evidence) == {
+        "schema", "manifest", "receipts", "regime_evidence",
+        "holdout_evidence", "ranking_evidence",
+    }
+    assert evidence["schema"] == "hope.synthetic-preview.v1"
+    assert set(evidence["regime_evidence"]) == MARKETS
+    assert set(evidence["holdout_evidence"]) == MARKETS
+    assert set(evidence["ranking_evidence"]) == MARKETS
+    for market in MARKETS:
+        assert set(evidence["regime_evidence"][market]) == {"sha256", "receipt"}
+        assert set(evidence["holdout_evidence"][market]) == HYPOTHESES
+        assert set(evidence["ranking_evidence"][market]) == REGIMES
+        assert all(
+            set(bound) == {"source_commit", "tested_commit", "evidence", "sha256"}
+            for bound in evidence["holdout_evidence"][market].values()
+        )
+        assert all(
+            set(bound) == {"sha256", "receipt"}
+            for bound in evidence["ranking_evidence"][market].values()
+        )
 
 
 def databases(connection):
@@ -45,8 +78,13 @@ def main():
             assert runtime.refresh(args) == 0
             good = runtime.read_publication(state / "current.json")
             assert good["state"] == "CURRENT" and databases(control) == baseline
+            assert_complete_research_evidence(good)
             assert runtime.refresh(args) == 0
-        print("PASS six real scenarios, validated publication and same-slot refusal", flush=True)
+        print(
+            "PASS six real scenarios, complete regime/holdout/ranking matrices, "
+            "validated publication and same-slot refusal",
+            flush=True,
+        )
 
         def assert_last_good():
             found = runtime.read_publication(state / "current.json")
@@ -210,9 +248,11 @@ def main():
              "--pg-port", "5432", "--local-fixture"],
             check=True,
         )
-        assert runtime.read_publication(isolated_state / "current.json")["state"] == "CURRENT"
+        isolated = runtime.read_publication(isolated_state / "current.json")
+        assert isolated["state"] == "CURRENT"
+        assert_complete_research_evidence(isolated)
         assert databases(control) == baseline
-        print("PASS isolated Python service entry point", flush=True)
+        print("PASS isolated Python service entry point with complete research evidence", flush=True)
 
 
 if __name__ == "__main__":
