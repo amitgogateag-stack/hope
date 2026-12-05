@@ -25,6 +25,8 @@ param(
     [ValidateRange(60, 900)]
     [int] $MaximumPublicationAgeSeconds = 390,
 
+    [ValidateLength(1, 128)]
+    [ValidatePattern('^[A-Za-z0-9_+=,.@-]+$')]
     [string] $Profile,
     [switch] $CheckOnly,
     [switch] $NoBrowser

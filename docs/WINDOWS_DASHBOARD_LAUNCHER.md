@@ -28,7 +28,9 @@ PowerShell -File .\tools\windows\Start-HopeDashboard.ps1 `
 Use `-Profile <aws-profile>` when the approved AWS session is profile-scoped,
 `-LocalPort <port>` when 18795 is already occupied, or `-NoBrowser` to print
 the local URL without opening it. Keep the PowerShell window open while using
-the dashboard. Closing it terminates the local SSM process.
+the dashboard. Closing it terminates the local SSM process. Profile names must
+be a single 1-128 character token using only letters, digits, `_+=,.@-`;
+whitespace and option-shaped values fail before the AWS CLI is invoked.
 
 Tunnel mode requires the exact lowercase SHA-256 of the approved served index
 bytes. Before opening a browser the launcher requires HTTP 200, refuses

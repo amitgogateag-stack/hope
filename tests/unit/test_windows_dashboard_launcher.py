@@ -34,6 +34,13 @@ def test_launcher_verifies_identity_and_exact_online_ssm_target():
     assert "CHECK_ONLY_OK" in value
 
 
+def test_launcher_restricts_profile_to_one_conservative_cli_token():
+    value = source()
+
+    assert "[ValidateLength(1, 128)]" in value
+    assert "^[A-Za-z0-9_+=,.@-]+$" in value
+
+
 def test_launcher_uses_loopback_only_port_forwarding():
     value = source()
 

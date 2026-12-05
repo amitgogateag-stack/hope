@@ -1,5 +1,19 @@
 $ErrorActionPreference = 'Stop'
 $launcher = (Resolve-Path "$PSScriptRoot/../../tools/windows/Start-HopeDashboard.ps1").Path
+
+$unsafeProfileRejected = $false
+try {
+    & $launcher -InstanceId i-12345678 `
+        -Profile 'operator --region us-east-1' -CheckOnly
+}
+catch [System.Management.Automation.ParameterBindingValidationException] {
+    Write-Host 'PASS unsafe profile argument'
+    $unsafeProfileRejected = $true
+}
+if (-not $unsafeProfileRejected) {
+    throw 'unsafe profile argument unexpectedly passed parameter validation.'
+}
+
 . $launcher -InstanceId i-12345678
 
 $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
