@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 from itertools import pairwise
 from re import fullmatch
@@ -16,6 +17,7 @@ from hope.application.experiments.config_hash import canonical_json, configurati
 from hope.application.experiments.market_regime import RegimeDecision, _utc
 from hope.application.experiments.regime_hypotheses import HYPOTHESES, HypothesisPlan, evaluate_regime_hypothesis
 from hope.application.market_data.calendar import MarketSessionCalendar
+from hope.application.market_data.session_vwap import session_volume_profile, session_vwap
 from hope.domain.execution.models import OrderSide
 from hope.domain.execution.simulator import CostModel
 from hope.domain.market_data.models import MarketBar
@@ -28,6 +30,17 @@ class HypothesisFold:
     warmup_start: datetime
     test_start: datetime
     test_end: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SessionVolumeEntryFilter:
+    bucket_width: Decimal
+    maximum_vwap_extension: Decimal
+
+    def __post_init__(self) -> None:
+        if (not self.bucket_width.is_finite() or self.bucket_width <= 0
+                or not self.maximum_vwap_extension.is_finite() or self.maximum_vwap_extension < 0):
+            raise ValueError("HYPOTHESIS_STUDY_VOLUME_FILTER_INVALID")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +57,7 @@ class HypothesisStudyPlan:
     minimum_completed_trades: int
     risk_policy_sha256: str
     calendar: MarketSessionCalendar
+    volume_entry_filter: SessionVolumeEntryFilter | None = None
 
     def __post_init__(self) -> None:
         frozen = _utc(self.config_frozen_at)
@@ -75,6 +89,10 @@ class HypothesisStudyPlan:
             "minimum_hold": str(self.minimum_hold), "expected_interval": str(self.expected_interval),
             "minimum_completed_trades": self.minimum_completed_trades, "risk_policy_sha256": self.risk_policy_sha256,
             "sessions": [[start.isoformat(), end.isoformat()] for start, end in self.calendar.sessions],
+            **({"volume_entry_filter": {
+                "bucket_width": str(self.volume_entry_filter.bucket_width),
+                "maximum_vwap_extension": str(self.volume_entry_filter.maximum_vwap_extension),
+            }} if self.volume_entry_filter is not None else {}),
         })
 
 
@@ -108,6 +126,38 @@ class HypothesisStudyResult:
     folds: tuple[HypothesisFoldResult, ...]
     sample_sufficient: bool
     evidence_json: str = field(repr=False)
+
+
+def _volume_entry_evidence(
+    policy: SessionVolumeEntryFilter,
+    bars: tuple[MarketBar, ...],
+    clock: datetime,
+    calendar: MarketSessionCalendar,
+    interval: timedelta,
+) -> tuple[str, dict[str, str] | None]:
+    for start, end in calendar.sessions:
+        if start <= clock < end:
+            break
+    else:
+        return "VOLUME_FILTER_UNAVAILABLE", None
+    options = dict(session_open=start, session_close=end, as_of=clock,
+                   interval=interval, max_staleness=interval)
+    try:
+        vwap = session_vwap(bars, **options)
+        profile = session_volume_profile(bars, bucket_width=policy.bucket_width, **options)
+    except ValueError:
+        return "VOLUME_FILTER_UNAVAILABLE", None
+    if vwap.estimated_vwap is None or profile.point_of_control is None:
+        return "VOLUME_FILTER_UNAVAILABLE", None
+
+    opened = vwap.latest_bar_close - interval
+    close = next(bar.close for bar in bars if _utc(bar.event_time) == opened)
+    reference = Fraction(vwap.estimated_vwap)
+    within_vwap = reference <= Fraction(close) <= reference * (1 + Fraction(policy.maximum_vwap_extension))
+    above_control = Fraction(close) >= profile.point_of_control * Fraction(policy.bucket_width)
+    evidence = {"latest_bar_close": vwap.latest_bar_close.isoformat(), "close": str(close),
+                "estimated_vwap": str(vwap.estimated_vwap), "point_of_control": str(profile.point_of_control)}
+    return ("VOLUME_FILTER_MATCHED" if within_vwap and above_control else "VOLUME_FILTER_REJECTED"), evidence
 
 
 def run_synthetic_hypothesis_study(
@@ -170,8 +220,20 @@ def run_synthetic_hypothesis_study(
                               "input_sha256": None})
                 return None
             signal = evaluate_regime_hypothesis(plan.hypothesis, context, decision, expected_plan_sha256=plan.hypothesis.digest)
+            entry = signal.backtest_signal
+            policy = plan.volume_entry_filter
+            if entry is not None and policy is not None:
+                reason, features = _volume_entry_evidence(policy, selected, clock, plan.calendar, plan.expected_interval)
+                digest = configuration_hash({"study": plan.digest, "signal": signal.input_sha256,
+                                             "features": features, "reason": reason})
+                trace.append({"at": clock.isoformat(), "reason": reason, "input_sha256": digest,
+                              "volume_features": features})
+                if reason != "VOLUME_FILTER_MATCHED":
+                    return None
+                return entry.model_copy(update={"inputs_hash": digest,
+                                                "signal_id": uuid5(NAMESPACE_URL, f"hope:volume-entry:{digest}")})
             trace.append({"at": clock.isoformat(), "reason": signal.reason, "input_sha256": signal.input_sha256})
-            return signal.backtest_signal
+            return entry
 
         simulation = DeterministicBacktest(
             plan.initial_cash, plan.costs, execution_latency=plan.entry_latency,
