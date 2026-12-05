@@ -9,7 +9,7 @@ import json
 from itertools import pairwise
 from re import fullmatch
 
-from hope.application.experiments.config_hash import configuration_hash
+from hope.application.experiments.config_hash import canonical_json
 from hope.application.experiments.market_regime import _utc
 from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
 from hope.application.experiments.synthetic_hypothesis_study import (
@@ -43,8 +43,8 @@ class RegimeRankingPolicy:
             raise ValueError("REGIME_RANKING_SAMPLE_POLICY_INVALID")
 
     @property
-    def digest(self) -> str:
-        return configuration_hash({
+    def evidence_json(self) -> str:
+        return canonical_json({
             "schema": "hope.research.regime-ranking-policy.v1",
             "market": self.market.value,
             "regime": self.regime.value,
@@ -53,6 +53,10 @@ class RegimeRankingPolicy:
             "minimum_folds": self.minimum_folds,
             "minimum_completed_trades": self.minimum_completed_trades,
         })
+
+    @property
+    def digest(self) -> str:
+        return sha256(self.evidence_json.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +89,43 @@ class RankedRegimeCandidate:
 class RegimeRankingResult:
     policy_sha256: str
     evidence_sha256: str
+    evidence_json: str
     market: ResearchMarket
     regime: ResearchRegime
     currency: str
     candidates: tuple[RankedRegimeCandidate, ...]
     research_only: bool = True
+
+
+def _result_payload(
+    policy_sha256: str,
+    market: ResearchMarket,
+    regime: ResearchRegime,
+    currency: str,
+    candidates: tuple[RankedRegimeCandidate, ...],
+) -> dict[str, object]:
+    return {
+        "schema": "hope.research.regime-ranking-result.v1",
+        "policy_sha256": policy_sha256,
+        "market": market.value,
+        "regime": regime.value,
+        "currency": currency,
+        "research_only": True,
+        "candidates": [
+            {
+                "rank": row.rank,
+                "study_sha256": row.study_sha256,
+                "evidence_sha256": row.evidence_sha256,
+                "hypothesis": row.hypothesis.value,
+                "strategy_family": row.strategy_family,
+                "worst_fold_return": str(row.worst_fold_return),
+                "total_return": str(row.total_return),
+                "maximum_drawdown": str(row.maximum_drawdown),
+                "completed_trades": row.completed_trades,
+            }
+            for row in candidates
+        ],
+    }
 
 
 def _strict_object(value: str) -> dict[str, object]:
@@ -233,29 +269,11 @@ def rank_hypothesis_studies(
         )
         for index, (candidate, worst, total, drawdown, completed) in enumerate(ordered, start=1)
     )
-    result_evidence = configuration_hash({
-        "schema": "hope.research.regime-ranking-result.v1",
-        "policy_sha256": policy.digest,
-        "market": policy.market.value,
-        "regime": policy.regime.value,
-        "currency": policy.currency,
-        "research_only": True,
-        "candidates": [
-            {
-                "rank": row.rank,
-                "study_sha256": row.study_sha256,
-                "evidence_sha256": row.evidence_sha256,
-                "hypothesis": row.hypothesis.value,
-                "strategy_family": row.strategy_family,
-                "worst_fold_return": str(row.worst_fold_return),
-                "total_return": str(row.total_return),
-                "maximum_drawdown": str(row.maximum_drawdown),
-                "completed_trades": row.completed_trades,
-            }
-            for row in ranked
-        ],
-    })
+    result_json = canonical_json(_result_payload(
+        policy.digest, policy.market, policy.regime, policy.currency, ranked,
+    ))
+    result_evidence = sha256(result_json.encode("utf-8")).hexdigest()
     return RegimeRankingResult(
-        policy.digest, result_evidence, policy.market, policy.regime,
+        policy.digest, result_evidence, result_json, policy.market, policy.regime,
         policy.currency, ranked,
     )
