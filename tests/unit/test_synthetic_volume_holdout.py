@@ -37,10 +37,26 @@ def risk(signal):
 
 
 @pytest.mark.parametrize("market", list(ResearchMarket))
-def test_paired_volume_filter_walk_forward_and_cost_stress(market):
-    instrument, _ = holdout_instruments(market)
-    hypothesis = HypothesisPlan(ResearchHypothesis.BREAKOUT, market, instrument, None, CONFIG,
-                                3, 60, D(".5"), D(".02"), D(".5"))
+@pytest.mark.parametrize(("hypothesis_kind", "regime", "threshold", "prices", "benchmark_prices"), [
+    (ResearchHypothesis.BREAKOUT, ResearchRegime.BULL_TREND, ".02",
+     (100, 103, 110, 115, 116, 117, 100, 120, 135, 140, 141, 130), ()),
+    (ResearchHypothesis.DEFENSIVE_RELATIVE_STRENGTH, ResearchRegime.BEAR_TREND, ".03",
+     (100, 103, 101, 105, 106, 107, 100, 120, 121, 125, 126, 118),
+     (100, 99, 70, 69, 68, 67, 100, 99, 70, 69, 68, 67)),
+    (ResearchHypothesis.RSI2_REVERSAL, ResearchRegime.SIDEWAYS, "20",
+     (100, 103, 80, 85, 86, 87, 100, 120, 20, 25, 26, 24), ()),
+    (ResearchHypothesis.RELATIVE_STRENGTH_RECOVERY, ResearchRegime.RECOVERY, ".02",
+     (100, 103, 110, 115, 116, 117, 100, 120, 135, 140, 141, 130),
+     (100, 99, 102, 103, 104, 105, 100, 99, 102, 103, 104, 105)),
+])
+def test_paired_volume_filter_walk_forward_and_cost_stress(
+    market, hypothesis_kind, regime, threshold, prices, benchmark_prices,
+):
+    instrument, benchmark = holdout_instruments(market)
+    hypothesis = HypothesisPlan(
+        hypothesis_kind, market, instrument, benchmark if benchmark_prices else None,
+        CONFIG, 3, 60, D(".5"), D(threshold), D(".5"),
+    )
     folds = tuple(HypothesisFold(NOW + start * MINUTE, NOW + (start + 2) * MINUTE,
                                 NOW + (start + 6) * MINUTE) for start in (0, 6))
     study = HypothesisStudyPlan(
@@ -48,10 +64,9 @@ def test_paired_volume_filter_walk_forward_and_cost_stress(market):
         D(".1"), timedelta(0), MINUTE, MINUTE, 3, "c" * 64,
         MarketSessionCalendar(tuple((fold.warmup_start, fold.test_end) for fold in folds)),
     )
-    prices = (100, 103, 110, 115, 116, 117, 100, 120, 135, 140, 141, 130)
-    bars = bars_for(instrument, prices)
+    bars = bars_for(instrument, prices) + bars_for(benchmark, benchmark_prices)
     policy = SessionVolumeEntryFilter(D(5), D(".05"))
-    regimes = tuple(replace(decision(market, ResearchRegime.BULL_TREND), as_of=fold.test_start,
+    regimes = tuple(replace(decision(market, regime), as_of=fold.test_start,
                            latest_session_end=fold.test_start, fresh_until=fold.test_start + MINUTE)
                     for fold in folds)
     costs = (study.costs, CostModel("stressed", D(".02"), D(200)))
