@@ -45,6 +45,7 @@ def main():
     parser.add_argument("--chrome", help="Path to Chrome or Chromium. Defaults to browser discovery.")
     parser.add_argument("--postgres-major", type=int, choices=(16, 17), default=16)
     parser.add_argument("--require-holdouts", action="store_true")
+    parser.add_argument("--require-rankings", action="store_true")
     args = parser.parse_args()
     try:
         browser = browser_executable(args.chrome)
@@ -109,6 +110,25 @@ def main():
                 assert f"{market} · {name} · {expected_hypotheses[name]} · INSUFFICIENT SAMPLE" in dom
             assert re.search(fr"net -[^\s]+ {currency} · commissions", dom)
         assert "gross profit factor UNAVAILABLE" in dom
+    if args.require_rankings:
+        assert set(evidence["ranking_evidence"]) == {"INDIA", "USA"}
+        expected_regimes = {"BULL_TREND", "BEAR_TREND", "SIDEWAYS", "RECOVERY"}
+        for market, currency in (("INDIA", "INR"), ("USA", "USD")):
+            receipts = evidence["ranking_evidence"][market]
+            assert set(receipts) == expected_regimes
+            for regime, bound in receipts.items():
+                assert digest(bound["receipt"].encode()) == bound["sha256"]
+                receipt = json.loads(bound["receipt"])
+                assert receipt["source_commit"] == args.source and receipt["tested_commit"] == tested
+                assert receipt["research_only"] is True
+                result = json.loads(receipt["result"])
+                assert result["market"] == market and result["regime"] == regime
+                assert result["currency"] == currency and result["research_only"] is True
+                assert len(result["candidates"]) >= 2
+                assert f"{market} · {regime} · {currency} · RESEARCH_ONLY" in dom
+        assert "RESEARCH_ONLY · VERIFIED_COMPARABLE_CANDIDATES" in dom
+        assert "Digest-verified ranking publications 8" in dom
+        assert "No execution authority, PAPER authority or LIVE authority is published." in dom
     proof = {
         "scope": "STANDARD_SYNTHETIC_STATIC_PREVIEW_IN_LOCAL_CHROME",
         "source": args.source, "tested": tested, "postgres_major": args.postgres_major,
@@ -119,6 +139,8 @@ def main():
     }
     if args.require_holdouts:
         proof["verified"].append("SEPARATE_MARKET_HOLDOUTS_WITH_SAMPLE_AND_COST_LABELS")
+    if args.require_rankings:
+        proof["verified"].append("EIGHT_RESEARCH_ONLY_RANKING_RECEIPTS_WITHOUT_EXECUTION_AUTHORITY")
     text = json.dumps(proof, sort_keys=True, separators=(",", ":")) + "\n"
     (output / "standard-chrome-verification.json").write_text(text, encoding="utf-8")
     print(text, end="")

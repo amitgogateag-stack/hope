@@ -133,9 +133,11 @@ jobs:
           HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
           HOPE_SYNTHETIC_REGIME_RECEIPT_DIR: artifacts/synthetic-regime
           HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR: artifacts/synthetic-holdout
+          HOPE_SYNTHETIC_RANKING_RECEIPT_DIR: artifacts/synthetic-ranking
         run: |
           mkdir -p "$HOPE_SYNTHETIC_REGIME_RECEIPT_DIR"
           mkdir -p "$HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR"
+          mkdir -p "$HOPE_SYNTHETIC_RANKING_RECEIPT_DIR"
           pytest --cov=hope --cov-report=term-missing --cov-fail-under=89
       - name: Preserve synthetic regime research receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -153,12 +155,20 @@ jobs:
           --tested "$HOPE_TESTED_COMMIT"
           --regime-directory artifacts/synthetic-regime
           --holdout-directory artifacts/synthetic-holdout
+          --ranking-directory artifacts/synthetic-ranking
           --postgres-major "${{ matrix.postgres.major }}"
       - name: Preserve synthetic strategy holdout receipts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: SYNTHETIC-LAB-holdout-research-pg${{ matrix.postgres.major }}
           path: artifacts/synthetic-holdout/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve synthetic strategy ranking receipts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SYNTHETIC-LAB-ranking-research-pg${{ matrix.postgres.major }}
+          path: artifacts/synthetic-ranking/*.json
           if-no-files-found: error
           retention-days: 7
       - name: Preserve static preview (not continuously updating market data)
