@@ -288,6 +288,7 @@ def test_inventory_correlates_only_proven_idle_owned_orphans():
     assert result["temporary_name_count"] == 5
     assert result["confirmed_orphans"] == [proven]
     assert result["connected_temporary_names"] == [active]
+    assert result["control_database_connections"] == 0
     assert result["name_correlated_orphan_candidates"] == [legacy]
     assert result["orphan_oid_mismatches"] == [replaced]
     assert result["unclassified_temporary_names"] == [active, unknown, legacy, replaced]
@@ -447,6 +448,7 @@ def acceptable_runtime():
         "inventory_identity_matches_baseline": True,
         "inventory_row_count": 1,
         "control_database_count": 1,
+        "control_database_connections": 0,
         "temporary_name_count": 0,
         "confirmed_orphans": [],
         "name_correlated_orphan_candidates": [],
@@ -483,6 +485,8 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
          "no_orphan_candidates"),
         (lambda value: value.update(inventory_identity_matches_baseline=False),
          "inventory_identity_unchanged"),
+        (lambda value: value.update(control_database_connections=1),
+         "control_database_quiescent"),
         (lambda value: value["timer"].update(UnitFileState="disabled"),
          "timer_active_waiting_enabled"),
     ],
@@ -496,6 +500,25 @@ def test_runtime_acceptance_fails_closed_on_observation_gap(mutate, failed):
     assert result["status"] == "FAIL_CLOSED"
     assert failed in result["failed_checks"]
     assert result["authorizes_paper"] is result["authorizes_live"] is False
+
+
+def test_control_database_session_cannot_pass_clean_runtime_acceptance():
+    report = acceptable_runtime()
+    inventory = inventory_status([
+        database(
+            "hope_research_fixture_control",
+            owner="hope_synth_next_dbo",
+            oid=16386,
+            connections=1,
+        )
+    ], {})
+    report.update(inventory, inventory_identity_matches_baseline=True)
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert result["checks"]["clean_single_control_database"] is True
+    assert result["checks"]["control_database_quiescent"] is False
 
 
 def test_runtime_acceptance_rejects_missing_or_malformed_evidence():
