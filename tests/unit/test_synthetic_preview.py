@@ -7,6 +7,31 @@ from test_synthetic_receipt_bundle import SOURCE, TESTED, _bundle
 
 from hope.api.synthetic_preview import build_preview
 from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
+from hope.application.experiments.ranking_publication import ranking_publication_receipt
+from hope.application.experiments.strategy_ranking import rank_hypothesis_studies
+from hope.domain.strategy_family import ResearchMarket, ResearchRegime
+from test_strategy_ranking import _policy, _study
+
+
+def _rankings(directory, *, crossed_scope=False):
+    directory.mkdir()
+    hypothesis_by_regime = {regime: hypothesis for hypothesis, (regime, _) in HYPOTHESES.items()}
+    for market in ResearchMarket:
+        for regime in ResearchRegime:
+            actual_market = ResearchMarket.USA if crossed_scope and market is ResearchMarket.INDIA and regime is ResearchRegime.BULL_TREND else market
+            hypothesis = hypothesis_by_regime[regime]
+            studies = (
+                _study("a", market=actual_market, hypothesis=hypothesis),
+                _study("b", market=actual_market, hypothesis=hypothesis, returns=(".02", ".03")),
+            )
+            policy = _policy(*studies, market=actual_market, regime=regime)
+            result = rank_hypothesis_studies(
+                policy, studies, expected_policy_sha256=policy.digest,
+            )
+            receipt = ranking_publication_receipt(
+                policy, result, studies, source_commit=SOURCE, tested_commit=TESTED,
+            )
+            (directory / f"SYNTHETIC_RANKING_{market.value}_{regime.value}.json").write_text(receipt)
 
 
 def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_path):
@@ -31,6 +56,56 @@ def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_pat
     with pytest.raises(ValueError, match="CI_MANIFEST_MISMATCH"):
         build_preview(original, tmp_path / "bad", source=SOURCE, tested=TESTED)
     assert not (tmp_path / "bad").exists()
+
+
+def test_preview_publishes_only_complete_verified_research_ranking_matrix(tmp_path):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    rankings = tmp_path / "rankings"
+    _rankings(rankings)
+
+    build_preview(
+        original, tmp_path / "preview", source=SOURCE, tested=TESTED,
+        ranking_directory=rankings,
+    )
+    evidence = json.loads((tmp_path / "preview/evidence.json").read_bytes())
+    assert set(evidence["ranking_evidence"]) == {"INDIA", "USA"}
+    for market in ResearchMarket:
+        assert set(evidence["ranking_evidence"][market.value]) == {
+            item.value for item in ResearchRegime
+        }
+        for regime in ResearchRegime:
+            raw = (rankings / f"SYNTHETIC_RANKING_{market.value}_{regime.value}.json").read_bytes()
+            assert evidence["ranking_evidence"][market.value][regime.value] == {
+                "receipt": raw.decode(), "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+
+
+def test_preview_refuses_missing_or_cross_scoped_rankings_before_output(tmp_path):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    rankings = tmp_path / "rankings"
+    _rankings(rankings)
+    (rankings / "SYNTHETIC_RANKING_USA_RECOVERY.json").unlink()
+    with pytest.raises(ValueError, match="RANKING_RECEIPT_SET_MISMATCH"):
+        build_preview(
+            original, tmp_path / "missing", source=SOURCE, tested=TESTED,
+            ranking_directory=rankings,
+        )
+    assert not (tmp_path / "missing").exists()
+
+    crossed = tmp_path / "crossed"
+    _rankings(crossed, crossed_scope=True)
+    with pytest.raises(ValueError, match="RANKING_RECEIPT_SCOPE_MISMATCH"):
+        build_preview(
+            original, tmp_path / "crossed-output", source=SOURCE, tested=TESTED,
+            ranking_directory=crossed,
+        )
+    assert not (tmp_path / "crossed-output").exists()
 
 def test_preview_binds_both_regime_receipts_without_rewriting_base_bundle(tmp_path):
     original = tmp_path / "receipts"

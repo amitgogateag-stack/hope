@@ -13,6 +13,8 @@ from pathlib import Path
 from hope.api.dashboard_regimes import verified_synthetic_regimes
 from hope.api.snapshot_contract import strict_json
 from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
+from hope.application.experiments.ranking_publication import verify_ranking_publication_receipt
+from hope.domain.strategy_family import ResearchRegime
 
 
 def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_major: int) -> dict:
@@ -107,9 +109,42 @@ def _verify_missing_regime_windows(folds: object) -> None:
                 raise ValueError("HOLDOUT_MISSING_REGIME_INVALID")
 
 
+def _ranking_evidence(directory: Path, *, source: str, tested: str) -> dict:
+    markets = ("INDIA", "USA")
+    regimes = tuple(item.value for item in ResearchRegime)
+    filenames = {
+        (market, regime): f"SYNTHETIC_RANKING_{market}_{regime}.json"
+        for market in markets for regime in regimes
+    }
+    if {path.name for path in directory.iterdir()} != set(filenames.values()):
+        raise ValueError("RANKING_RECEIPT_SET_MISMATCH")
+    evidence: dict[str, dict] = {market: {} for market in markets}
+    for (market, regime), name in filenames.items():
+        with (directory / name).open("rb") as stream:
+            raw = stream.read(262145)
+        if len(raw) > 262144:
+            raise ValueError("RANKING_RECEIPT_TOO_LARGE")
+        try:
+            receipt = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ValueError("RANKING_RECEIPT_ENCODING_INVALID") from error
+        result = verify_ranking_publication_receipt(
+            receipt, source_commit=source, tested_commit=tested,
+        )
+        if (result.get("market"), result.get("regime"), result.get("research_only")) != (
+            market, regime, True,
+        ):
+            raise ValueError("RANKING_RECEIPT_SCOPE_MISMATCH")
+        evidence[market][regime] = {
+            "sha256": hashlib.sha256(raw).hexdigest(), "receipt": receipt,
+        }
+    return evidence
+
+
 def build_preview(directory: Path, output: Path, *, source: str, tested: str,
                   regime_directory: Path | None = None, postgres_major: int | None = None,
-                  holdout_directory: Path | None = None) -> dict:
+                  holdout_directory: Path | None = None,
+                  ranking_directory: Path | None = None) -> dict:
     root = Path(__file__).resolve().parents[3]
     verifier = runpy.run_path(str(root / "tests/synthetic_receipt_bundle.py"))
     names = verifier["EXPECTED_RECEIPTS"]
@@ -144,6 +179,10 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str,
         )
     if holdout_directory is not None:
         evidence["holdout_evidence"] = _holdout_evidence(holdout_directory, source=source, tested=tested)
+    if ranking_directory is not None:
+        evidence["ranking_evidence"] = _ranking_evidence(
+            ranking_directory, source=source, tested=tested,
+        )
     payload = (
         json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n"
     ).encode()
@@ -173,6 +212,7 @@ def main() -> None:
     parser.add_argument("--tested", required=True)
     parser.add_argument("--regime-directory", type=Path)
     parser.add_argument("--holdout-directory", type=Path)
+    parser.add_argument("--ranking-directory", type=Path)
     parser.add_argument("--postgres-major", type=int, choices=(16, 17))
     args = parser.parse_args()
     print(
@@ -181,6 +221,7 @@ def main() -> None:
                 args.directory, args.output, source=args.source, tested=args.tested,
                 regime_directory=args.regime_directory, postgres_major=args.postgres_major,
                 holdout_directory=args.holdout_directory,
+                ranking_directory=args.ranking_directory,
             )
         )
     )

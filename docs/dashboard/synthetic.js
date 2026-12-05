@@ -18,7 +18,7 @@ const SyntheticPreview = (() => {
     require(await hash(raw)===expectedHash, 'EVIDENCE_HASH_MISMATCH');
     const data=JSON.parse(new TextDecoder().decode(raw));
     const fields=['manifest','receipts','schema'];
-    for(const field of ['regime_evidence','holdout_evidence']) if(data[field]!==undefined)fields.push(field);
+    for(const field of ['regime_evidence','holdout_evidence','ranking_evidence']) if(data[field]!==undefined)fields.push(field);
     keys(data,fields.sort(),'EVIDENCE_SCHEMA_INVALID');
     require(data.schema==='hope.synthetic-preview.v1', 'SCHEMA_MISMATCH');
     const m=JSON.parse(data.manifest), cases=[];
@@ -122,14 +122,77 @@ const SyntheticPreview = (() => {
       }
     }
     const holdouts=data.holdout_evidence===undefined?[]:await validateHoldouts(data.holdout_evidence,source,m.tested_commit,now);
-    const ranking=rankingReadiness(holdouts);
+    const rankings=data.ranking_evidence===undefined?[]:await validateRankings(data.ranking_evidence,source,m.tested_commit);
+    const ranking=rankingReadiness(holdouts,rankings);
     return {source, tested:m.tested_commit, cases, regimes, holdouts, ranking, latest:Math.max(...cases.map(d=>stamp(d.snapshot.generated_at))), now};
   }
-  function rankingReadiness(holdouts){
+  function rankingReadiness(holdouts,rankings){
     const sufficient=holdouts.filter(study=>study.sample_sufficient).length;
+    if(rankings.length)return {status:'RESEARCH_ONLY',reason:'VERIFIED_COMPARABLE_CANDIDATES',authenticated:holdouts.length,sufficient,published:rankings.length,results:rankings};
     if(!holdouts.length)return {status:'UNAVAILABLE',reason:'HOLDOUT_EVIDENCE_ABSENT',authenticated:0,sufficient:0};
     if(sufficient<holdouts.length)return {status:'UNAVAILABLE',reason:'SAMPLE_INSUFFICIENT',authenticated:holdouts.length,sufficient};
     return {status:'UNAVAILABLE',reason:'COMPARABLE_CANDIDATE_SET_ABSENT',authenticated:holdouts.length,sufficient};
+  }
+  async function validateRankings(evidence,source,tested){
+    const markets=['INDIA','USA'],regimes=['BULL_TREND','BEAR_TREND','SIDEWAYS','RECOVERY'];
+    const hypotheses={BULL_TREND:['BREAKOUT','TIME_SERIES_TREND'],BEAR_TREND:['DEFENSIVE_RELATIVE_STRENGTH','LOW_VOLATILITY_DEFENSIVE'],
+      SIDEWAYS:['RSI2_REVERSAL','SHORT_TERM_REVERSAL'],RECOVERY:['RELATIVE_STRENGTH_RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
+    keys(evidence,markets,'RANKING_MARKETS_INVALID');
+    const results=[];
+    for(const market of markets){
+      keys(evidence[market],[...regimes].sort(),'RANKING_REGIMES_INVALID');
+      for(const regime of regimes){
+        const bound=evidence[market][regime];
+        keys(bound,['receipt','sha256'],'RANKING_RECEIPT_INVALID');
+        require(typeof bound.receipt==='string'&&bytes(bound.receipt).length<=262144&&
+          await hash(bytes(bound.receipt))===bound.sha256,'RANKING_RECEIPT_HASH_MISMATCH');
+        const receipt=JSON.parse(bound.receipt);
+        keys(receipt,['policy','policy_sha256','research_only','result','result_sha256','schema','source_commit','studies','tested_commit'],'RANKING_RECEIPT_FIELDS_INVALID');
+        require(receipt.schema==='hope.research.regime-ranking-receipt.v1'&&receipt.source_commit===source&&
+          receipt.tested_commit===tested&&receipt.research_only===true&&typeof receipt.policy==='string'&&
+          typeof receipt.result==='string'&&Array.isArray(receipt.studies),'RANKING_RECEIPT_IDENTITY_INVALID');
+        require(JSON.stringify(stable(receipt))===bound.receipt&&await hash(bytes(receipt.policy))===receipt.policy_sha256&&
+          await hash(bytes(receipt.result))===receipt.result_sha256,'RANKING_RECEIPT_BINDING_INVALID');
+        const policy=JSON.parse(receipt.policy),result=JSON.parse(receipt.result);
+        keys(policy,['currency','expected_study_sha256s','market','minimum_completed_trades','minimum_folds','regime','schema'],'RANKING_POLICY_INVALID');
+        keys(result,['candidates','currency','market','policy_sha256','regime','research_only','schema'],'RANKING_RESULT_INVALID');
+        const currency=market==='INDIA'?'INR':'USD';
+        require(JSON.stringify(stable(policy))===receipt.policy&&JSON.stringify(stable(result))===receipt.result&&
+          policy.schema==='hope.research.regime-ranking-policy.v1'&&result.schema==='hope.research.regime-ranking-result.v1'&&
+          policy.market===market&&result.market===market&&policy.regime===regime&&result.regime===regime&&
+          policy.currency===currency&&result.currency===currency&&result.research_only===true&&
+          result.policy_sha256===receipt.policy_sha256&&Number.isSafeInteger(policy.minimum_folds)&&policy.minimum_folds>0&&
+          Number.isSafeInteger(policy.minimum_completed_trades)&&policy.minimum_completed_trades>0,'RANKING_SCOPE_INVALID');
+        require(Array.isArray(policy.expected_study_sha256s)&&Array.isArray(result.candidates)&&
+          receipt.studies.length===result.candidates.length&&result.candidates.length===policy.expected_study_sha256s.length&&
+          result.candidates.length>0,'RANKING_INVENTORY_INVALID');
+        const publishedStudies=new Map();
+        for(const text of receipt.studies){
+          require(typeof text==='string'&&JSON.stringify(stable(JSON.parse(text)))===text,'RANKING_STUDY_INVALID');
+          const study=JSON.parse(text);
+          keys(study,['folds','hypothesis','market','minimum_completed_trades','regime','sample_sufficient','schema','strategy_family','study_sha256'],'RANKING_STUDY_INVALID');
+          const expected=hypotheses[regime];
+          require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&study.regime===regime&&
+            study.hypothesis===expected[0]&&study.strategy_family===expected[1]&&study.sample_sufficient===true&&
+            digest(study.study_sha256,'RANKING_STUDY_DIGEST_INVALID')&&!publishedStudies.has(study.study_sha256),'RANKING_STUDY_INVALID');
+          publishedStudies.set(study.study_sha256,await hash(bytes(text)));
+        }
+        const order=[];
+        result.candidates.forEach((row,index)=>{
+          keys(row,['completed_trades','evidence_sha256','hypothesis','maximum_drawdown','rank','strategy_family','study_sha256','total_return','worst_fold_return'],'RANKING_CANDIDATE_INVALID');
+          const expected=hypotheses[regime],worst=number(row.worst_fold_return,'RANKING_METRIC_INVALID'),total=number(row.total_return,'RANKING_METRIC_INVALID'),drawdown=number(row.maximum_drawdown,'RANKING_METRIC_INVALID');
+          require(row.rank===index+1&&row.hypothesis===expected[0]&&row.strategy_family===expected[1]&&
+            digest(row.study_sha256,'RANKING_CANDIDATE_DIGEST_INVALID')&&digest(row.evidence_sha256,'RANKING_CANDIDATE_DIGEST_INVALID')&&
+            publishedStudies.get(row.study_sha256)===row.evidence_sha256&&Number.isSafeInteger(row.completed_trades)&&
+            row.completed_trades>=policy.minimum_completed_trades&&drawdown>=0&&drawdown<=1,'RANKING_CANDIDATE_INVALID');
+          order.push([worst,total,drawdown,row.completed_trades,row.study_sha256]);
+        });
+        require(equal([...publishedStudies.keys()].sort(),[...policy.expected_study_sha256s].sort())&&
+          equal(order,[...order].sort((a,b)=>(b[0]-a[0])||(b[1]-a[1])||(a[2]-b[2])||(b[3]-a[3])||a[4].localeCompare(b[4]))),'RANKING_ORDER_INVALID');
+        results.push(result);
+      }
+    }
+    return results;
   }
   async function validateHoldouts(evidence,source,tested,now){
     keys(evidence,['INDIA','USA'],'HOLDOUT_MARKETS_INVALID');
@@ -285,9 +348,16 @@ const SyntheticPreview = (() => {
           (m.open_quantity!==undefined&&Number(m.open_quantity)!==0?' · net P&L includes open-position marks':'')).join('\n');
     }).join('\n\n')||'UNAVAILABLE';
     const ranking=element('ranking-readiness');
-    if(ranking) ranking.textContent=model.ranking.status+' · '+model.ranking.reason+
-      '\nDigest-verified holdout studies '+model.ranking.authenticated+' · sample sufficient '+model.ranking.sufficient+
-      '\nNo rank, winner, score, execution authority, PAPER authority or LIVE authority is published.';
+    if(ranking) {
+      const published=(model.ranking.results||[]).map(result=>result.market+' · '+result.regime+' · '+result.currency+' · RESEARCH_ONLY\n'+
+        result.candidates.map(row=>'#'+row.rank+' '+row.hypothesis+' / '+row.strategy_family+' · worst fold '+row.worst_fold_return+
+          ' · total '+row.total_return+' · max drawdown '+row.maximum_drawdown+' · completed trades '+row.completed_trades).join('\n')).join('\n\n');
+      ranking.textContent=model.ranking.status+' · '+model.ranking.reason+
+        '\nDigest-verified holdout studies '+model.ranking.authenticated+' · sample sufficient '+model.ranking.sufficient+
+        '\nDigest-verified ranking publications '+(model.ranking.published||0)+
+        (published?'\n\n'+published+'\n\nNo execution authority, PAPER authority or LIVE authority is published.':
+          '\nNo rank, winner, score, execution authority, PAPER authority or LIVE authority is published.');
+    }
     for(const market of ['INDIA','USA']) {
       const rows=model.cases.filter(d=>d.market===market);
       element(market).textContent=rows.map(d=>{
