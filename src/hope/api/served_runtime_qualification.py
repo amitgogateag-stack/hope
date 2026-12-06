@@ -13,8 +13,15 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from hope.api.dashboard_regimes import verified_synthetic_regimes
+from hope.application.backtests.certified_evidence import (
+    CERTIFIED_BACKTEST_EVIDENCE_FIELDS,
+    CERTIFIED_BACKTEST_EVIDENCE_SCHEMA,
+    CERTIFIED_BACKTEST_PROVENANCE_FIELDS,
+    CERTIFIED_RESEARCH_PROVENANCE_FIELDS,
+)
 from hope.application.backtests.evidence import read_backtest_result_projection
 from hope.application.experiments.regime_hypotheses import (
     HYPOTHESES as HYPOTHESIS_BINDINGS,
@@ -82,9 +89,6 @@ METRIC_FIELDS = {
     "max_drawdown", "total_return", "backtest_realized_pnl",
     "backtest_unrealized_pnl", "backtest_commissions", "equity_curve",
     "trade_analytics", "unfilled_orders", "simulated_outcome", "simulated_reason",
-}
-CERTIFIED_RESULT_FIELDS = {
-    "schema", "execution_provenance", "research_provenance", "backtest",
 }
 TRADE_METRIC_FIELDS = {
     "completed_trades", "gross_profit", "gross_loss", "net_profit", "net_loss",
@@ -183,6 +187,71 @@ def _scenario_verifier() -> Any:
     return verifier["verify_receipt_payload"]
 
 
+def _canonical_uuid(value: object) -> bool:
+    if type(value) is not str:
+        return False
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _verify_certified_provenance(
+    value: dict[str, Any], *, point_in_time: datetime,
+) -> None:
+    execution = value.get("execution_provenance")
+    research = value.get("research_provenance")
+    if (
+        type(execution) is not dict
+        or set(execution) != set(CERTIFIED_BACKTEST_PROVENANCE_FIELDS)
+        or type(research) is not dict
+        or set(research) != set(CERTIFIED_RESEARCH_PROVENANCE_FIELDS)
+        or not re.fullmatch(
+            r"M2-VARIANT-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-"
+            r"[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+            str(execution.get("experiment_id", "")),
+        )
+        or execution.get("strategy_version") != "v1"
+        or execution.get("code_commit") != "m2-synthetic-fixture"
+        or not _canonical_uuid(execution.get("strategy_id"))
+        or not _canonical_uuid(execution.get("strategy_version_id"))
+        or not re.fullmatch(
+            r"[a-f0-9]{64}", str(execution.get("configuration_hash", ""))
+        )
+        or research.get("environment") != "BACKTEST"
+        or any(
+            not _canonical_uuid(research.get(field))
+            for field in (
+                "strategy_version_id", "dataset_version_id",
+                "universe_version_id",
+            )
+        )
+        or any(
+            not re.fullmatch(r"[a-f0-9]{64}", str(research.get(field, "")))
+            for field in (
+                "configuration_hash", "universe_membership_hash",
+                "market_data_manifest_hash", "run_fingerprint",
+            )
+        )
+        or any(
+            execution.get(field) != research.get(field)
+            for field in (
+                "experiment_id", "strategy_version_id", "configuration_hash",
+            )
+        )
+        or research.get("as_of") != point_in_time.isoformat()
+    ):
+        raise ValueError("qualification certified provenance mismatch")
+    identity = {
+        field: research[field]
+        for field in CERTIFIED_RESEARCH_PROVENANCE_FIELDS
+        if field != "run_fingerprint"
+    }
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    if _digest(canonical.encode()) != research["run_fingerprint"]:
+        raise ValueError("qualification certified provenance mismatch")
+
+
 def _verify_metric_payload(
     metric: object, *, receipt: dict[str, Any], scenario: str,
 ) -> None:
@@ -205,11 +274,14 @@ def _verify_metric_payload(
     )
     if (
         type(canonical_result) is not dict
-        or set(canonical_result) != CERTIFIED_RESULT_FIELDS
-        or canonical_result.get("schema") != "hope.certified-backtest-result.v3"
+        or set(canonical_result) != set(CERTIFIED_BACKTEST_EVIDENCE_FIELDS)
+        or canonical_result.get("schema") != CERTIFIED_BACKTEST_EVIDENCE_SCHEMA
         or result_fingerprint != metric.get("result_fingerprint")
     ):
         raise ValueError("qualification result fingerprint mismatch")
+    _verify_certified_provenance(
+        canonical_result, point_in_time=point_in_time,
+    )
     backtest = canonical_result.get("backtest")
     if type(backtest) is not dict:
         raise ValueError("qualification result fingerprint mismatch")

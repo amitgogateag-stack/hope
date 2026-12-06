@@ -30,6 +30,26 @@ TESTED = "b" * 40
 
 
 def _result_evidence(point: datetime, *, filled: bool) -> tuple[dict, str, dict]:
+    experiment_id = "M2-VARIANT-00000000-0000-4000-8000-000000000001"
+    strategy_version_id = "00000000-0000-4000-8000-000000000002"
+    configuration_hash = "1" * 64
+    research_provenance = {
+        "experiment_id": experiment_id,
+        "strategy_version_id": strategy_version_id,
+        "dataset_version_id": "00000000-0000-4000-8000-000000000004",
+        "universe_version_id": "00000000-0000-4000-8000-000000000005",
+        "universe_membership_hash": "2" * 64,
+        "market_data_manifest_hash": "3" * 64,
+        "configuration_hash": configuration_hash,
+        "environment": "BACKTEST",
+        "as_of": point.isoformat(),
+    }
+    provenance_text = json.dumps(
+        research_provenance, sort_keys=True, separators=(",", ":"),
+    )
+    research_provenance["run_fingerprint"] = hashlib.sha256(
+        provenance_text.encode(),
+    ).hexdigest()
     valuations = []
     for index in range(41):
         final = filled and index == 40
@@ -70,8 +90,15 @@ def _result_evidence(point: datetime, *, filled: bool) -> tuple[dict, str, dict]
     }
     canonical, fingerprint = research_result_fingerprint({
         "schema": "hope.certified-backtest-result.v3",
-        "execution_provenance": {},
-        "research_provenance": {},
+        "execution_provenance": {
+            "experiment_id": experiment_id,
+            "strategy_version_id": strategy_version_id,
+            "strategy_id": "00000000-0000-4000-8000-000000000003",
+            "strategy_version": "v1",
+            "code_commit": "m2-synthetic-fixture",
+            "configuration_hash": configuration_hash,
+        },
+        "research_provenance": research_provenance,
         "backtest": backtest,
     })
     points = [
@@ -309,7 +336,7 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
     "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
     "nested_payload", "regime_authority", "holdout_authority",
     "ranking_authority", "scenario_semantic", "metrics_semantic",
-    "metrics_authority", "result_fingerprint", "extra_file",
+    "metrics_authority", "result_fingerprint", "result_provenance", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -380,7 +407,10 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
         ).hexdigest()
         evidence["manifest"] = _canonical(manifest)
         _rebind_evidence(directory, summary, evidence)
-    elif fault in {"metrics_semantic", "metrics_authority", "result_fingerprint"}:
+    elif fault in {
+        "metrics_semantic", "metrics_authority", "result_fingerprint",
+        "result_provenance",
+    }:
         metrics = json.loads((directory / "metrics.json").read_bytes())
         observed = metrics["cases"]["SYNTHETIC_LAB_USA_NO_TRADE.json"]
         if fault == "metrics_semantic":
@@ -389,6 +419,13 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
             observed["canonical_result"]["backtest"]["result"]["metrics"][
                 "total_return"
             ] = "0.01"
+            _, observed["result_fingerprint"] = research_result_fingerprint(
+                observed["canonical_result"]
+            )
+        elif fault == "result_provenance":
+            observed["canonical_result"]["research_provenance"][
+                "environment"
+            ] = "PAPER"
             _, observed["result_fingerprint"] = research_result_fingerprint(
                 observed["canonical_result"]
             )
