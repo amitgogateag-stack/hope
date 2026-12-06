@@ -13,7 +13,13 @@ SOURCE = "1" * 40
 TESTED = "2" * 40
 
 
-def _receipt(market: str, scenario: str) -> dict:
+def _receipt(
+    market: str,
+    scenario: str,
+    *,
+    source_commit: str = SOURCE,
+    tested_commit: str = TESTED,
+) -> dict:
     filled = scenario == "FILLED"
     count = int(filled)
     decision_count = int(scenario != "NO_TRADE")
@@ -141,9 +147,9 @@ def _receipt(market: str, scenario: str) -> dict:
         "operational_paper": False,
         "live_enabled": False,
         "independent_production_admission": False,
-        "release_commit": SOURCE,
-        "source_commit": SOURCE,
-        "tested_commit": TESTED,
+        "release_commit": source_commit,
+        "source_commit": source_commit,
+        "tested_commit": tested_commit,
         "market": market,
         "currency": currency,
         "scenario": scenario,
@@ -214,7 +220,7 @@ def _receipt(market: str, scenario: str) -> dict:
             "before_research": {
                 "schema_version": 2,
                 "source": "hope_postgresql",
-                "deployed_commit": SOURCE,
+                "deployed_commit": source_commit,
                 "generated_at": "2026-12-01T07:00:00+00:00",
                 "provenance": provenance,
                 "research": {"run_count": 0},
@@ -224,7 +230,7 @@ def _receipt(market: str, scenario: str) -> dict:
             "after_research": {
                 "schema_version": 2,
                 "source": "hope_postgresql",
-                "deployed_commit": SOURCE,
+                "deployed_commit": source_commit,
                 "generated_at": "2026-12-01T08:00:00+00:00",
                 "provenance": provenance,
                 "research": research,
@@ -235,7 +241,7 @@ def _receipt(market: str, scenario: str) -> dict:
         "snapshot": {
             "schema_version": 2,
             "source": "hope_postgresql",
-            "deployed_commit": SOURCE,
+            "deployed_commit": source_commit,
             "generated_at": "2026-12-01T08:00:00+00:00",
             "provenance": provenance,
             "research": research,

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import stat
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -71,6 +72,22 @@ HOLDOUT_FIELDS = {
 }
 HOLDOUT_FOLD_FIELDS = {
     "start", "end", "trace", "bars_sha256", "fills", "decisions", "measurements",
+}
+METRIC_FIELDS = {
+    "research_evidence_recorded_at", "point_in_time_as_of", "result_fingerprint",
+    "max_drawdown", "total_return", "backtest_realized_pnl",
+    "backtest_unrealized_pnl", "backtest_commissions", "equity_curve",
+    "trade_analytics", "unfilled_orders", "simulated_outcome", "simulated_reason",
+}
+TRADE_METRIC_FIELDS = {
+    "completed_trades", "gross_profit", "gross_loss", "net_profit", "net_loss",
+    "net_profit_factor", "turnover",
+}
+EQUITY_CURVE_FIELDS = {"valuation_count", "points"}
+SIMULATED_REASONS = {
+    "FILLED": "PORTFOLIO_RISK_APPROVED",
+    "NO_TRADE": "NO_SIGNAL",
+    "RISK_BLOCKED": "MAX_POSITION_NOTIONAL_EXCEEDED",
 }
 
 
@@ -137,6 +154,135 @@ def _completed_trades(value: object) -> int:
     if not parsed.is_finite() or parsed < 0 or parsed != parsed.to_integral_value():
         raise ValueError("qualification holdout measurement mismatch")
     return int(parsed)
+
+
+def _decimal(value: object, *, nullable: bool = False) -> Decimal | None:
+    if nullable and value is None:
+        return None
+    if type(value) is not str:
+        raise ValueError("qualification metric mismatch")
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError("qualification metric mismatch") from error
+    if not parsed.is_finite():
+        raise ValueError("qualification metric mismatch")
+    return parsed
+
+
+def _scenario_verifier() -> Any:
+    root = Path(__file__).resolve().parents[3]
+    verifier = runpy.run_path(str(root / "tests/synthetic_receipt_bundle.py"))
+    return verifier["verify_receipt_payload"]
+
+
+def _verify_metric_payload(
+    metric: object, *, receipt: dict[str, Any], scenario: str,
+) -> None:
+    if type(metric) is not dict or set(metric) != METRIC_FIELDS:
+        raise ValueError("qualification metric mismatch")
+    recorded = _aware_time(metric.get("research_evidence_recorded_at"))
+    point_in_time = _aware_time(metric.get("point_in_time_as_of"))
+    snapshot_time = _aware_time(receipt.get("snapshot", {}).get("generated_at"))
+    market_time = _aware_time(
+        receipt.get("snapshot", {}).get("projections", {})
+        .get("market_data", {}).get("latest_event_at")
+    )
+    total_return = _decimal(metric.get("total_return"))
+    max_drawdown = _decimal(metric.get("max_drawdown"))
+    realized = _decimal(metric.get("backtest_realized_pnl"), nullable=True)
+    unrealized = _decimal(metric.get("backtest_unrealized_pnl"), nullable=True)
+    commissions = _decimal(metric.get("backtest_commissions"), nullable=True)
+    if total_return is None or max_drawdown is None:
+        raise ValueError("qualification metric mismatch")
+    if (
+        not point_in_time <= recorded <= snapshot_time
+        or point_in_time != market_time
+        or not re.fullmatch(r"[a-f0-9]{64}", str(metric.get("result_fingerprint", "")))
+        or max_drawdown < 0
+        or total_return != _decimal(receipt["research_summary"]["total_return"])
+        or max_drawdown != max(Decimal(0), -total_return)
+        or type(metric.get("unfilled_orders")) is not int
+        or metric["unfilled_orders"] < 0
+        or metric.get("simulated_outcome") != scenario
+        or metric.get("simulated_reason") != SIMULATED_REASONS[scenario]
+    ):
+        raise ValueError("qualification metric mismatch")
+
+    expected_fills = int(scenario == "FILLED")
+    expected_commissions = Decimal("0.20004") if expected_fills else Decimal(0)
+    expected_unrealized = Decimal("-0.04") if expected_fills else Decimal(0)
+    if realized is None or unrealized is None or commissions is None:
+        raise ValueError("qualification metric mismatch")
+    if (
+        realized != Decimal(0)
+        or unrealized != expected_unrealized
+        or commissions != expected_commissions
+        or metric["unfilled_orders"] != 0
+        or total_return != (realized + unrealized - commissions) / Decimal(1000)
+    ):
+        raise ValueError("qualification metric mismatch")
+
+    trade = metric.get("trade_analytics")
+    if (
+        type(trade) is not dict
+        or set(trade) != TRADE_METRIC_FIELDS
+        or type(trade.get("completed_trades")) is not int
+        or trade["completed_trades"] < 0
+    ):
+        raise ValueError("qualification trade metric mismatch")
+    for field in ("gross_profit", "gross_loss", "net_profit", "net_loss", "turnover"):
+        value = _decimal(trade.get(field))
+        if value is None or value < 0:
+            raise ValueError("qualification trade metric mismatch")
+    factor = _decimal(trade.get("net_profit_factor"), nullable=True)
+    if (
+        (_decimal(trade["net_loss"]) == 0 and factor is not None)
+        or (_decimal(trade["net_loss"]) != 0 and (factor is None or factor < 0))
+        or trade["completed_trades"] != 0
+        or any(
+            _decimal(trade[field]) != 0
+            for field in ("gross_profit", "gross_loss", "net_profit", "net_loss")
+        )
+        or _decimal(trade["turnover"])
+        != (Decimal("200.04") if expected_fills else Decimal(0))
+    ):
+        raise ValueError("qualification trade metric mismatch")
+
+    curve = metric.get("equity_curve")
+    if (
+        type(curve) is not dict
+        or set(curve) != EQUITY_CURVE_FIELDS
+        or type(curve.get("valuation_count")) is not int
+        or curve["valuation_count"] != receipt.get("persisted_bars")
+        or type(curve.get("points")) is not list
+        or len(curve["points"]) != min(curve["valuation_count"], 32)
+    ):
+        raise ValueError("qualification equity curve mismatch")
+    previous = None
+    equities: list[Decimal] = []
+    for point in curve["points"]:
+        if type(point) is not list or len(point) != 2:
+            raise ValueError("qualification equity curve mismatch")
+        observed = _aware_time(point[0])
+        if previous is not None and observed < previous:
+            raise ValueError("qualification equity curve mismatch")
+        previous = observed
+        equity = _decimal(point[1])
+        if equity is None or equity < 0:
+            raise ValueError("qualification equity curve mismatch")
+        equities.append(equity)
+    expected_equity = (
+        _decimal(receipt["portfolio"]["equity"])
+        if expected_fills else Decimal("1000")
+    )
+    if (
+        previous != point_in_time
+        or equities[0] != Decimal("1000")
+        or _decimal(curve["points"][-1][1]) != expected_equity
+        or not set(equities) <= {Decimal("1000"), expected_equity}
+    ):
+        raise ValueError("qualification equity curve mismatch")
 
 
 def _verify_regime_payload(
@@ -224,12 +370,14 @@ def _verify_holdout_payload(
 
 def _verify_receipt_payloads(
     evidence: dict[str, Any],
+    metrics: dict[str, Any],
     *,
     source_commit: str,
     tested_commit: str,
     postgres_major: int,
 ) -> None:
     receipts = evidence["receipts"]
+    verify_scenario = _scenario_verifier()
     manifest = _canonical_object(evidence.get("manifest"), "manifest")
     manifest_keys = {
         "independent_production_admission", "live_enabled", "operational_paper",
@@ -251,7 +399,15 @@ def _verify_receipt_payloads(
         raise ValueError("qualification scenario manifest mismatch")
     for name, (market, scenario) in SCENARIOS.items():
         raw = receipts[name]
-        receipt = _canonical_object(raw, name)
+        try:
+            receipt = verify_scenario(
+                name,
+                raw,
+                source_commit=source_commit,
+                tested_commit=tested_commit,
+            )
+        except ValueError as error:
+            raise ValueError("qualification scenario receipt mismatch") from error
         if (
             manifest["receipts"].get(name) != _digest(raw.encode())
             or receipt.get("scope") != "SYNTHETIC_LAB"
@@ -264,6 +420,9 @@ def _verify_receipt_payloads(
             or receipt.get("live_enabled") is not False
         ):
             raise ValueError("qualification scenario receipt mismatch")
+        _verify_metric_payload(
+            metrics["cases"][name], receipt=receipt, scenario=scenario,
+        )
 
     for market in MARKETS:
         regime_bound = evidence["regime_evidence"][market]
@@ -426,6 +585,7 @@ def verify(
         raise ValueError("qualification evidence count mismatch")
     _verify_receipt_payloads(
         evidence,
+        metrics,
         source_commit=source_commit,
         tested_commit=tested_commit,
         postgres_major=postgres_major,

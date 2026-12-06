@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from hope.api.served_runtime_qualification import (
 )
 from hope.domain.strategy_family import ResearchMarket, ResearchRegime
 from test_strategy_ranking import _policy, _study
+from test_synthetic_receipt_bundle import _receipt as _scenario_receipt
 
 
 SOURCE = "a" * 40
@@ -52,19 +54,54 @@ def _bundle(path: Path) -> dict[str, object]:
     path.mkdir(mode=0o755)
     receipts: dict[str, str] = {}
     receipt_hashes: dict[str, str] = {}
+    metric_cases: dict[str, dict[str, object]] = {}
     for name, (market, scenario) in sorted(SCENARIOS.items()):
-        receipt = _canonical({
-            "independent_production_admission": False,
-            "live_enabled": False,
-            "market": market,
-            "operational_paper": False,
-            "scenario": scenario,
-            "scope": "SYNTHETIC_LAB",
-            "source_commit": SOURCE,
-            "tested_commit": TESTED,
-        })
+        value = _scenario_receipt(
+            market,
+            scenario,
+            source_commit=SOURCE,
+            tested_commit=TESTED,
+        )
+        receipt = _canonical(value) + "\n"
         receipts[name] = receipt
         receipt_hashes[name] = hashlib.sha256(receipt.encode()).hexdigest()
+        point_in_time = value["snapshot"]["projections"]["market_data"]["latest_event_at"]
+        point = datetime.fromisoformat(point_in_time)
+        filled = scenario == "FILLED"
+        points = [
+            [
+                (point - timedelta(minutes=31 - index)).isoformat(),
+                "999.75996" if filled and index == 31 else "1000",
+            ]
+            for index in range(32)
+        ]
+        metric_cases[name] = {
+            "backtest_commissions": "0.20004" if filled else "0",
+            "backtest_realized_pnl": "0",
+            "backtest_unrealized_pnl": "-0.04" if filled else "0",
+            "equity_curve": {"points": points, "valuation_count": 41},
+            "max_drawdown": "0.00024004" if filled else "0",
+            "point_in_time_as_of": point_in_time,
+            "research_evidence_recorded_at": value["snapshot"]["generated_at"],
+            "result_fingerprint": hashlib.sha256(name.encode()).hexdigest(),
+            "simulated_outcome": scenario,
+            "simulated_reason": {
+                "FILLED": "PORTFOLIO_RISK_APPROVED",
+                "NO_TRADE": "NO_SIGNAL",
+                "RISK_BLOCKED": "MAX_POSITION_NOTIONAL_EXCEEDED",
+            }[scenario],
+            "total_return": value["research_summary"]["total_return"],
+            "trade_analytics": {
+                "completed_trades": 0,
+                "gross_loss": "0",
+                "gross_profit": "0",
+                "net_loss": "0",
+                "net_profit": "0",
+                "net_profit_factor": None,
+                "turnover": "200.04" if filled else "0",
+            },
+            "unfilled_orders": 0,
+        }
     manifest = _canonical({
         "independent_production_admission": False,
         "live_enabled": False,
@@ -179,7 +216,7 @@ def _bundle(path: Path) -> dict[str, object]:
     }
     evidence_raw = _write(path / "evidence.json", evidence)
     metrics_raw = _write(path / "metrics.json", {
-        "cases": {name: {} for name in SCENARIOS},
+        "cases": metric_cases,
         "evidence_sha256": hashlib.sha256(evidence_raw).hexdigest(),
     })
     inventory_raw = _write(path / "database-inventory.json", [
@@ -219,7 +256,8 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
 @pytest.mark.parametrize("fault", [
     "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
     "nested_payload", "regime_authority", "holdout_authority",
-    "ranking_authority", "extra_file",
+    "ranking_authority", "scenario_semantic", "metrics_semantic",
+    "metrics_authority", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -278,6 +316,28 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
         bound["receipt"] = _canonical(receipt)
         bound["sha256"] = hashlib.sha256(bound["receipt"].encode()).hexdigest()
         _rebind_evidence(directory, summary, evidence)
+    elif fault == "scenario_semantic":
+        evidence = json.loads((directory / "evidence.json").read_bytes())
+        name = "SYNTHETIC_LAB_INDIA_FILLED.json"
+        receipt = json.loads(evidence["receipts"][name])
+        receipt["technical_indicators"]["rsi"] = "51"
+        evidence["receipts"][name] = _canonical(receipt) + "\n"
+        manifest = json.loads(evidence["manifest"])
+        manifest["receipts"][name] = hashlib.sha256(
+            evidence["receipts"][name].encode()
+        ).hexdigest()
+        evidence["manifest"] = _canonical(manifest)
+        _rebind_evidence(directory, summary, evidence)
+    elif fault in {"metrics_semantic", "metrics_authority"}:
+        metrics = json.loads((directory / "metrics.json").read_bytes())
+        observed = metrics["cases"]["SYNTHETIC_LAB_USA_NO_TRADE.json"]
+        if fault == "metrics_semantic":
+            observed["simulated_outcome"] = "FILLED"
+        else:
+            observed["operational_paper"] = False
+        raw = _write(directory / "metrics.json", metrics)
+        summary["metrics_sha256"] = hashlib.sha256(raw).hexdigest()
+        _write(directory / "qualification.json", summary)
     else:
         _write(directory / "unexpected.json", {})
     with pytest.raises(ValueError):
