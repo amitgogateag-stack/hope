@@ -8,9 +8,16 @@ import json
 import os
 import re
 import stat
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from hope.api.dashboard_regimes import verified_synthetic_regimes
+from hope.application.experiments.regime_hypotheses import (
+    HYPOTHESES as HYPOTHESIS_BINDINGS,
+    ResearchHypothesis,
+)
 from hope.application.experiments.ranking_publication import (
     verify_ranking_publication_receipt,
 )
@@ -54,6 +61,17 @@ SCENARIOS = {
     for market in MARKETS
     for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
 }
+REGIME_FIELDS = {
+    "schema", "market", "source_commit", "tested_commit", "postgres_major",
+    "generated_at", "projection",
+}
+HOLDOUT_FIELDS = {
+    "schema", "market", "hypothesis", "regime", "strategy_family",
+    "study_sha256", "minimum_completed_trades", "sample_sufficient", "folds",
+}
+HOLDOUT_FOLD_FIELDS = {
+    "start", "end", "trace", "bars_sha256", "fills", "decisions", "measurements",
+}
 
 
 def _read(path: Path, limit: int = 700_000) -> bytes:
@@ -95,6 +113,113 @@ def _canonical_object(value: object, name: str) -> dict[str, Any]:
     if type(parsed) is not dict or value not in {canonical, canonical + "\n"}:
         raise ValueError(f"noncanonical nested qualification payload: {name}")
     return parsed
+
+
+def _aware_time(value: object) -> datetime:
+    if type(value) is not str:
+        raise ValueError("qualification holdout window mismatch")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError("qualification holdout window mismatch") from error
+    if parsed.utcoffset() is None:
+        raise ValueError("qualification holdout window mismatch")
+    return parsed
+
+
+def _completed_trades(value: object) -> int:
+    if type(value) is not str:
+        raise ValueError("qualification holdout measurement mismatch")
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError("qualification holdout measurement mismatch") from error
+    if not parsed.is_finite() or parsed < 0 or parsed != parsed.to_integral_value():
+        raise ValueError("qualification holdout measurement mismatch")
+    return int(parsed)
+
+
+def _verify_regime_payload(
+    regime: dict[str, Any], *, market: str, source_commit: str,
+    tested_commit: str, postgres_major: int,
+) -> None:
+    if (
+        set(regime) != REGIME_FIELDS
+        or regime.get("schema") != "hope.synthetic-regime-receipt.v1"
+        or regime.get("market") != market
+        or regime.get("source_commit") != source_commit
+        or regime.get("tested_commit") != tested_commit
+        or regime.get("postgres_major") != postgres_major
+    ):
+        raise ValueError("qualification regime receipt mismatch")
+    try:
+        generated = datetime.fromisoformat(regime["generated_at"])
+    except (TypeError, ValueError) as error:
+        raise ValueError("qualification regime receipt mismatch") from error
+    if generated.utcoffset() is None:
+        raise ValueError("qualification regime receipt mismatch")
+    projection = verified_synthetic_regimes(
+        regime.get("projection"), generated=generated, observed_at=generated,
+    )
+    if (
+        projection != regime.get("projection")
+        or not projection["markets"][market]["history"]
+        or any(
+            projection["markets"][other]["history"]
+            for other in MARKETS if other != market
+        )
+    ):
+        raise ValueError("qualification regime receipt mismatch")
+
+
+def _verify_holdout_payload(
+    holdout: dict[str, Any], *, market: str, hypothesis: str,
+) -> None:
+    try:
+        hypothesis_value = ResearchHypothesis(hypothesis)
+    except ValueError as error:
+        raise ValueError("qualification holdout receipt mismatch") from error
+    expected_regime, expected_family = HYPOTHESIS_BINDINGS[hypothesis_value]
+    minimum = holdout.get("minimum_completed_trades")
+    folds = holdout.get("folds")
+    if (
+        set(holdout) != HOLDOUT_FIELDS
+        or holdout.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"
+        or holdout.get("market") != market
+        or holdout.get("hypothesis") != hypothesis
+        or holdout.get("regime") != expected_regime.value
+        or holdout.get("strategy_family") != expected_family
+        or not re.fullmatch(r"[a-f0-9]{64}", str(holdout.get("study_sha256", "")))
+        or type(minimum) is not int
+        or minimum < 1
+        or type(holdout.get("sample_sufficient")) is not bool
+        or not isinstance(folds, list)
+        or not folds
+    ):
+        raise ValueError("qualification holdout receipt mismatch")
+    completed = 0
+    previous_end = None
+    for fold in folds:
+        if (
+            type(fold) is not dict
+            or set(fold) != HOLDOUT_FOLD_FIELDS
+            or not re.fullmatch(r"[a-f0-9]{64}", str(fold.get("bars_sha256", "")))
+            or any(type(fold.get(field)) is not list for field in ("trace", "fills", "decisions"))
+            or type(fold.get("measurements")) is not dict
+        ):
+            raise ValueError("qualification holdout fold mismatch")
+        start, end = _aware_time(fold["start"]), _aware_time(fold["end"])
+        if start >= end or (previous_end is not None and previous_end > start):
+            raise ValueError("qualification holdout window mismatch")
+        previous_end = end
+        completed += _completed_trades(fold["measurements"].get("completed_trades"))
+        for entry in fold["trace"]:
+            if not isinstance(entry, dict) or entry.get("reason") != "REGIME_DECISION_UNAVAILABLE":
+                continue
+            if not start <= _aware_time(entry.get("at")) < end:
+                raise ValueError("qualification holdout window mismatch")
+    if holdout["sample_sufficient"] is not (completed >= minimum):
+        raise ValueError("qualification holdout sample mismatch")
 
 
 def _verify_receipt_payloads(
@@ -148,13 +273,15 @@ def _verify_receipt_payloads(
         regime = _canonical_object(regime_raw, f"regime:{market}")
         if (
             regime_bound.get("sha256") != _digest(regime_raw.encode())
-            or regime.get("schema") != "hope.synthetic-regime-receipt.v1"
-            or regime.get("market") != market
-            or regime.get("source_commit") != source_commit
-            or regime.get("tested_commit") != tested_commit
-            or regime.get("postgres_major") != postgres_major
         ):
             raise ValueError("qualification regime receipt mismatch")
+        _verify_regime_payload(
+            regime,
+            market=market,
+            source_commit=source_commit,
+            tested_commit=tested_commit,
+            postgres_major=postgres_major,
+        )
 
         for hypothesis in HYPOTHESES:
             holdout_bound = evidence["holdout_evidence"][market][hypothesis]
@@ -169,11 +296,11 @@ def _verify_receipt_payloads(
             holdout = _canonical_object(holdout_raw, f"holdout:{market}:{hypothesis}")
             if (
                 holdout_bound.get("sha256") != _digest(holdout_raw.encode())
-                or holdout.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"
-                or holdout.get("market") != market
-                or holdout.get("hypothesis") != hypothesis
             ):
                 raise ValueError("qualification holdout receipt mismatch")
+            _verify_holdout_payload(
+                holdout, market=market, hypothesis=hypothesis,
+            )
 
         for regime_name in REGIMES:
             ranking_bound = evidence["ranking_evidence"][market][regime_name]

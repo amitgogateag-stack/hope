@@ -79,9 +79,29 @@ def _bundle(path: Path) -> dict[str, object]:
     holdout_evidence: dict[str, dict[str, dict[str, object]]] = {}
     ranking_evidence: dict[str, dict[str, dict[str, object]]] = {}
     for market in MARKETS:
+        generated = "2026-10-12T10:00:00+00:00"
+        projection = {
+            "schema": "hope.dashboard.synthetic-regimes.v1",
+            "markets": {
+                name: {"freshness": "UNAVAILABLE", "history": []}
+                for name in MARKETS
+            },
+        }
+        projection["markets"][market]["history"].append({
+            "decision_at": generated,
+            "label": "UNKNOWN",
+            "reason": "INSUFFICIENT_SESSIONS",
+            "disposition": "NO_TRADE",
+            "config_sha256": "1" * 64,
+            "input_sha256": None,
+            "session_end": None,
+            "fresh_until": None,
+        })
         regime_receipt = _canonical({
+            "generated_at": generated,
             "market": market,
             "postgres_major": 16,
+            "projection": projection,
             "schema": "hope.synthetic-regime-receipt.v1",
             "source_commit": SOURCE,
             "tested_commit": TESTED,
@@ -92,10 +112,27 @@ def _bundle(path: Path) -> dict[str, object]:
         }
         holdout_evidence[market] = {}
         for hypothesis in HYPOTHESES:
+            regime, family = REGIME_HYPOTHESES[
+                next(item for item in REGIME_HYPOTHESES if item.value == hypothesis)
+            ]
             holdout = _canonical({
+                "folds": [{
+                    "bars_sha256": "2" * 64,
+                    "decisions": [],
+                    "end": "2026-10-12T11:00:00+00:00",
+                    "fills": [],
+                    "measurements": {"completed_trades": "0"},
+                    "start": "2026-10-12T10:00:00+00:00",
+                    "trace": [],
+                }],
                 "hypothesis": hypothesis,
                 "market": market,
+                "minimum_completed_trades": 1,
+                "regime": regime.value,
+                "sample_sufficient": False,
                 "schema": "hope.research.synthetic-hypothesis-evidence.v1",
+                "strategy_family": family,
+                "study_sha256": "3" * 64,
             })
             holdout_evidence[market][hypothesis] = {
                 "evidence": holdout,
@@ -181,7 +218,8 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("fault", [
     "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
-    "nested_payload", "ranking_authority", "extra_file",
+    "nested_payload", "regime_authority", "holdout_authority",
+    "ranking_authority", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -214,6 +252,22 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
             "market": "USA",
             "schema": "hope.research.synthetic-hypothesis-evidence.v1",
         })
+        bound["sha256"] = hashlib.sha256(bound["evidence"].encode()).hexdigest()
+        _rebind_evidence(directory, summary, evidence)
+    elif fault == "regime_authority":
+        evidence = json.loads((directory / "evidence.json").read_bytes())
+        bound = evidence["regime_evidence"]["INDIA"]
+        receipt = json.loads(bound["receipt"])
+        receipt["live_enabled"] = False
+        bound["receipt"] = _canonical(receipt)
+        bound["sha256"] = hashlib.sha256(bound["receipt"].encode()).hexdigest()
+        _rebind_evidence(directory, summary, evidence)
+    elif fault == "holdout_authority":
+        evidence = json.loads((directory / "evidence.json").read_bytes())
+        bound = evidence["holdout_evidence"]["INDIA"]["RSI2_REVERSAL"]
+        receipt = json.loads(bound["evidence"])
+        receipt["operational_paper"] = False
+        bound["evidence"] = _canonical(receipt)
         bound["sha256"] = hashlib.sha256(bound["evidence"].encode()).hexdigest()
         _rebind_evidence(directory, summary, evidence)
     elif fault == "ranking_authority":
