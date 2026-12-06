@@ -6,6 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from hope.application.experiments.ranking_publication import ranking_publication_receipt
+from hope.application.experiments.regime_hypotheses import (
+    HYPOTHESES as REGIME_HYPOTHESES,
+)
+from hope.application.experiments.strategy_ranking import rank_hypothesis_studies
 from hope.api.served_runtime_qualification import (
     HYPOTHESES,
     MARKETS,
@@ -13,6 +18,8 @@ from hope.api.served_runtime_qualification import (
     SCENARIOS,
     verify,
 )
+from hope.domain.strategy_family import ResearchMarket, ResearchRegime
+from test_strategy_ranking import _policy, _study
 
 
 SOURCE = "a" * 40
@@ -98,24 +105,29 @@ def _bundle(path: Path) -> dict[str, object]:
             }
         ranking_evidence[market] = {}
         for regime in REGIMES:
-            policy = _canonical({"market": market, "regime": regime})
-            policy_sha = hashlib.sha256(policy.encode()).hexdigest()
-            result = _canonical({
-                "market": market,
-                "policy_sha256": policy_sha,
-                "regime": regime,
-                "research_only": True,
-            })
-            ranking = _canonical({
-                "policy": policy,
-                "policy_sha256": policy_sha,
-                "research_only": True,
-                "result": result,
-                "result_sha256": hashlib.sha256(result.encode()).hexdigest(),
-                "schema": "hope.research.regime-ranking-receipt.v1",
-                "source_commit": SOURCE,
-                "tested_commit": TESTED,
-            })
+            market_value = ResearchMarket(market)
+            regime_value = ResearchRegime(regime)
+            hypothesis = next(
+                item for item, (expected, _) in REGIME_HYPOTHESES.items()
+                if expected is regime_value
+            )
+            studies = (
+                _study("a", market=market_value, hypothesis=hypothesis),
+                _study(
+                    "b", market=market_value, hypothesis=hypothesis,
+                    returns=(".02", ".03"),
+                ),
+            )
+            policy = _policy(
+                *studies, market=market_value, regime=regime_value,
+            )
+            result = rank_hypothesis_studies(
+                policy, studies, expected_policy_sha256=policy.digest,
+            )
+            ranking = ranking_publication_receipt(
+                policy, result, studies,
+                source_commit=SOURCE, tested_commit=TESTED,
+            )
             ranking_evidence[market][regime] = {
                 "receipt": ranking,
                 "sha256": hashlib.sha256(ranking.encode()).hexdigest(),
@@ -169,7 +181,7 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("fault", [
     "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
-    "nested_payload", "extra_file",
+    "nested_payload", "ranking_authority", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -203,6 +215,14 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
             "schema": "hope.research.synthetic-hypothesis-evidence.v1",
         })
         bound["sha256"] = hashlib.sha256(bound["evidence"].encode()).hexdigest()
+        _rebind_evidence(directory, summary, evidence)
+    elif fault == "ranking_authority":
+        evidence = json.loads((directory / "evidence.json").read_bytes())
+        bound = evidence["ranking_evidence"]["USA"]["SIDEWAYS"]
+        receipt = json.loads(bound["receipt"])
+        receipt["operational_paper"] = False
+        bound["receipt"] = _canonical(receipt)
+        bound["sha256"] = hashlib.sha256(bound["receipt"].encode()).hexdigest()
         _rebind_evidence(directory, summary, evidence)
     else:
         _write(directory / "unexpected.json", {})

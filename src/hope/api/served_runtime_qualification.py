@@ -11,6 +11,10 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from hope.application.experiments.ranking_publication import (
+    verify_ranking_publication_receipt,
+)
+
 
 SCHEMA = "hope.synthetic-served-runtime-qualification.v1"
 FILES = frozenset({
@@ -176,26 +180,21 @@ def _verify_receipt_payloads(
             if type(ranking_bound) is not dict or set(ranking_bound) != {"receipt", "sha256"}:
                 raise ValueError("qualification ranking receipt mismatch")
             ranking_raw = ranking_bound["receipt"]
-            ranking = _canonical_object(ranking_raw, f"ranking:{market}:{regime_name}")
-            policy_raw, result_raw = ranking.get("policy"), ranking.get("result")
-            if type(policy_raw) is not str or type(result_raw) is not str:
+            if type(ranking_raw) is not str:
                 raise ValueError("qualification ranking receipt mismatch")
-            policy = _canonical_object(policy_raw, f"ranking-policy:{market}:{regime_name}")
-            result = _canonical_object(result_raw, f"ranking-result:{market}:{regime_name}")
+            try:
+                result = verify_ranking_publication_receipt(
+                    ranking_raw,
+                    source_commit=source_commit,
+                    tested_commit=tested_commit,
+                )
+            except ValueError as error:
+                raise ValueError("qualification ranking receipt mismatch") from error
             if (
                 ranking_bound.get("sha256") != _digest(ranking_raw.encode())
-                or ranking.get("schema") != "hope.research.regime-ranking-receipt.v1"
-                or ranking.get("source_commit") != source_commit
-                or ranking.get("tested_commit") != tested_commit
-                or ranking.get("research_only") is not True
-                or ranking.get("policy_sha256") != _digest(policy_raw.encode())
-                or ranking.get("result_sha256") != _digest(result_raw.encode())
-                or policy.get("market") != market
-                or policy.get("regime") != regime_name
                 or result.get("market") != market
                 or result.get("regime") != regime_name
                 or result.get("research_only") is not True
-                or result.get("policy_sha256") != ranking.get("policy_sha256")
             ):
                 raise ValueError("qualification ranking receipt mismatch")
 
