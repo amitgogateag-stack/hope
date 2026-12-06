@@ -24,6 +24,8 @@ SOURCE = "96910a5a5f75514bb174480d563539dfc7a28464"
 TESTED = "7b19b08ab7f7d1fe95f93f0f1a70e9ca30e00c14"
 CONTROL = "hope_research_fixture_control"
 EVIDENCE_LIMIT = 700_000
+METRIC_CASE_LIMIT = 500_000
+QUALIFICATION_METRICS_LIMIT = 3_100_000
 LIMIT = 850_000
 SLOT_SECONDS = 300
 RUNTIME_EVENT = "HOPE_SYNTHETIC_RUNTIME_V1"
@@ -126,7 +128,10 @@ def probe_socket(args):
     return url.render_as_string(hide_password=False), str(int(identity[5]) // 10000)
 
 
-def run_research(args, scratch, url, postgres, lock_fd, *, reservation_path):
+def run_research(
+    args, scratch, url, postgres, lock_fd, *, reservation_path,
+    qualification=False,
+):
     receipts = scratch / "receipts"
     regimes = scratch / "regimes"
     holdouts = scratch / "holdouts"
@@ -173,12 +178,19 @@ def run_research(args, scratch, url, postgres, lock_fd, *, reservation_path):
     if {path.name for path in metrics_dir.iterdir()} != names:
         raise ValueError("stored metrics set mismatch")
     evidence_sha = hashlib.sha256(evidence).hexdigest()
-    metrics = encode({
+    cases = {}
+    for name in sorted(names):
+        case = json.loads(trusted_file(metrics_dir / name, METRIC_CASE_LIMIT))
+        if not qualification:
+            case.pop("canonical_result", None)
+        cases[name] = case
+    metrics_bytes = encode({
         "evidence_sha256": evidence_sha,
-        "cases": {name: json.loads(trusted_file(metrics_dir / name, 8192))
-                  for name in sorted(names)},
-    }).decode()
-    return evidence.decode(), postgres, metrics
+        "cases": cases,
+    })
+    if qualification and len(metrics_bytes) > QUALIFICATION_METRICS_LIMIT:
+        raise ValueError("qualification metrics too large")
+    return evidence.decode(), postgres, metrics_bytes.decode()
 
 
 def refresh(args):

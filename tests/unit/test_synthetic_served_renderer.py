@@ -72,7 +72,10 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
         if "pytest" in command:
             metrics = tmp_path / "metrics"
             metrics.mkdir()
-            (metrics / "case.json").write_text("{}\n", encoding="utf-8")
+            (metrics / "case.json").write_text(
+                '{"canonical_result":{"large":"qualification-only"},"kept":1}\n',
+                encoding="utf-8",
+            )
         if "hope.api.synthetic_preview" in command:
             preview = tmp_path / "preview"
             preview.mkdir()
@@ -124,7 +127,7 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
     evidence, postgres, metrics = result
     assert json.loads(evidence)["receipts"] == {"case.json": "{}"}
     assert postgres == "17"
-    assert json.loads(metrics)["cases"] == {"case.json": {}}
+    assert json.loads(metrics)["cases"] == {"case.json": {"kept": 1}}
 
 
 def test_runtime_metrics_plugin_ignores_other_producer_modules() -> None:

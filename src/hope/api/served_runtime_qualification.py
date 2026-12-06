@@ -27,6 +27,7 @@ from hope.application.experiments.research_runs import research_result_fingerpri
 
 
 SCHEMA = "hope.synthetic-served-runtime-qualification.v1"
+METRICS_LIMIT = 3_100_000
 FILES = frozenset({
     "database-inventory.json",
     "evidence.json",
@@ -550,7 +551,13 @@ def verify(
     if names != FILES:
         raise ValueError("qualification file set mismatch")
 
-    raw = {name: _read(directory / name) for name in FILES}
+    raw = {
+        name: _read(
+            directory / name,
+            METRICS_LIMIT if name == "metrics.json" else 700_000,
+        )
+        for name in FILES
+    }
     evidence = _object(raw["evidence.json"], "evidence.json")
     metrics = _object(raw["metrics.json"], "metrics.json")
     summary = _object(raw["qualification.json"], "qualification.json")
