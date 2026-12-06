@@ -45,6 +45,11 @@ HYPOTHESES = frozenset({
     "RSI2_REVERSAL",
 })
 REGIMES = frozenset({"BEAR_TREND", "BULL_TREND", "RECOVERY", "SIDEWAYS"})
+SCENARIOS = {
+    f"SYNTHETIC_LAB_{market}_{scenario}.json": (market, scenario)
+    for market in MARKETS
+    for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
+}
 
 
 def _read(path: Path, limit: int = 700_000) -> bytes:
@@ -73,6 +78,126 @@ def _object(raw: bytes, name: str) -> dict[str, Any]:
 
 def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
+
+
+def _canonical_object(value: object, name: str) -> dict[str, Any]:
+    if type(value) is not str:
+        raise ValueError(f"invalid nested qualification payload: {name}")
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"invalid nested qualification JSON: {name}") from error
+    canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+    if type(parsed) is not dict or value not in {canonical, canonical + "\n"}:
+        raise ValueError(f"noncanonical nested qualification payload: {name}")
+    return parsed
+
+
+def _verify_receipt_payloads(
+    evidence: dict[str, Any],
+    *,
+    source_commit: str,
+    tested_commit: str,
+    postgres_major: int,
+) -> None:
+    receipts = evidence["receipts"]
+    manifest = _canonical_object(evidence.get("manifest"), "manifest")
+    manifest_keys = {
+        "independent_production_admission", "live_enabled", "operational_paper",
+        "receipts", "schema_version", "scope", "source_commit", "tested_commit",
+    }
+    if (
+        set(manifest) != manifest_keys
+        or manifest.get("schema_version") != 1
+        or manifest.get("scope") != "SYNTHETIC_LAB_RECEIPT_BUNDLE"
+        or manifest.get("source_commit") != source_commit
+        or manifest.get("tested_commit") != tested_commit
+        or manifest.get("independent_production_admission") is not False
+        or manifest.get("operational_paper") is not False
+        or manifest.get("live_enabled") is not False
+        or type(manifest.get("receipts")) is not dict
+        or set(manifest["receipts"]) != set(SCENARIOS)
+        or set(receipts) != set(SCENARIOS)
+    ):
+        raise ValueError("qualification scenario manifest mismatch")
+    for name, (market, scenario) in SCENARIOS.items():
+        raw = receipts[name]
+        receipt = _canonical_object(raw, name)
+        if (
+            manifest["receipts"].get(name) != _digest(raw.encode())
+            or receipt.get("scope") != "SYNTHETIC_LAB"
+            or receipt.get("market") != market
+            or receipt.get("scenario") != scenario
+            or receipt.get("source_commit") != source_commit
+            or receipt.get("tested_commit") != tested_commit
+            or receipt.get("independent_production_admission") is not False
+            or receipt.get("operational_paper") is not False
+            or receipt.get("live_enabled") is not False
+        ):
+            raise ValueError("qualification scenario receipt mismatch")
+
+    for market in MARKETS:
+        regime_bound = evidence["regime_evidence"][market]
+        if type(regime_bound) is not dict or set(regime_bound) != {"receipt", "sha256"}:
+            raise ValueError("qualification regime receipt mismatch")
+        regime_raw = regime_bound["receipt"]
+        regime = _canonical_object(regime_raw, f"regime:{market}")
+        if (
+            regime_bound.get("sha256") != _digest(regime_raw.encode())
+            or regime.get("schema") != "hope.synthetic-regime-receipt.v1"
+            or regime.get("market") != market
+            or regime.get("source_commit") != source_commit
+            or regime.get("tested_commit") != tested_commit
+            or regime.get("postgres_major") != postgres_major
+        ):
+            raise ValueError("qualification regime receipt mismatch")
+
+        for hypothesis in HYPOTHESES:
+            holdout_bound = evidence["holdout_evidence"][market][hypothesis]
+            if (
+                type(holdout_bound) is not dict
+                or set(holdout_bound) != {"evidence", "sha256", "source_commit", "tested_commit"}
+                or holdout_bound.get("source_commit") != source_commit
+                or holdout_bound.get("tested_commit") != tested_commit
+            ):
+                raise ValueError("qualification holdout receipt mismatch")
+            holdout_raw = holdout_bound["evidence"]
+            holdout = _canonical_object(holdout_raw, f"holdout:{market}:{hypothesis}")
+            if (
+                holdout_bound.get("sha256") != _digest(holdout_raw.encode())
+                or holdout.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"
+                or holdout.get("market") != market
+                or holdout.get("hypothesis") != hypothesis
+            ):
+                raise ValueError("qualification holdout receipt mismatch")
+
+        for regime_name in REGIMES:
+            ranking_bound = evidence["ranking_evidence"][market][regime_name]
+            if type(ranking_bound) is not dict or set(ranking_bound) != {"receipt", "sha256"}:
+                raise ValueError("qualification ranking receipt mismatch")
+            ranking_raw = ranking_bound["receipt"]
+            ranking = _canonical_object(ranking_raw, f"ranking:{market}:{regime_name}")
+            policy_raw, result_raw = ranking.get("policy"), ranking.get("result")
+            if type(policy_raw) is not str or type(result_raw) is not str:
+                raise ValueError("qualification ranking receipt mismatch")
+            policy = _canonical_object(policy_raw, f"ranking-policy:{market}:{regime_name}")
+            result = _canonical_object(result_raw, f"ranking-result:{market}:{regime_name}")
+            if (
+                ranking_bound.get("sha256") != _digest(ranking_raw.encode())
+                or ranking.get("schema") != "hope.research.regime-ranking-receipt.v1"
+                or ranking.get("source_commit") != source_commit
+                or ranking.get("tested_commit") != tested_commit
+                or ranking.get("research_only") is not True
+                or ranking.get("policy_sha256") != _digest(policy_raw.encode())
+                or ranking.get("result_sha256") != _digest(result_raw.encode())
+                or policy.get("market") != market
+                or policy.get("regime") != regime_name
+                or result.get("market") != market
+                or result.get("regime") != regime_name
+                or result.get("research_only") is not True
+                or result.get("policy_sha256") != ranking.get("policy_sha256")
+            ):
+                raise ValueError("qualification ranking receipt mismatch")
 
 
 def verify(
@@ -138,7 +263,12 @@ def verify(
     holdouts = evidence.get("holdout_evidence")
     rankings = evidence.get("ranking_evidence")
     if (
-        type(receipts) is not dict
+        set(evidence) != {
+            "schema", "manifest", "receipts", "regime_evidence",
+            "holdout_evidence", "ranking_evidence",
+        }
+        or evidence.get("schema") != "hope.synthetic-preview.v1"
+        or type(receipts) is not dict
         or type(regimes) is not dict
         or type(holdouts) is not dict
         or type(rankings) is not dict
@@ -168,6 +298,12 @@ def verify(
         summary.get("ranking_publications"),
     ):
         raise ValueError("qualification evidence count mismatch")
+    _verify_receipt_payloads(
+        evidence,
+        source_commit=source_commit,
+        tested_commit=tested_commit,
+        postgres_major=postgres_major,
+    )
 
     if type(inventory) is not list or not inventory:
         raise ValueError("invalid database inventory")
