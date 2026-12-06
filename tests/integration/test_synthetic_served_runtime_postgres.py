@@ -79,16 +79,33 @@ def test_served_runtime_publishes_complete_research_evidence(
     output.mkdir(parents=True, exist_ok=False)
     (output / "evidence.json").write_text(evidence, encoding="utf-8")
     (output / "metrics.json").write_text(metrics, encoding="utf-8")
-    inventory_bytes = (json.dumps(before, separators=(",", ":")) + "\n").encode()
-    (output / "database-inventory.json").write_bytes(inventory_bytes)
+    inventory_before_bytes = (
+        json.dumps(before, separators=(",", ":")) + "\n"
+    ).encode()
+    inventory_after = _inventory(postgres_engine)
+    inventory_after_bytes = (
+        json.dumps(inventory_after, separators=(",", ":")) + "\n"
+    ).encode()
+    assert inventory_after == before
+    (output / "database-inventory-before.json").write_bytes(
+        inventory_before_bytes
+    )
+    (output / "database-inventory-after.json").write_bytes(
+        inventory_after_bytes
+    )
     summary = {
-        "schema": "hope.synthetic-served-runtime-qualification.v1",
+        "schema": "hope.synthetic-served-runtime-qualification.v2",
         "source_commit": source,
         "tested_commit": tested,
         "postgres_major": int(postgres),
         "evidence_sha256": evidence_sha256,
         "metrics_sha256": hashlib.sha256(metrics.encode()).hexdigest(),
-        "database_inventory_sha256": hashlib.sha256(inventory_bytes).hexdigest(),
+        "database_inventory_before_sha256": hashlib.sha256(
+            inventory_before_bytes
+        ).hexdigest(),
+        "database_inventory_after_sha256": hashlib.sha256(
+            inventory_after_bytes
+        ).hexdigest(),
         "database_inventory_unchanged": True,
         "scenario_receipts": len(parsed["receipts"]),
         "regime_markets": len(parsed["regime_evidence"]),
