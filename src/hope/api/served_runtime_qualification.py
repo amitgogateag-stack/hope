@@ -33,17 +33,19 @@ from hope.application.experiments.ranking_publication import (
 from hope.application.experiments.research_runs import research_result_fingerprint
 
 
-SCHEMA = "hope.synthetic-served-runtime-qualification.v1"
+SCHEMA = "hope.synthetic-served-runtime-qualification.v2"
 METRICS_LIMIT = 3_100_000
 FILES = frozenset({
-    "database-inventory.json",
+    "database-inventory-after.json",
+    "database-inventory-before.json",
     "evidence.json",
     "metrics.json",
     "qualification.json",
 })
 SUMMARY_KEYS = frozenset({
     "admission_authority",
-    "database_inventory_sha256",
+    "database_inventory_after_sha256",
+    "database_inventory_before_sha256",
     "database_inventory_unchanged",
     "evidence_sha256",
     "holdout_studies",
@@ -634,9 +636,10 @@ def verify(
     metrics = _object(raw["metrics.json"], "metrics.json")
     summary = _object(raw["qualification.json"], "qualification.json")
     try:
-        inventory = json.loads(raw["database-inventory.json"])
+        inventory = json.loads(raw["database-inventory-before.json"])
+        inventory_after = json.loads(raw["database-inventory-after.json"])
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("invalid qualification JSON: database-inventory.json") from error
+        raise ValueError("invalid qualification database inventory JSON") from error
 
     canonical_summary = (
         json.dumps(summary, sort_keys=True, separators=(",", ":")) + "\n"
@@ -659,11 +662,18 @@ def verify(
         or summary.get("live_enabled") is not False
     ):
         raise ValueError("qualification safety state mismatch")
+    if (
+        raw["database-inventory-before.json"]
+        != raw["database-inventory-after.json"]
+        or inventory != inventory_after
+    ):
+        raise ValueError("qualification database inventory changed")
 
     for field, name in (
         ("evidence_sha256", "evidence.json"),
         ("metrics_sha256", "metrics.json"),
-        ("database_inventory_sha256", "database-inventory.json"),
+        ("database_inventory_before_sha256", "database-inventory-before.json"),
+        ("database_inventory_after_sha256", "database-inventory-after.json"),
     ):
         if summary.get(field) != _digest(raw[name]):
             raise ValueError(f"qualification digest mismatch: {field}")
