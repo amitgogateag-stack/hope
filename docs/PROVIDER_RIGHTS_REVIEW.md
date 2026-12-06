@@ -22,7 +22,10 @@ backtesting and PAPER simulation are never inferred from storage.
 The canonical receipt binds the market, provider-contract digest, written
 decision-receipt digest, validity window and retention deadline. India and USA
 use separate receipts. The receipt can compile only its storage subset into the
-existing `MarketDataStorageAuthorization`; the transactional import and
+existing `MarketDataStorageAuthorization`. The compiled authorization records
+the SHA-256 of the complete review as its decision receipt, so it transitively
+binds the original correspondence and cannot be substituted between India and
+USA without changing the authorization digest. The transactional import and
 dashboard gates continue to enforce that authorization independently.
 
 This review does not purchase a plan, accept provider terms, validate account

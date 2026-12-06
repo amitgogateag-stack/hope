@@ -9,6 +9,9 @@ from hope.infrastructure.market_data.provider_rights import (
     provider_rights_review_payload,
     provider_rights_review_sha256,
 )
+from hope.infrastructure.market_data.storage_authorization import (
+    market_data_storage_authorization_sha256,
+)
 
 NOW = datetime(2026, 12, 6, 15, tzinfo=UTC)
 RIGHTS = (
@@ -107,6 +110,36 @@ def test_india_and_us_reviews_are_independently_market_bound():
     assert usa.storage_authorization().permission_state == "GRANTED"
     assert india.storage_authorization().permission_state == "PENDING"
     assert provider_rights_review_sha256(usa) != provider_rights_review_sha256(india)
+
+
+def test_compiled_storage_authorization_binds_exact_market_review():
+    rights = set_rights(EXCHANGE_LICENSING="GRANTED")
+    usa = review(rights=rights)
+    india = review(market="INDIA", rights=rights)
+    usa_authorization = usa.storage_authorization()
+    india_authorization = india.storage_authorization()
+
+    assert usa_authorization.decision_receipt_sha256 == (
+        provider_rights_review_sha256(usa)
+    )
+    assert india_authorization.decision_receipt_sha256 == (
+        provider_rights_review_sha256(india)
+    )
+    assert market_data_storage_authorization_sha256(usa_authorization) != (
+        market_data_storage_authorization_sha256(india_authorization)
+    )
+
+
+def test_compiled_storage_authorization_binds_underlying_decision_receipt():
+    first = review(rights=set_rights(EXCHANGE_LICENSING="GRANTED"))
+    replacement = review(
+        rights=set_rights(EXCHANGE_LICENSING="GRANTED"),
+        decision_receipt_sha256="c" * 64,
+    )
+
+    assert first.storage_authorization().decision_receipt_sha256 != (
+        replacement.storage_authorization().decision_receipt_sha256
+    )
 
 
 def test_review_round_trip_is_canonical_and_digest_bound():

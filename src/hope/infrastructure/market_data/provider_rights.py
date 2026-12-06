@@ -129,7 +129,13 @@ class ProviderRightsReview:
         *,
         include_backups: bool = False,
     ) -> MarketDataStorageAuthorization:
-        """Compile only the storage subset into the existing ingestion gate."""
+        """Compile only the storage subset into the existing ingestion gate.
+
+        The storage receipt binds this exact market-specific review, not only
+        the underlying provider correspondence.  The review digest itself
+        transitively binds the original decision receipt, contract, market,
+        complete rights matrix, validity window and retention deadline.
+        """
         if type(include_backups) is not bool:
             raise TypeError("PROVIDER_BACKUP_SCOPE_INVALID")
         required = ["MARKET_DATA_ACCESS", "RESEARCH_STORAGE", "EXCHANGE_LICENSING"]
@@ -139,7 +145,7 @@ class ProviderRightsReview:
         return MarketDataStorageAuthorization(
             source=self.source,
             provider_contract_sha256=self.provider_contract_sha256,
-            decision_receipt_sha256=self.decision_receipt_sha256,
+            decision_receipt_sha256=provider_rights_review_sha256(self),
             permission_state=state,
             usage_scope="RESEARCH_STORAGE",
             valid_from=self.valid_from,
