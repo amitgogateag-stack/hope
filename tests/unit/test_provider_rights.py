@@ -8,6 +8,7 @@ from hope.infrastructure.market_data.provider_rights import (
     parse_provider_rights_review,
     provider_rights_review_payload,
     provider_rights_review_sha256,
+    validate_provider_rights_storage_authorization,
 )
 from hope.infrastructure.market_data.storage_authorization import (
     market_data_storage_authorization_sha256,
@@ -140,6 +141,24 @@ def test_compiled_storage_authorization_binds_underlying_decision_receipt():
     assert first.storage_authorization().decision_receipt_sha256 != (
         replacement.storage_authorization().decision_receipt_sha256
     )
+
+
+def test_storage_authorization_context_requires_exact_review_and_backup_scope():
+    assessed = review(rights=set_rights(EXCHANGE_LICENSING="GRANTED"))
+    authorization = assessed.storage_authorization()
+
+    validate_provider_rights_storage_authorization(assessed, authorization)
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
+        validate_provider_rights_storage_authorization(
+            review(market="INDIA", rights=assessed.rights),
+            authorization,
+        )
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
+        validate_provider_rights_storage_authorization(
+            assessed,
+            authorization,
+            include_backups=True,
+        )
 
 
 def test_review_round_trip_is_canonical_and_digest_bound():

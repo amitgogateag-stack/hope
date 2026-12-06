@@ -25,6 +25,10 @@ from hope.infrastructure.market_data.lifecycle import (
     ingest_and_seal_market_data_windows,
 )
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    validate_provider_rights_storage_authorization,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
     market_data_storage_authorization_sha256,
@@ -44,6 +48,10 @@ from hope.infrastructure.repositories.market_data_manifest import (
 
 _LAB_DATABASE = re.compile(r"hope_[a-z0-9_]*(?:lab|test|recovery)[a-z0-9_]*")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+_MARKET_EXCHANGES = {
+    "INDIA": frozenset({"NSE", "BSE"}),
+    "USA": frozenset({"NYSE", "NASDAQ", "AMEX", "ARCA"}),
+}
 _IMPORT_RECEIPT_FIELDS = frozenset(
     {
         "schema",
@@ -85,7 +93,7 @@ _BOUND_INSTRUMENT_FIELDS = {"source_symbol", "instrument_id"}
 
 def _authorization_time(connection: Connection) -> datetime:
     """Use the database clock that governs the importing transaction."""
-    value = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
+    value: object = connection.execute(text("SELECT clock_timestamp()")).scalar_one()
     if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("MARKET_DATA_STORAGE_EVALUATED_AT_INVALID")
     return value.astimezone(UTC)
@@ -303,6 +311,7 @@ def ingest_verified_export_to_lab(
     identity_map: Mapping[tuple[str, str], UUID],
     export_path: str | Path,
     evidence: MarketDataFileEvidence,
+    provider_rights_review: ProviderRightsReview,
     storage_authorization: MarketDataStorageAuthorization,
     qualification_receipt: Mapping[str, object],
 ) -> dict[str, object]:
@@ -325,8 +334,14 @@ def ingest_verified_export_to_lab(
         raise TypeError("MARKET_DATA_LAB_REQUEST_PLAN_REQUIRED")
     if type(evidence) is not MarketDataFileEvidence:
         raise TypeError("MARKET_DATA_LAB_EVIDENCE_REQUIRED")
+    if type(provider_rights_review) is not ProviderRightsReview:
+        raise TypeError("PROVIDER_RIGHTS_REVIEW_REQUIRED")
     if type(storage_authorization) is not MarketDataStorageAuthorization:
         raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
+    validate_provider_rights_storage_authorization(
+        provider_rights_review,
+        storage_authorization,
+    )
     qualification = validate_market_data_export_qualification_receipt(
         qualification_receipt
     )
@@ -352,6 +367,11 @@ def ingest_verified_export_to_lab(
         )
     ).hexdigest()
     expected_bar_count = sum(request.expected_count for request in requests)
+    expected_instrument_ids = {
+        identity_map[(request.source, source_symbol)]
+        for request in requests
+        for source_symbol in request.source_symbols
+    }
     if (
         qualification["source"] != evidence.source
         or qualification["universe_version_id"] != str(universe_version_id)
@@ -385,6 +405,20 @@ def ingest_verified_export_to_lab(
             raise ValueError("MARKET_DATA_PRODUCTION_DATABASE_FORBIDDEN")
         if actual_database_name != expected_database_name:
             raise ValueError("MARKET_DATA_LAB_DATABASE_IDENTITY_MISMATCH")
+
+        instruments = connection.execute(
+            text(
+                "SELECT instrument_id, exchange FROM instruments "
+                "WHERE instrument_id = ANY(:instrument_ids)"
+            ),
+            {"instrument_ids": list(expected_instrument_ids)},
+        ).all()
+        exchanges = {row.instrument_id: row.exchange for row in instruments}
+        if set(exchanges) != expected_instrument_ids or any(
+            exchange not in _MARKET_EXCHANGES[provider_rights_review.market]
+            for exchange in exchanges.values()
+        ):
+            raise ValueError("PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH")
 
         SqlAlchemyMarketDataCoverageManifestRepository(connection).declare(
             dataset_version_id,

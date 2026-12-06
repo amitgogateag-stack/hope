@@ -25,8 +25,13 @@ use separate receipts. The receipt can compile only its storage subset into the
 existing `MarketDataStorageAuthorization`. The compiled authorization records
 the SHA-256 of the complete review as its decision receipt, so it transitively
 binds the original correspondence and cannot be substituted between India and
-USA without changing the authorization digest. The transactional import and
-dashboard gates continue to enforce that authorization independently.
+USA without changing the authorization digest. The transactional LAB importer
+requires the exact review alongside its compiled authorization and verifies,
+before opening provider bytes, that every destination instrument belongs to an
+exchange allowed by that review's India or USA scope. A review for the other
+market, a replaced rights matrix or a separately assembled storage receipt fails
+closed. The dashboard gate continues to enforce storage and display authority
+independently.
 
 This review does not purchase a plan, accept provider terms, validate account
 entitlements, access a provider payload, grant PAPER/LIVE authority or replace

@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from hope.api.market_data_export_qualification import qualify_provider_export
 from hope.application.backtests.engine import BacktestResult, DeterministicBacktest
@@ -33,6 +33,7 @@ from hope.domain.risk.portfolio import PortfolioRiskEngine, PortfolioRiskLimits
 from hope.domain.signal.models import Signal, SignalType
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
@@ -175,18 +176,37 @@ def ingest_synthetic(
         provider_contract_sha256=hashlib.sha256(b"HOPE synthetic fixture contract").hexdigest(),
         observed_at=observed_at,
     )
-    authorization = MarketDataStorageAuthorization(
+    instrument = identities[request.source, source_symbol]
+    exchange = connection.execute(
+        text("SELECT exchange FROM instruments WHERE instrument_id=:instrument"),
+        {"instrument": instrument},
+    ).scalar_one()
+    if exchange in {"NSE", "BSE"}:
+        market = "INDIA"
+    elif exchange in {"NYSE", "NASDAQ", "AMEX", "ARCA"}:
+        market = "USA"
+    else:
+        raise ValueError("SYNTHETIC_PROVIDER_RIGHTS_MARKET_UNAVAILABLE")
+    provider_rights_review = ProviderRightsReview(
         source=request.source,
+        market=market,
         provider_contract_sha256=evidence.provider_contract_sha256,
         decision_receipt_sha256=hashlib.sha256(b"HOPE synthetic fixture grant").hexdigest(),
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
+        rights=(
+            ("MARKET_DATA_ACCESS", "GRANTED"),
+            ("RESEARCH_STORAGE", "GRANTED"),
+            ("PRIVATE_DASHBOARD_DISPLAY", "GRANTED"),
+            ("DERIVED_ANALYTICS", "GRANTED"),
+            ("BACKTESTING", "GRANTED"),
+            ("PAPER_SIMULATION", "GRANTED"),
+            ("BACKUP_RETENTION", "PENDING"),
+            ("EXCHANGE_LICENSING", "GRANTED"),
+        ),
         valid_from=observed_at,
         valid_until=observed_at + timedelta(hours=2),
         retain_until=observed_at + timedelta(hours=1),
-        display_permitted=True,
     )
-    instrument = identities[request.source, source_symbol]
+    authorization = provider_rights_review.storage_authorization()
     plan = {
         "schema": "hope.market-data-export-plan.v1",
         "universe_version_id": str(universe),
@@ -220,6 +240,7 @@ def ingest_synthetic(
         identity_map=identities,
         export_path=export,
         evidence=evidence,
+        provider_rights_review=provider_rights_review,
         storage_authorization=authorization,
         qualification_receipt=qualified,
     )

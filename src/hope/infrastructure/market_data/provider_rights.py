@@ -8,6 +8,7 @@ answered explicitly remain pending and therefore fail closed.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from typing import cast
 
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
+    market_data_storage_authorization_sha256,
 )
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -175,6 +177,31 @@ def provider_rights_review_sha256(review: ProviderRightsReview) -> str:
     payload = provider_rights_review_payload(review)
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def validate_provider_rights_storage_authorization(
+    review: ProviderRightsReview,
+    authorization: MarketDataStorageAuthorization,
+    *,
+    include_backups: bool = False,
+) -> None:
+    """Require the exact storage receipt compiled from this reviewed decision.
+
+    The storage receipt deliberately remains a small ingestion-facing contract.
+    This contextual verifier prevents a caller from presenting a different
+    market review, rights matrix, validity window or retention policy while
+    reusing the same provider source and contract digest.
+    """
+    if type(review) is not ProviderRightsReview:
+        raise TypeError("PROVIDER_RIGHTS_REVIEW_REQUIRED")
+    if type(authorization) is not MarketDataStorageAuthorization:
+        raise TypeError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
+    expected = review.storage_authorization(include_backups=include_backups)
+    if not hmac.compare_digest(
+        market_data_storage_authorization_sha256(expected),
+        market_data_storage_authorization_sha256(authorization),
+    ):
+        raise ValueError("PROVIDER_RIGHTS_STORAGE_AUTHORIZATION_MISMATCH")
 
 
 def parse_provider_rights_review(payload: object) -> ProviderRightsReview:
