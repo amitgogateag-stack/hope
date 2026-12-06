@@ -298,12 +298,23 @@ def _bundle(path: Path) -> dict[str, object]:
         "cases": metric_cases,
         "evidence_sha256": hashlib.sha256(evidence_raw).hexdigest(),
     })
-    inventory_raw = _write(path / "database-inventory.json", [
+    inventory = [
         ["hope", 16384, "hope"], ["postgres", 5, "postgres"],
-    ])
+    ]
+    inventory_before_raw = _write(
+        path / "database-inventory-before.json", inventory,
+    )
+    inventory_after_raw = _write(
+        path / "database-inventory-after.json", inventory,
+    )
     summary: dict[str, object] = {
         "admission_authority": False,
-        "database_inventory_sha256": hashlib.sha256(inventory_raw).hexdigest(),
+        "database_inventory_before_sha256": hashlib.sha256(
+            inventory_before_raw
+        ).hexdigest(),
+        "database_inventory_after_sha256": hashlib.sha256(
+            inventory_after_raw
+        ).hexdigest(),
         "database_inventory_unchanged": True,
         "evidence_sha256": hashlib.sha256(evidence_raw).hexdigest(),
         "holdout_studies": 8,
@@ -314,7 +325,7 @@ def _bundle(path: Path) -> dict[str, object]:
         "ranking_publications": 8,
         "regime_markets": 2,
         "scenario_receipts": 6,
-        "schema": "hope.synthetic-served-runtime-qualification.v1",
+        "schema": "hope.synthetic-served-runtime-qualification.v2",
         "source_commit": SOURCE,
         "tested_commit": TESTED,
     }
@@ -336,7 +347,8 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
     "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
     "nested_payload", "regime_authority", "holdout_authority",
     "ranking_authority", "scenario_semantic", "metrics_semantic",
-    "metrics_authority", "result_fingerprint", "result_provenance", "extra_file",
+    "metrics_authority", "result_fingerprint", "result_provenance",
+    "inventory_changed", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -350,8 +362,17 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
         _write(directory / "qualification.json", summary)
     elif fault == "inventory":
         rows = [["hope", 16384, "hope"], ["hope", 16385, "hope"]]
-        raw = _write(directory / "database-inventory.json", rows)
-        summary["database_inventory_sha256"] = hashlib.sha256(raw).hexdigest()
+        raw = _write(directory / "database-inventory-before.json", rows)
+        summary["database_inventory_before_sha256"] = hashlib.sha256(
+            raw
+        ).hexdigest()
+        _write(directory / "qualification.json", summary)
+    elif fault == "inventory_changed":
+        rows = [["hope", 16384, "hope"], ["postgres", 6, "postgres"]]
+        raw = _write(directory / "database-inventory-after.json", rows)
+        summary["database_inventory_after_sha256"] = hashlib.sha256(
+            raw
+        ).hexdigest()
         _write(directory / "qualification.json", summary)
     elif fault == "identity":
         summary["source_commit"] = "c" * 40
