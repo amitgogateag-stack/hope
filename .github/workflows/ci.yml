@@ -145,7 +145,13 @@ jobs:
           HOPE_TEST_POSTGRES_MAJOR: ${{ matrix.postgres.major }}
           HOPE_SERVED_RUNTIME_ACCEPTANCE: "1"
           HOPE_SYNTHETIC_RUNTIME_QUALIFICATION_DIR: artifacts/synthetic-runtime-qualification
-        run: pytest -q -s tests/integration/test_synthetic_served_runtime_postgres.py
+        run: |
+          pytest -q -s tests/integration/test_synthetic_served_runtime_postgres.py
+          python -m hope.api.served_runtime_qualification \
+            --directory "$HOPE_SYNTHETIC_RUNTIME_QUALIFICATION_DIR" \
+            --source-commit "$HOPE_SOURCE_COMMIT" \
+            --tested-commit "$HOPE_TESTED_COMMIT" \
+            --postgres-major "$HOPE_TEST_POSTGRES_MAJOR"
       - name: Preserve served runtime qualification
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
