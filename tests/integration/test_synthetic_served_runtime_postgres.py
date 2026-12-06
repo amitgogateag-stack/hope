@@ -61,6 +61,7 @@ def test_served_runtime_publishes_complete_research_evidence(
             postgres_engine.url.render_as_string(hide_password=False),
             postgres,
             lock.fileno(),
+            reservation_path=None,
         )
 
     assert observed_postgres == postgres
