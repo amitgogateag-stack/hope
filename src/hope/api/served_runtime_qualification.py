@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from hope.api.dashboard_regimes import verified_synthetic_regimes
+from hope.application.backtests.evidence import read_backtest_result_projection
 from hope.application.experiments.regime_hypotheses import (
     HYPOTHESES as HYPOTHESIS_BINDINGS,
     ResearchHypothesis,
@@ -22,9 +23,11 @@ from hope.application.experiments.regime_hypotheses import (
 from hope.application.experiments.ranking_publication import (
     verify_ranking_publication_receipt,
 )
+from hope.application.experiments.research_runs import research_result_fingerprint
 
 
 SCHEMA = "hope.synthetic-served-runtime-qualification.v1"
+METRICS_LIMIT = 3_100_000
 FILES = frozenset({
     "database-inventory.json",
     "evidence.json",
@@ -74,10 +77,14 @@ HOLDOUT_FOLD_FIELDS = {
     "start", "end", "trace", "bars_sha256", "fills", "decisions", "measurements",
 }
 METRIC_FIELDS = {
+    "canonical_result",
     "research_evidence_recorded_at", "point_in_time_as_of", "result_fingerprint",
     "max_drawdown", "total_return", "backtest_realized_pnl",
     "backtest_unrealized_pnl", "backtest_commissions", "equity_curve",
     "trade_analytics", "unfilled_orders", "simulated_outcome", "simulated_reason",
+}
+CERTIFIED_RESULT_FIELDS = {
+    "schema", "execution_provenance", "research_provenance", "backtest",
 }
 TRADE_METRIC_FIELDS = {
     "completed_trades", "gross_profit", "gross_loss", "net_profit", "net_loss",
@@ -193,6 +200,24 @@ def _verify_metric_payload(
     realized = _decimal(metric.get("backtest_realized_pnl"), nullable=True)
     unrealized = _decimal(metric.get("backtest_unrealized_pnl"), nullable=True)
     commissions = _decimal(metric.get("backtest_commissions"), nullable=True)
+    canonical_result, result_fingerprint = research_result_fingerprint(
+        metric.get("canonical_result")
+    )
+    if (
+        type(canonical_result) is not dict
+        or set(canonical_result) != CERTIFIED_RESULT_FIELDS
+        or canonical_result.get("schema") != "hope.certified-backtest-result.v3"
+        or result_fingerprint != metric.get("result_fingerprint")
+    ):
+        raise ValueError("qualification result fingerprint mismatch")
+    backtest = canonical_result.get("backtest")
+    if type(backtest) is not dict:
+        raise ValueError("qualification result fingerprint mismatch")
+    read_backtest_result_projection(backtest)
+    backtest_result = backtest["result"]
+    backtest_metrics = backtest_result["metrics"]
+    valuations = backtest_result["valuations"]
+    last_valuation = valuations[-1] if valuations else {}
     if total_return is None or max_drawdown is None:
         raise ValueError("qualification metric mismatch")
     if (
@@ -206,6 +231,12 @@ def _verify_metric_payload(
         or metric["unfilled_orders"] < 0
         or metric.get("simulated_outcome") != scenario
         or metric.get("simulated_reason") != SIMULATED_REASONS[scenario]
+        or backtest_metrics.get("total_return") != metric.get("total_return")
+        or backtest_metrics.get("max_drawdown") != metric.get("max_drawdown")
+        or len(backtest_result["unfilled_order_ids"]) != metric["unfilled_orders"]
+        or last_valuation.get("realized_pnl") != metric.get("backtest_realized_pnl")
+        or last_valuation.get("unrealized_pnl") != metric.get("backtest_unrealized_pnl")
+        or last_valuation.get("commissions") != metric.get("backtest_commissions")
     ):
         raise ValueError("qualification metric mismatch")
 
@@ -250,6 +281,21 @@ def _verify_metric_payload(
         raise ValueError("qualification trade metric mismatch")
 
     curve = metric.get("equity_curve")
+    valuation_count = len(valuations)
+    point_count = min(valuation_count, 32)
+    indices = (
+        range(valuation_count)
+        if valuation_count <= point_count
+        else (index * (valuation_count - 1) // (point_count - 1)
+              for index in range(point_count))
+    )
+    expected_curve = {
+        "valuation_count": valuation_count,
+        "points": [
+            [valuations[index]["as_of"], valuations[index]["equity"]]
+            for index in indices
+        ],
+    }
     if (
         type(curve) is not dict
         or set(curve) != EQUITY_CURVE_FIELDS
@@ -257,6 +303,7 @@ def _verify_metric_payload(
         or curve["valuation_count"] != receipt.get("persisted_bars")
         or type(curve.get("points")) is not list
         or len(curve["points"]) != min(curve["valuation_count"], 32)
+        or curve != expected_curve
     ):
         raise ValueError("qualification equity curve mismatch")
     previous = None
@@ -504,7 +551,13 @@ def verify(
     if names != FILES:
         raise ValueError("qualification file set mismatch")
 
-    raw = {name: _read(directory / name) for name in FILES}
+    raw = {
+        name: _read(
+            directory / name,
+            METRICS_LIMIT if name == "metrics.json" else 700_000,
+        )
+        for name in FILES
+    }
     evidence = _object(raw["evidence.json"], "evidence.json")
     metrics = _object(raw["metrics.json"], "metrics.json")
     summary = _object(raw["qualification.json"], "qualification.json")

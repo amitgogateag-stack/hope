@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENT_CONTROLLER = "if(typeof document!=='undefined') {"
@@ -54,8 +56,9 @@ def test_runtime_publishes_all_verified_research_evidence() -> None:
         assert runtime.count(preview_option) == 1
 
 
+@pytest.mark.parametrize("qualification", [False, True])
 def test_runtime_binds_every_producer_to_the_atomic_preview(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, qualification: bool,
 ) -> None:
     runtime_path = ROOT / "deploy/synthetic_research/runtime.py"
     specification = importlib.util.spec_from_file_location(
@@ -72,7 +75,10 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
         if "pytest" in command:
             metrics = tmp_path / "metrics"
             metrics.mkdir()
-            (metrics / "case.json").write_text("{}\n", encoding="utf-8")
+            (metrics / "case.json").write_text(
+                '{"canonical_result":{"large":"qualification-only"},"kept":1}\n',
+                encoding="utf-8",
+            )
         if "hope.api.synthetic_preview" in command:
             preview = tmp_path / "preview"
             preview.mkdir()
@@ -90,6 +96,7 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
         "17",
         42,
         reservation_path=tmp_path / "state/.database-reservation.json",
+        qualification=qualification,
     )
 
     pytest_command, pytest_options = calls[0]
@@ -124,7 +131,10 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
     evidence, postgres, metrics = result
     assert json.loads(evidence)["receipts"] == {"case.json": "{}"}
     assert postgres == "17"
-    assert json.loads(metrics)["cases"] == {"case.json": {}}
+    expected = {"kept": 1}
+    if qualification:
+        expected["canonical_result"] = {"large": "qualification-only"}
+    assert json.loads(metrics)["cases"] == {"case.json": expected}
 
 
 def test_runtime_metrics_plugin_ignores_other_producer_modules() -> None:

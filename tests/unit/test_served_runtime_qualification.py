@@ -11,6 +11,7 @@ from hope.application.experiments.ranking_publication import ranking_publication
 from hope.application.experiments.regime_hypotheses import (
     HYPOTHESES as REGIME_HYPOTHESES,
 )
+from hope.application.experiments.research_runs import research_result_fingerprint
 from hope.application.experiments.strategy_ranking import rank_hypothesis_studies
 from hope.api.served_runtime_qualification import (
     HYPOTHESES,
@@ -26,6 +27,60 @@ from test_synthetic_receipt_bundle import _receipt as _scenario_receipt
 
 SOURCE = "a" * 40
 TESTED = "b" * 40
+
+
+def _result_evidence(point: datetime, *, filled: bool) -> tuple[dict, str, dict]:
+    valuations = []
+    for index in range(41):
+        final = filled and index == 40
+        valuations.append({
+            "as_of": (point - timedelta(minutes=40 - index)).isoformat(),
+            "cash": "799.75996" if final else "1000",
+            "market_value": "200" if final else "0",
+            "realized_pnl": "0",
+            "unrealized_pnl": "-0.04" if final else "0",
+            "commissions": "0.20004" if final else "0",
+            "equity": "999.75996" if final else "1000",
+            "total_pnl": "-0.24004" if final else "0",
+        })
+    backtest = {
+        "schema": "hope.backtest-result.v1",
+        "result": {
+            "initial_cash": "1000",
+            "final_state": {
+                "cash": "799.75996" if filled else "1000",
+                "positions": {},
+            },
+            "events": [],
+            "valuations": valuations,
+            "metrics": {
+                "initial_equity": "1000",
+                "final_equity": "999.75996" if filled else "1000",
+                "total_pnl": "-0.24004" if filled else "0",
+                "total_return": "-0.00024004" if filled else "0",
+                "max_drawdown": "0.00024004" if filled else "0",
+                "volatility": "0",
+                "sharpe": "0",
+                "downside_deviation": "0",
+                "sortino": "0",
+            },
+            "unfilled_order_ids": [],
+            "decisions": [],
+        },
+    }
+    canonical, fingerprint = research_result_fingerprint({
+        "schema": "hope.certified-backtest-result.v3",
+        "execution_provenance": {},
+        "research_provenance": {},
+        "backtest": backtest,
+    })
+    points = [
+        [valuations[index]["as_of"], valuations[index]["equity"]]
+        for index in (
+            item * 40 // 31 for item in range(32)
+        )
+    ]
+    return canonical, fingerprint, {"valuation_count": 41, "points": points}
 
 
 def _write(path: Path, value: object) -> bytes:
@@ -68,22 +123,19 @@ def _bundle(path: Path) -> dict[str, object]:
         point_in_time = value["snapshot"]["projections"]["market_data"]["latest_event_at"]
         point = datetime.fromisoformat(point_in_time)
         filled = scenario == "FILLED"
-        points = [
-            [
-                (point - timedelta(minutes=31 - index)).isoformat(),
-                "999.75996" if filled and index == 31 else "1000",
-            ]
-            for index in range(32)
-        ]
+        canonical_result, result_fingerprint, curve = _result_evidence(
+            point, filled=filled,
+        )
         metric_cases[name] = {
+            "canonical_result": canonical_result,
             "backtest_commissions": "0.20004" if filled else "0",
             "backtest_realized_pnl": "0",
             "backtest_unrealized_pnl": "-0.04" if filled else "0",
-            "equity_curve": {"points": points, "valuation_count": 41},
+            "equity_curve": curve,
             "max_drawdown": "0.00024004" if filled else "0",
             "point_in_time_as_of": point_in_time,
             "research_evidence_recorded_at": value["snapshot"]["generated_at"],
-            "result_fingerprint": hashlib.sha256(name.encode()).hexdigest(),
+            "result_fingerprint": result_fingerprint,
             "simulated_outcome": scenario,
             "simulated_reason": {
                 "FILLED": "PORTFOLIO_RISK_APPROVED",
@@ -257,7 +309,7 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
     "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
     "nested_payload", "regime_authority", "holdout_authority",
     "ranking_authority", "scenario_semantic", "metrics_semantic",
-    "metrics_authority", "extra_file",
+    "metrics_authority", "result_fingerprint", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -328,11 +380,18 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
         ).hexdigest()
         evidence["manifest"] = _canonical(manifest)
         _rebind_evidence(directory, summary, evidence)
-    elif fault in {"metrics_semantic", "metrics_authority"}:
+    elif fault in {"metrics_semantic", "metrics_authority", "result_fingerprint"}:
         metrics = json.loads((directory / "metrics.json").read_bytes())
         observed = metrics["cases"]["SYNTHETIC_LAB_USA_NO_TRADE.json"]
         if fault == "metrics_semantic":
             observed["simulated_outcome"] = "FILLED"
+        elif fault == "result_fingerprint":
+            observed["canonical_result"]["backtest"]["result"]["metrics"][
+                "total_return"
+            ] = "0.01"
+            _, observed["result_fingerprint"] = research_result_fingerprint(
+                observed["canonical_result"]
+            )
         else:
             observed["operational_paper"] = False
         raw = _write(directory / "metrics.json", metrics)

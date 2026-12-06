@@ -62,6 +62,7 @@ def test_served_runtime_publishes_complete_research_evidence(
             postgres,
             lock.fileno(),
             reservation_path=None,
+            qualification=True,
         )
 
     assert observed_postgres == postgres
