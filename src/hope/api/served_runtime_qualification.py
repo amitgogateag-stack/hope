@@ -37,6 +37,14 @@ SUMMARY_KEYS = frozenset({
     "tested_commit",
 })
 COMMIT = re.compile(r"[a-f0-9]{40}")
+MARKETS = frozenset({"INDIA", "USA"})
+HYPOTHESES = frozenset({
+    "BREAKOUT",
+    "DEFENSIVE_RELATIVE_STRENGTH",
+    "RELATIVE_STRENGTH_RECOVERY",
+    "RSI2_REVERSAL",
+})
+REGIMES = frozenset({"BEAR_TREND", "BULL_TREND", "RECOVERY", "SIDEWAYS"})
 
 
 def _read(path: Path, limit: int = 700_000) -> bytes:
@@ -134,6 +142,13 @@ def verify(
         or type(regimes) is not dict
         or type(holdouts) is not dict
         or type(rankings) is not dict
+        or set(regimes) != MARKETS
+        or set(holdouts) != MARKETS
+        or set(rankings) != MARKETS
+        or any(type(holdouts[market]) is not dict for market in MARKETS)
+        or any(type(rankings[market]) is not dict for market in MARKETS)
+        or any(set(holdouts[market]) != HYPOTHESES for market in MARKETS)
+        or any(set(rankings[market]) != REGIMES for market in MARKETS)
         or set(metrics) != {"cases", "evidence_sha256"}
         or type(metrics["cases"]) is not dict
         or set(metrics["cases"]) != set(receipts)
@@ -143,15 +158,15 @@ def verify(
     counts = (
         len(receipts),
         len(regimes),
-        sum(len(value) for value in holdouts.values() if type(value) is list),
-        sum(len(value) for value in rankings.values() if type(value) is list),
+        sum(len(value) for value in holdouts.values()),
+        sum(len(value) for value in rankings.values()),
     )
     if counts != (
         summary.get("scenario_receipts"),
         summary.get("regime_markets"),
         summary.get("holdout_studies"),
         summary.get("ranking_publications"),
-    ) or any(type(value) is not list for value in (*holdouts.values(), *rankings.values())):
+    ):
         raise ValueError("qualification evidence count mismatch")
 
     if type(inventory) is not list or not inventory:
