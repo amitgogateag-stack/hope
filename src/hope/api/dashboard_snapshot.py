@@ -30,7 +30,11 @@ from hope.infrastructure.durable_file import durable_replace
 from hope.infrastructure.repositories.market_data_manifest import (
     manifest_evidence,
     manifest_file_evidence,
+    manifest_provider_rights_review,
     manifest_storage_authorization,
+)
+from hope.infrastructure.market_data.provider_rights import (
+    validate_provider_rights_storage_authorization,
 )
 
 
@@ -85,20 +89,35 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
             return unavailable("MANIFEST_INVALID")
         try:
             authorization = manifest_storage_authorization(manifest)
+            rights_review = manifest_provider_rights_review(manifest)
             evidence = manifest_file_evidence(manifest)
         except (TypeError, ValueError):
             return unavailable("PROVIDER_AUTHORIZATION_INVALID")
         has_provider_evidence = "provider_evidence" in manifest
         if has_provider_evidence and authorization is None:
             return unavailable("PROVIDER_AUTHORIZATION_REQUIRED")
-        if not has_provider_evidence and authorization is not None:
+        if has_provider_evidence and rights_review is None:
+            return unavailable("PROVIDER_AUTHORIZATION_REQUIRED")
+        if not has_provider_evidence and (
+            authorization is not None or rights_review is not None
+        ):
             return unavailable("PROVIDER_AUTHORIZATION_INVALID")
         if authorization is not None:
-            if evidence is None:
+            if evidence is None or rights_review is None:
                 return unavailable("MANIFEST_INVALID")
+            try:
+                validate_provider_rights_storage_authorization(
+                    rights_review,
+                    authorization,
+                )
+            except (TypeError, ValueError):
+                return unavailable("PROVIDER_AUTHORIZATION_INVALID")
             if authorization.permission_state != "GRANTED":
                 return unavailable("PROVIDER_PERMISSION_NOT_GRANTED")
-            if authorization.display_permitted is not True:
+            if (
+                authorization.display_permitted is not True
+                or rights_review.state("PRIVATE_DASHBOARD_DISPLAY") != "GRANTED"
+            ):
                 return unavailable("PROVIDER_DISPLAY_NOT_PERMITTED")
             if observed_at >= authorization.retain_until:
                 return unavailable("PROVIDER_RETENTION_EXPIRED")
@@ -106,6 +125,10 @@ def _market_data_projection(connection: Connection, generated: datetime) -> dict
                 return unavailable("PROVIDER_AUTHORIZATION_NOT_CURRENT")
             try:
                 authorization.authorize(evidence, evaluated_at=observed_at)
+                rights_review.require(
+                    "PRIVATE_DASHBOARD_DISPLAY",
+                    evaluated_at=observed_at,
+                )
             except (TypeError, ValueError):
                 return unavailable("PROVIDER_AUTHORIZATION_INVALID")
             if retention_deadline is None or authorization.retain_until < retention_deadline:

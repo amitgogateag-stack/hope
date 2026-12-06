@@ -41,8 +41,10 @@ from hope.infrastructure.repositories.market_data_manifest import (
     SqlAlchemyMarketDataCoverageManifestRepository,
     build_market_data_manifest,
     manifest_evidence,
+    manifest_provider_rights_review,
     manifest_universe_version_id,
     validate_manifest_file_evidence,
+    validate_manifest_provider_rights_review,
     validate_manifest_storage_authorization,
 )
 
@@ -79,6 +81,7 @@ _BOUND_MANIFEST_FIELDS = {
     "universe_version_id",
     "windows",
     "provider_evidence",
+    "provider_rights_review",
     "storage_authorization",
 }
 _BOUND_WINDOW_FIELDS = {
@@ -237,8 +240,18 @@ def validate_bound_lab_import_receipt(
         ):
             raise ValueError("MARKET_DATA_LAB_IMPORT_MANIFEST_CONTEXT_MISMATCH")
         validate_manifest_file_evidence(persisted_manifest, evidence)
+        declared_review = manifest_provider_rights_review(persisted_manifest)
+        validate_manifest_provider_rights_review(
+            persisted_manifest, declared_review
+        )
         validate_manifest_storage_authorization(
             persisted_manifest, storage_authorization
+        )
+        if declared_review is None:
+            raise ValueError("PROVIDER_RIGHTS_REVIEW_REQUIRED")
+        validate_provider_rights_storage_authorization(
+            declared_review,
+            storage_authorization,
         )
     except (TypeError, ValueError) as error:
         raise ValueError(
@@ -251,6 +264,7 @@ def validate_bound_lab_import_receipt(
     ).encode("utf-8")
     persisted_manifest_sha256 = hashlib.sha256(canonical_manifest).hexdigest()
     qualification_manifest = dict(persisted_manifest)
+    qualification_manifest.pop("provider_rights_review")
     qualification_manifest.pop("storage_authorization")
     qualification_manifest_sha256 = hashlib.sha256(
         json.dumps(
@@ -426,6 +440,7 @@ def ingest_verified_export_to_lab(
             requests,
             identity_map=identity_map,
             provider_evidence=evidence,
+            provider_rights_review=provider_rights_review,
             storage_authorization=storage_authorization,
         )
         batches = ingest_and_seal_market_data_windows(
@@ -435,6 +450,7 @@ def ingest_verified_export_to_lab(
             dataset_version_id,
             requests,
             identity_map=identity_map,
+            provider_rights_review=provider_rights_review,
             storage_authorization=storage_authorization,
         )
         result = (

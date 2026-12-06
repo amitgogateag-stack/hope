@@ -12,8 +12,8 @@ from hope.api.dashboard_snapshot import _market_data_projection
 from hope.domain.market_data.models import MarketBar
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
-from hope.infrastructure.market_data.storage_authorization import (
-    MarketDataStorageAuthorization,
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
 )
 from hope.infrastructure.postgres.migrations import apply_migrations
 from hope.infrastructure.repositories.market_bars import SqlAlchemyMarketBarSink
@@ -112,23 +112,36 @@ def _seed_sealed_provider_dataset(connection, *, display_permitted):
         provider_contract_sha256="b" * 64,
         observed_at=end_time,
     )
-    authorization = MarketDataStorageAuthorization(
+    review = ProviderRightsReview(
         source=source,
+        market="USA",
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
+        rights=(
+            ("MARKET_DATA_ACCESS", "GRANTED"),
+            ("RESEARCH_STORAGE", "GRANTED"),
+            (
+                "PRIVATE_DASHBOARD_DISPLAY",
+                "GRANTED" if display_permitted else "PENDING",
+            ),
+            ("DERIVED_ANALYTICS", "PENDING"),
+            ("BACKTESTING", "PENDING"),
+            ("PAPER_SIMULATION", "PENDING"),
+            ("BACKUP_RETENTION", "PENDING"),
+            ("EXCHANGE_LICENSING", "GRANTED"),
+        ),
         valid_from=observed_at - timedelta(days=3),
         valid_until=observed_at + timedelta(days=2),
         retain_until=observed_at + timedelta(days=1),
-        display_permitted=display_permitted,
     )
+    authorization = review.storage_authorization()
     SqlAlchemyMarketDataCoverageManifestRepository(connection).declare(
         version_id,
         universe_version_id,
         (request,),
         identity_map=identities,
         provider_evidence=evidence,
+        provider_rights_review=review,
         storage_authorization=authorization,
     )
     SqlAlchemyMarketBarSink(connection).append(
@@ -152,6 +165,7 @@ def _seed_sealed_provider_dataset(connection, *, display_permitted):
         (request,),
         identity_map=identities,
         provider_evidence=evidence,
+        provider_rights_review=review,
         storage_authorization=authorization,
     )
     return observed_at

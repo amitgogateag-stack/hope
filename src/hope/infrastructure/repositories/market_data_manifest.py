@@ -14,6 +14,12 @@ from hope.infrastructure.market_data.file_provider import (
     parse_market_data_file_evidence,
 )
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    parse_provider_rights_review,
+    provider_rights_review_payload,
+    validate_provider_rights_storage_authorization,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
     market_data_storage_authorization_payload,
@@ -35,6 +41,7 @@ class SqlAlchemyMarketDataCoverageManifestRepository:
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        provider_rights_review: ProviderRightsReview | None = None,
         storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         if not isinstance(dataset_version_id, UUID):
@@ -47,6 +54,7 @@ class SqlAlchemyMarketDataCoverageManifestRepository:
             requests,
             identity_map=identity_map,
             provider_evidence=provider_evidence,
+            provider_rights_review=provider_rights_review,
             storage_authorization=storage_authorization,
         )
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -152,6 +160,7 @@ def build_market_data_manifest(
     *,
     identity_map: Mapping[tuple[str, str], UUID],
     provider_evidence: MarketDataFileEvidence | None = None,
+    provider_rights_review: ProviderRightsReview | None = None,
     storage_authorization: MarketDataStorageAuthorization | None = None,
 ) -> dict[str, object]:
     if not isinstance(universe_version_id, UUID):
@@ -214,6 +223,8 @@ def build_market_data_manifest(
     if storage_authorization is not None:
         if provider_evidence is None:
             raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRES_EVIDENCE")
+        if provider_rights_review is None:
+            raise ValueError("PROVIDER_RIGHTS_REVIEW_REQUIRED")
         if storage_authorization.source != provider_evidence.source:
             raise ValueError("MARKET_DATA_STORAGE_SOURCE_MISMATCH")
         if (
@@ -221,9 +232,18 @@ def build_market_data_manifest(
             != provider_evidence.provider_contract_sha256
         ):
             raise ValueError("MARKET_DATA_STORAGE_CONTRACT_DIGEST_MISMATCH")
+        validate_provider_rights_storage_authorization(
+            provider_rights_review,
+            storage_authorization,
+        )
+        payload["provider_rights_review"] = provider_rights_review_payload(
+            provider_rights_review
+        )
         payload["storage_authorization"] = market_data_storage_authorization_payload(
             storage_authorization
         )
+    elif provider_rights_review is not None:
+        raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRED")
     return payload
 
 
@@ -239,6 +259,29 @@ def manifest_storage_authorization(
     if "storage_authorization" not in manifest:
         return None
     return parse_market_data_storage_authorization(manifest["storage_authorization"])
+
+
+def manifest_provider_rights_review(
+    manifest: Mapping[str, object],
+) -> ProviderRightsReview | None:
+    if "provider_rights_review" not in manifest:
+        return None
+    return parse_provider_rights_review(manifest["provider_rights_review"])
+
+
+def validate_manifest_provider_rights_review(
+    manifest: Mapping[str, object],
+    provider_rights_review: ProviderRightsReview | None,
+) -> None:
+    declared = manifest_provider_rights_review(manifest)
+    if declared is None and provider_rights_review is None:
+        return
+    if declared is None or provider_rights_review is None:
+        raise ValueError("PROVIDER_RIGHTS_REVIEW_MISMATCH")
+    if provider_rights_review_payload(declared) != provider_rights_review_payload(
+        provider_rights_review
+    ):
+        raise ValueError("PROVIDER_RIGHTS_REVIEW_MISMATCH")
 
 
 def validate_manifest_storage_authorization(

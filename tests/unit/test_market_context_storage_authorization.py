@@ -7,6 +7,7 @@ import pytest
 
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
@@ -37,23 +38,33 @@ def _provider_bound_manifest(
         provider_contract_sha256="b" * 64,
         observed_at=T0 + timedelta(days=1, minutes=1),
     )
-    authorization = MarketDataStorageAuthorization(
+    review = ProviderRightsReview(
         source=source,
+        market="INDIA" if "INDIA" in source else "USA",
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
+        rights=(
+            ("MARKET_DATA_ACCESS", "GRANTED"),
+            ("RESEARCH_STORAGE", "GRANTED"),
+            ("PRIVATE_DASHBOARD_DISPLAY", "PENDING"),
+            ("DERIVED_ANALYTICS", "PENDING"),
+            ("BACKTESTING", "PENDING"),
+            ("PAPER_SIMULATION", "PENDING"),
+            ("BACKUP_RETENTION", "PENDING"),
+            ("EXCHANGE_LICENSING", "GRANTED"),
+        ),
         valid_from=T0 - timedelta(days=1),
         valid_until=T0 + timedelta(days=31),
         retain_until=T0 + timedelta(days=30),
-        display_permitted=False,
     )
+    authorization = review.storage_authorization()
     return (
         build_market_data_manifest(
             uuid4(),
             (request,),
             identity_map={(source, "SYNTHETIC"): instrument_id},
             provider_evidence=evidence,
+            provider_rights_review=review,
             storage_authorization=authorization,
         ),
         authorization,
@@ -118,7 +129,11 @@ def test_legacy_manifest_cannot_accept_injected_storage_authority():
     legacy_manifest = {
         key: value
         for key, value in provider_manifest.items()
-        if key not in {"provider_evidence", "storage_authorization"}
+        if key not in {
+            "provider_evidence",
+            "provider_rights_review",
+            "storage_authorization",
+        }
     }
 
     _verify_read_side_storage_authorization(

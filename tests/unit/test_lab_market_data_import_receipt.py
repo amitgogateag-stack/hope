@@ -18,6 +18,7 @@ from hope.application.market_data.export_qualification_receipt import (
 )
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
     market_data_storage_authorization_sha256,
@@ -65,17 +66,26 @@ def bound_context():
         provider_contract_sha256="c" * 64,
         observed_at=observed,
     )
-    authorization = MarketDataStorageAuthorization(
+    review = ProviderRightsReview(
         source=evidence.source,
+        market="USA",
         provider_contract_sha256=evidence.provider_contract_sha256,
         decision_receipt_sha256="9" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
+        rights=(
+            ("MARKET_DATA_ACCESS", "GRANTED"),
+            ("RESEARCH_STORAGE", "GRANTED"),
+            ("PRIVATE_DASHBOARD_DISPLAY", "PENDING"),
+            ("DERIVED_ANALYTICS", "PENDING"),
+            ("BACKTESTING", "PENDING"),
+            ("PAPER_SIMULATION", "PENDING"),
+            ("BACKUP_RETENTION", "PENDING"),
+            ("EXCHANGE_LICENSING", "GRANTED"),
+        ),
         valid_from=started - timedelta(minutes=1),
         valid_until=started + timedelta(days=11),
         retain_until=started + timedelta(days=10),
-        display_permitted=False,
     )
+    authorization = review.storage_authorization()
     qualification = {
         "schema": "hope.market-data-export-qualification.v2",
         "export_preflight_status": "PASS",
@@ -113,9 +123,11 @@ def bound_context():
         (request,),
         identity_map={(evidence.source, "ABC"): instrument},
         provider_evidence=evidence,
+        provider_rights_review=review,
         storage_authorization=authorization,
     )
     qualification_manifest = dict(manifest)
+    qualification_manifest.pop("provider_rights_review")
     qualification_manifest.pop("storage_authorization")
     qualification["manifest_sha256"] = hashlib.sha256(
         json.dumps(

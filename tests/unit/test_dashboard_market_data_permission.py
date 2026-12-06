@@ -9,6 +9,10 @@ import pytest
 from hope.api.dashboard_snapshot import _market_data_projection
 from hope.api import dashboard_server, snapshot_contract
 from hope.api.snapshot_contract import verified_snapshot_payload
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_payload,
+)
 
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
 
@@ -48,6 +52,27 @@ class Connection:
 
 def manifest(*, permission="GRANTED", display=True, retain_until=None):
     retain_until = retain_until or NOW + timedelta(days=10)
+    states = {
+        "MARKET_DATA_ACCESS": permission,
+        "RESEARCH_STORAGE": "GRANTED",
+        "PRIVATE_DASHBOARD_DISPLAY": "GRANTED" if display else "PENDING",
+        "DERIVED_ANALYTICS": "PENDING",
+        "BACKTESTING": "PENDING",
+        "PAPER_SIMULATION": "PENDING",
+        "BACKUP_RETENTION": "PENDING",
+        "EXCHANGE_LICENSING": "GRANTED",
+    }
+    review = ProviderRightsReview(
+        source="SYNTHETIC_TEST_ONLY",
+        market="USA",
+        provider_contract_sha256="b" * 64,
+        decision_receipt_sha256="c" * 64,
+        rights=tuple(states.items()),
+        valid_from=NOW - timedelta(days=40),
+        valid_until=NOW + timedelta(days=20),
+        retain_until=retain_until,
+    )
+    authorization = review.storage_authorization()
     return {
         "version": 2,
         "universe_version_id": "11111111-1111-1111-1111-111111111111",
@@ -72,17 +97,18 @@ def manifest(*, permission="GRANTED", display=True, retain_until=None):
             "provider_contract_sha256": "b" * 64,
             "observed_at": "2026-11-03T00:00:00+00:00",
         },
+        "provider_rights_review": provider_rights_review_payload(review),
         "storage_authorization": {
             "schema": "hope.market-data-storage-authorization.v2",
-            "source": "SYNTHETIC_TEST_ONLY",
-            "provider_contract_sha256": "b" * 64,
-            "decision_receipt_sha256": "c" * 64,
-            "permission_state": permission,
-            "usage_scope": "RESEARCH_STORAGE",
-            "valid_from": (NOW - timedelta(days=40)).isoformat(),
-            "valid_until": (NOW + timedelta(days=20)).isoformat(),
-            "retain_until": retain_until.isoformat(),
-            "display_permitted": display,
+            "source": authorization.source,
+            "provider_contract_sha256": authorization.provider_contract_sha256,
+            "decision_receipt_sha256": authorization.decision_receipt_sha256,
+            "permission_state": authorization.permission_state,
+            "usage_scope": authorization.usage_scope,
+            "valid_from": authorization.valid_from.isoformat(),
+            "valid_until": authorization.valid_until.isoformat(),
+            "retain_until": authorization.retain_until.isoformat(),
+            "display_permitted": authorization.display_permitted,
         },
     }
 
@@ -140,6 +166,30 @@ def test_provider_evidence_without_exact_authorization_fails_closed():
             "reason": reason,
         }
         assert connection.aggregated is False
+
+
+def test_storage_receipt_without_full_rights_review_fails_closed():
+    missing = manifest()
+    missing.pop("provider_rights_review")
+    connection = Connection([dataset(missing)])
+
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": "PROVIDER_AUTHORIZATION_REQUIRED",
+    }
+    assert connection.aggregated is False
+
+
+def test_display_rejects_review_detached_from_storage_authorization():
+    detached = manifest()
+    detached["provider_rights_review"]["market"] = "INDIA"
+    connection = Connection([dataset(detached)])
+
+    assert _market_data_projection(connection, NOW) == {
+        "status": "UNAVAILABLE",
+        "reason": "PROVIDER_AUTHORIZATION_INVALID",
+    }
+    assert connection.aggregated is False
 
 
 def test_expired_retention_hides_all_market_metadata():

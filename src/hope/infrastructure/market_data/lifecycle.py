@@ -17,6 +17,7 @@ from hope.infrastructure.market_data.provider import (
     MarketDataProvider,
     MarketDataRequest,
 )
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
@@ -31,6 +32,7 @@ class MarketDataVersionFinalizer(Protocol):
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        provider_rights_review: ProviderRightsReview | None = None,
         storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         ...
@@ -42,6 +44,7 @@ class MarketDataVersionFinalizer(Protocol):
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        provider_rights_review: ProviderRightsReview | None = None,
         storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         ...
@@ -56,6 +59,7 @@ def ingest_and_seal_market_data_windows(
     *,
     identity_map: Mapping[tuple[str, str], UUID],
     session_calendar: MarketSessionCalendar | None = None,
+    provider_rights_review: ProviderRightsReview | None = None,
     storage_authorization: MarketDataStorageAuthorization | None = None,
 ) -> tuple[NormalizedMarketBarBatch, ...]:
     """Ingest deterministic windows only after durable-manifest preflight.
@@ -130,12 +134,15 @@ def ingest_and_seal_market_data_windows(
     provider_evidence = provider.evidence if type(provider) is VerifiedCsvMarketDataProvider else None
     if storage_authorization is not None and provider_evidence is None:
         raise ValueError("MARKET_DATA_STORAGE_AUTHORIZATION_REQUIRES_FILE_PROVIDER")
+    if (storage_authorization is None) != (provider_rights_review is None):
+        raise ValueError("PROVIDER_RIGHTS_REVIEW_AUTHORIZATION_REQUIRED")
     if provider_evidence is None:
         preflight(dataset_version_id, requests, identity_map=identity_map)
     elif storage_authorization is not None:
         preflight(
             dataset_version_id, requests, identity_map=identity_map,
             provider_evidence=provider_evidence,
+            provider_rights_review=provider_rights_review,
             storage_authorization=storage_authorization,
         )
     else:
@@ -160,6 +167,7 @@ def ingest_and_seal_market_data_windows(
         finalizer.finalize(
             dataset_version_id, requests, identity_map=identity_map,
             provider_evidence=provider_evidence,
+            provider_rights_review=provider_rights_review,
             storage_authorization=storage_authorization,
         )
     else:
