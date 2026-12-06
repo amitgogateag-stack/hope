@@ -84,6 +84,7 @@ def read_metrics(database_url, expected):
     created = projection["result"]
     valuation = created["valuations"][-1] if created["valuations"] else {}
     return {
+        "canonical_result": canonical,
         "research_evidence_recorded_at": row.created_at.isoformat(),
         "point_in_time_as_of": row.as_of.isoformat(),
         "result_fingerprint": row.result_fingerprint,
