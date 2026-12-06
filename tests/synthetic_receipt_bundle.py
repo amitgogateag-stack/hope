@@ -170,6 +170,31 @@ def _canonical_receipt(path: Path) -> tuple[dict[str, Any], bytes]:
     return receipt, raw
 
 
+def verify_receipt_payload(
+    name: str, raw: str, *, source_commit: str, tested_commit: str
+) -> dict[str, Any]:
+    """Verify one canonical embedded scenario receipt without trusting its digest."""
+    source_commit = _commit(source_commit, "SOURCE_COMMIT")
+    tested_commit = _commit(tested_commit, "TESTED_COMMIT")
+    _require(name in EXPECTED_RECEIPTS, "RECEIPT_NAME_INVALID")
+    _require(type(raw) is str, f"{name}:ROOT_INVALID")
+    path = Path(name)
+    try:
+        receipt = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ReceiptBundleError(f"{name}:JSON_INVALID") from exc
+    _require(type(receipt) is dict, f"{name}:ROOT_INVALID")
+    canonical = (
+        json.dumps(
+            receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        )
+        + "\n"
+    )
+    _require(raw == canonical, f"{name}:NON_CANONICAL")
+    _verify_receipt(path, receipt, source_commit, tested_commit)
+    return receipt
+
+
 def _verify_snapshot_schema(path: Path, snapshot: object, reason: str) -> None:
     _require(
         type(snapshot) is dict and set(snapshot) in (SNAPSHOT_FIELDS, SNAPSHOT_FIELDS | {"regime_research"}),
@@ -672,8 +697,17 @@ def verify_and_manifest(
     digests: dict[str, str] = {}
     for name in sorted(EXPECTED_RECEIPTS):
         path = directory / name
-        receipt, raw = _canonical_receipt(path)
-        _verify_receipt(path, receipt, source_commit, tested_commit)
+        raw = path.read_bytes()
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ReceiptBundleError(f"{name}:JSON_INVALID") from exc
+        verify_receipt_payload(
+            name,
+            decoded,
+            source_commit=source_commit,
+            tested_commit=tested_commit,
+        )
         digests[name] = hashlib.sha256(raw).hexdigest()
 
     manifest: dict[str, Any] = {
