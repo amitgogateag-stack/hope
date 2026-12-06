@@ -89,6 +89,7 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
         "postgresql+psycopg://runner@/control",
         "17",
         42,
+        reservation_path=tmp_path / "state/.database-reservation.json",
     )
 
     pytest_command, pytest_options = calls[0]
@@ -124,6 +125,21 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
     assert json.loads(evidence)["receipts"] == {"case.json": "{}"}
     assert postgres == "17"
     assert json.loads(metrics)["cases"] == {"case.json": {}}
+
+
+def test_runtime_metrics_plugin_ignores_other_producer_modules() -> None:
+    plugin_path = ROOT / "deploy/synthetic_research/runtime_receipt.py"
+    specification = importlib.util.spec_from_file_location(
+        "synthetic_runtime_receipt_under_test", plugin_path
+    )
+    assert specification and specification.loader
+    plugin = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(plugin)
+    item = SimpleNamespace(module=SimpleNamespace(__name__="test_regime_hypotheses"))
+
+    plugin.pytest_runtest_setup(item)
+
+    assert not hasattr(item, "runtime_refresh")
 
 
 def test_runtime_qualification_requires_complete_research_matrices(monkeypatch) -> None:

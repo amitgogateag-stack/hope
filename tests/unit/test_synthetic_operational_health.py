@@ -245,7 +245,7 @@ def test_refresh_binds_slot_and_start_to_one_clock_sample(
 
     monkeypatch.setattr(runtime.time, "time", lambda: sampled)
     monkeypatch.setattr(runtime, "probe_socket", lambda _: ("postgresql://fixture", "16"))
-    monkeypatch.setattr(runtime, "run_research", lambda *_: ("{}", "16", "{}"))
+    monkeypatch.setattr(runtime, "run_research", lambda *_, **__: ("{}", "16", "{}"))
     monkeypatch.setattr(database_lifecycle, "DatabaseLifecycle", Lifecycle)
     args = SimpleNamespace(state=tmp_path, repo=tmp_path)
 

@@ -126,7 +126,7 @@ def probe_socket(args):
     return url.render_as_string(hide_password=False), str(int(identity[5]) // 10000)
 
 
-def run_research(args, scratch, url, postgres, lock_fd):
+def run_research(args, scratch, url, postgres, lock_fd, *, reservation_path):
     receipts = scratch / "receipts"
     regimes = scratch / "regimes"
     holdouts = scratch / "holdouts"
@@ -144,8 +144,9 @@ def run_research(args, scratch, url, postgres, lock_fd):
         "HOPE_SYNTHETIC_REGIME_RECEIPT_DIR": str(regimes),
         "HOPE_SYNTHETIC_HOLDOUT_RECEIPT_DIR": str(holdouts),
         "HOPE_SYNTHETIC_RANKING_RECEIPT_DIR": str(rankings),
-        "HOPE_SYNTHETIC_DATABASE_RESERVATION": str(args.state / ".database-reservation.json"),
     }
+    if reservation_path is not None:
+        env["HOPE_SYNTHETIC_DATABASE_RESERVATION"] = str(reservation_path)
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-s", "--tb=short", "-p", "no:cacheprovider", "-p", "runtime_receipt",
          f"--basetemp={scratch / 'pytest'}",
@@ -217,7 +218,10 @@ def refresh(args):
             stage = "research"
             with tempfile.TemporaryDirectory(prefix="research-", dir=state) as directory:
                 try:
-                    evidence, postgres, metrics = run_research(args, Path(directory), url, postgres, lock.fileno())
+                    evidence, postgres, metrics = run_research(
+                        args, Path(directory), url, postgres, lock.fileno(),
+                        reservation_path=state / ".database-reservation.json",
+                    )
                 finally:
                     lifecycle.cleanup(recovery=True)
         except (OSError, ValueError, SQLAlchemyError, subprocess.SubprocessError) as error:

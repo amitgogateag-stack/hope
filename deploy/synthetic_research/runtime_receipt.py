@@ -23,6 +23,8 @@ def equity_curve(valuations):
 
 def pytest_runtest_setup(item):
     module = item.module
+    if module.__name__ != "test_synthetic_research_chain_postgres":
+        return
     refresh = module.refresh_once
 
     def observe(output, status, database_url, **kwargs):
