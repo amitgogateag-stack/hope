@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from hope.api.served_runtime_qualification import verify
+from hope.api.served_runtime_qualification import (
+    HYPOTHESES,
+    MARKETS,
+    REGIMES,
+    SCENARIOS,
+    verify,
+)
 
 
 SOURCE = "a" * 40
@@ -19,28 +25,112 @@ def _write(path: Path, value: object) -> bytes:
     return raw
 
 
+def _canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _rebind_evidence(
+    directory: Path, summary: dict[str, object], evidence: dict[str, object],
+) -> None:
+    raw = _write(directory / "evidence.json", evidence)
+    summary["evidence_sha256"] = hashlib.sha256(raw).hexdigest()
+    metrics = json.loads((directory / "metrics.json").read_bytes())
+    metrics["evidence_sha256"] = summary["evidence_sha256"]
+    metrics_raw = _write(directory / "metrics.json", metrics)
+    summary["metrics_sha256"] = hashlib.sha256(metrics_raw).hexdigest()
+    _write(directory / "qualification.json", summary)
+
+
 def _bundle(path: Path) -> dict[str, object]:
     path.mkdir(mode=0o755)
+    receipts: dict[str, str] = {}
+    receipt_hashes: dict[str, str] = {}
+    for name, (market, scenario) in sorted(SCENARIOS.items()):
+        receipt = _canonical({
+            "independent_production_admission": False,
+            "live_enabled": False,
+            "market": market,
+            "operational_paper": False,
+            "scenario": scenario,
+            "scope": "SYNTHETIC_LAB",
+            "source_commit": SOURCE,
+            "tested_commit": TESTED,
+        })
+        receipts[name] = receipt
+        receipt_hashes[name] = hashlib.sha256(receipt.encode()).hexdigest()
+    manifest = _canonical({
+        "independent_production_admission": False,
+        "live_enabled": False,
+        "operational_paper": False,
+        "receipts": receipt_hashes,
+        "schema_version": 1,
+        "scope": "SYNTHETIC_LAB_RECEIPT_BUNDLE",
+        "source_commit": SOURCE,
+        "tested_commit": TESTED,
+    })
+    regime_evidence: dict[str, dict[str, object]] = {}
+    holdout_evidence: dict[str, dict[str, dict[str, object]]] = {}
+    ranking_evidence: dict[str, dict[str, dict[str, object]]] = {}
+    for market in MARKETS:
+        regime_receipt = _canonical({
+            "market": market,
+            "postgres_major": 16,
+            "schema": "hope.synthetic-regime-receipt.v1",
+            "source_commit": SOURCE,
+            "tested_commit": TESTED,
+        })
+        regime_evidence[market] = {
+            "receipt": regime_receipt,
+            "sha256": hashlib.sha256(regime_receipt.encode()).hexdigest(),
+        }
+        holdout_evidence[market] = {}
+        for hypothesis in HYPOTHESES:
+            holdout = _canonical({
+                "hypothesis": hypothesis,
+                "market": market,
+                "schema": "hope.research.synthetic-hypothesis-evidence.v1",
+            })
+            holdout_evidence[market][hypothesis] = {
+                "evidence": holdout,
+                "sha256": hashlib.sha256(holdout.encode()).hexdigest(),
+                "source_commit": SOURCE,
+                "tested_commit": TESTED,
+            }
+        ranking_evidence[market] = {}
+        for regime in REGIMES:
+            policy = _canonical({"market": market, "regime": regime})
+            policy_sha = hashlib.sha256(policy.encode()).hexdigest()
+            result = _canonical({
+                "market": market,
+                "policy_sha256": policy_sha,
+                "regime": regime,
+                "research_only": True,
+            })
+            ranking = _canonical({
+                "policy": policy,
+                "policy_sha256": policy_sha,
+                "research_only": True,
+                "result": result,
+                "result_sha256": hashlib.sha256(result.encode()).hexdigest(),
+                "schema": "hope.research.regime-ranking-receipt.v1",
+                "source_commit": SOURCE,
+                "tested_commit": TESTED,
+            })
+            ranking_evidence[market][regime] = {
+                "receipt": ranking,
+                "sha256": hashlib.sha256(ranking.encode()).hexdigest(),
+            }
     evidence = {
-        "receipts": {"india.json": {}, "usa.json": {}},
-        "regime_evidence": {"INDIA": {}, "USA": {}},
-        "holdout_evidence": {
-            market: {name: {} for name in (
-                "BREAKOUT", "DEFENSIVE_RELATIVE_STRENGTH",
-                "RELATIVE_STRENGTH_RECOVERY", "RSI2_REVERSAL",
-            )}
-            for market in ("INDIA", "USA")
-        },
-        "ranking_evidence": {
-            market: {name: {} for name in (
-                "BEAR_TREND", "BULL_TREND", "RECOVERY", "SIDEWAYS",
-            )}
-            for market in ("INDIA", "USA")
-        },
+        "schema": "hope.synthetic-preview.v1",
+        "manifest": manifest,
+        "receipts": receipts,
+        "regime_evidence": regime_evidence,
+        "holdout_evidence": holdout_evidence,
+        "ranking_evidence": ranking_evidence,
     }
     evidence_raw = _write(path / "evidence.json", evidence)
     metrics_raw = _write(path / "metrics.json", {
-        "cases": {"india.json": {}, "usa.json": {}},
+        "cases": {name: {} for name in SCENARIOS},
         "evidence_sha256": hashlib.sha256(evidence_raw).hexdigest(),
     })
     inventory_raw = _write(path / "database-inventory.json", [
@@ -58,7 +148,7 @@ def _bundle(path: Path) -> dict[str, object]:
         "postgres_major": 16,
         "ranking_publications": 8,
         "regime_markets": 2,
-        "scenario_receipts": 2,
+        "scenario_receipts": 6,
         "schema": "hope.synthetic-served-runtime-qualification.v1",
         "source_commit": SOURCE,
         "tested_commit": TESTED,
@@ -78,7 +168,8 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("fault", [
-    "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix", "extra_file",
+    "evidence", "missing_metrics", "paper", "inventory", "identity", "matrix",
+    "nested_payload", "extra_file",
 ])
 def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None:
     directory = tmp_path / "bundle"
@@ -101,14 +192,18 @@ def test_rejects_incomplete_or_forged_bundle(tmp_path: Path, fault: str) -> None
     elif fault == "matrix":
         evidence = json.loads((directory / "evidence.json").read_bytes())
         del evidence["ranking_evidence"]["USA"]["SIDEWAYS"]
-        raw = _write(directory / "evidence.json", evidence)
-        summary["evidence_sha256"] = hashlib.sha256(raw).hexdigest()
-        metrics = json.loads((directory / "metrics.json").read_bytes())
-        metrics["evidence_sha256"] = summary["evidence_sha256"]
-        metrics_raw = _write(directory / "metrics.json", metrics)
-        summary["metrics_sha256"] = hashlib.sha256(metrics_raw).hexdigest()
         summary["ranking_publications"] = 7
-        _write(directory / "qualification.json", summary)
+        _rebind_evidence(directory, summary, evidence)
+    elif fault == "nested_payload":
+        evidence = json.loads((directory / "evidence.json").read_bytes())
+        bound = evidence["holdout_evidence"]["INDIA"]["BREAKOUT"]
+        bound["evidence"] = _canonical({
+            "hypothesis": "BREAKOUT",
+            "market": "USA",
+            "schema": "hope.research.synthetic-hypothesis-evidence.v1",
+        })
+        bound["sha256"] = hashlib.sha256(bound["evidence"].encode()).hexdigest()
+        _rebind_evidence(directory, summary, evidence)
     else:
         _write(directory / "unexpected.json", {})
     with pytest.raises(ValueError):
