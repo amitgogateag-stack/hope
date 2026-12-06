@@ -204,6 +204,23 @@ def validate_provider_rights_storage_authorization(
         raise ValueError("PROVIDER_RIGHTS_STORAGE_AUTHORIZATION_MISMATCH")
 
 
+def require_provider_rights_use(
+    review: ProviderRightsReview,
+    authorization: MarketDataStorageAuthorization,
+    *,
+    market: str,
+    rights: tuple[str, ...],
+    evaluated_at: datetime,
+) -> None:
+    """Require an exact market review plus explicit grants for downstream use."""
+    if market not in _MARKETS:
+        raise ValueError("PROVIDER_RIGHTS_MARKET_INVALID")
+    if review.market != market:
+        raise ValueError("PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH")
+    validate_provider_rights_storage_authorization(review, authorization)
+    review.require(*rights, evaluated_at=evaluated_at)
+
+
 def parse_provider_rights_review(payload: object) -> ProviderRightsReview:
     expected_fields = {
         "schema",

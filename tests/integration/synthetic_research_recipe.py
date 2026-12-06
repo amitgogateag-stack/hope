@@ -155,7 +155,12 @@ def ingest_synthetic(
     *,
     directory: Path,
     database: str,
-) -> tuple[tuple[MarketBar, ...], dict[str, object], MarketDataStorageAuthorization]:
+) -> tuple[
+    tuple[MarketBar, ...],
+    dict[str, object],
+    MarketDataStorageAuthorization,
+    ProviderRightsReview,
+]:
     source_symbol, = request.source_symbols
     fields = ("event_time", "available_time", "ingestion_time", "effective_time",
               "open", "high", "low", "close", "volume")
@@ -250,4 +255,9 @@ def ingest_synthetic(
         storage_authorization=authorization,
     )
     assert len(stored.bars) == len(bars) == receipt["bar_count"]
-    return stored.bars, validate_lab_import_receipt(receipt), authorization
+    return (
+        stored.bars,
+        validate_lab_import_receipt(receipt),
+        authorization,
+        provider_rights_review,
+    )

@@ -33,6 +33,14 @@ market, a replaced rights matrix or a separately assembled storage receipt fails
 closed. The dashboard gate continues to enforce storage and display authority
 independently.
 
+Provider-backed regime analytics and backtesting must carry the same review and
+compiled storage receipt together. Their runtime gate requires explicit current
+`DERIVED_ANALYTICS` and `BACKTESTING` grants for the exact research market.
+Provider-backed certified PAPER work additionally requires an explicit current
+`PAPER_SIMULATION` grant, rechecked against the PostgreSQL clock before binding
+the cycle. Storage permission alone therefore cannot authorize analytics,
+backtesting or PAPER simulation.
+
 This review does not purchase a plan, accept provider terms, validate account
 entitlements, access a provider payload, grant PAPER/LIVE authority or replace
 independent release admission. Provider correspondence and current terms must be

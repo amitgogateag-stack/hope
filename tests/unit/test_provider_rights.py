@@ -1,13 +1,20 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
+from hope.domain.strategy.candidates import StrategyMarket
+from hope.infrastructure.certified_paper import (
+    CertifiedPaperDefinition,
+    CertifiedResearchPaperWork,
+)
 from hope.infrastructure.market_data.provider_rights import (
     ProviderRightsReview,
     parse_provider_rights_review,
     provider_rights_review_payload,
     provider_rights_review_sha256,
+    require_provider_rights_use,
     validate_provider_rights_storage_authorization,
 )
 from hope.infrastructure.market_data.storage_authorization import (
@@ -159,6 +166,66 @@ def test_storage_authorization_context_requires_exact_review_and_backup_scope():
             authorization,
             include_backups=True,
         )
+
+
+def test_downstream_use_requires_exact_market_and_explicit_rights():
+    assessed = review(
+        rights=set_rights(
+            EXCHANGE_LICENSING="GRANTED",
+            DERIVED_ANALYTICS="GRANTED",
+            BACKTESTING="GRANTED",
+        )
+    )
+    authorization = assessed.storage_authorization()
+
+    require_provider_rights_use(
+        assessed,
+        authorization,
+        market="USA",
+        rights=("DERIVED_ANALYTICS", "BACKTESTING"),
+        evaluated_at=NOW,
+    )
+    with pytest.raises(ValueError, match="MARKET_SCOPE_MISMATCH"):
+        require_provider_rights_use(
+            assessed,
+            authorization,
+            market="INDIA",
+            rights=("BACKTESTING",),
+            evaluated_at=NOW,
+        )
+    with pytest.raises(ValueError, match="PAPER_SIMULATION_PENDING"):
+        require_provider_rights_use(
+            assessed,
+            authorization,
+            market="USA",
+            rights=("PAPER_SIMULATION",),
+            evaluated_at=NOW,
+        )
+
+
+def test_provider_backed_paper_work_requires_review_authorization_pair():
+    assessed = review(rights=set_rights(EXCHANGE_LICENSING="GRANTED"))
+    definition = CertifiedPaperDefinition("SYNTHETIC", "c" * 40, lambda _: None, lambda _: None)
+    values = (
+        uuid4(),
+        StrategyMarket.USA,
+        uuid4(),
+        "synthetic-decision",
+        uuid4(),
+        definition,
+    )
+
+    with pytest.raises(TypeError, match="PROVIDER_RIGHTS_PAIR_REQUIRED"):
+        CertifiedResearchPaperWork(
+            *values,
+            lab_storage_authorization=assessed.storage_authorization(),
+        )
+    work = CertifiedResearchPaperWork(
+        *values,
+        lab_storage_authorization=assessed.storage_authorization(),
+        provider_rights_review=assessed,
+    )
+    assert work.provider_rights_review is assessed
 
 
 def test_review_round_trip_is_canonical_and_digest_bound():

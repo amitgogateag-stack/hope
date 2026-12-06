@@ -24,6 +24,10 @@ from hope.application.experiments.regime_family_evaluation import (
 from hope.application.market_data.calendar import MarketSessionCalendar
 from hope.domain.strategy_family import ResearchMarket
 from hope.infrastructure.market_data.storage_authorization import MarketDataStorageAuthorization
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    require_provider_rights_use,
+)
 from hope.infrastructure.repositories.market_contexts import PITMarketContextRepository
 from hope.infrastructure.repositories.universe_snapshots import UniverseSnapshotRepository
 
@@ -67,6 +71,7 @@ def classify_certified_regime(
     expected_scope_sha256: str,
     as_of: datetime,
     storage_authorization: MarketDataStorageAuthorization | None = None,
+    provider_rights_review: ProviderRightsReview | None = None,
 ) -> RegimeDecision:
     """Use a predeclared close-stamped daily panel and durable historical membership."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
@@ -75,6 +80,29 @@ def classify_certified_regime(
 
     def refuse(reason: str) -> RegimeDecision:
         return RegimeDecision(scope.market, as_of, scope.config.digest, None, None, reason, None)
+
+    if (storage_authorization is None) != (provider_rights_review is None):
+        return refuse("PROVIDER_RIGHTS_REQUIRED")
+    if storage_authorization is not None and provider_rights_review is not None:
+        evaluated_at: object = connection.execute(
+            text("SELECT clock_timestamp()")
+        ).scalar_one()
+        if (
+            type(evaluated_at) is not datetime
+            or evaluated_at.tzinfo is None
+            or evaluated_at.utcoffset() is None
+        ):
+            return refuse("PROVIDER_RIGHTS_REFUSED")
+        try:
+            require_provider_rights_use(
+                provider_rights_review,
+                storage_authorization,
+                market=scope.market.value,
+                rights=("DERIVED_ANALYTICS", "BACKTESTING"),
+                evaluated_at=evaluated_at,
+            )
+        except (TypeError, ValueError):
+            return refuse("PROVIDER_RIGHTS_REFUSED")
 
     scope_hash = scope.digest
     if scope_hash != expected_scope_sha256:
@@ -143,10 +171,12 @@ def bind_certified_regime_evaluation(
     family: str,
     evaluation_plan: ResearchEvaluationPlanDefinition,
     storage_authorization: MarketDataStorageAuthorization | None = None,
+    provider_rights_review: ProviderRightsReview | None = None,
 ) -> RegimeConditionedEvaluation:
     decision = classify_certified_regime(
         connection, scope=scope, expected_scope_sha256=expected_scope_sha256,
         as_of=as_of, storage_authorization=storage_authorization,
+        provider_rights_review=provider_rights_review,
     )
     return bind_regime_conditioned_evaluation(
         decision, family=family, market=scope.market, at=as_of, evaluation_plan=evaluation_plan,

@@ -222,10 +222,11 @@ def test_connected_synthetic_research_chain(
 
         import_receipt = {}
         authorization = None
+        provider_rights_review = None
 
         def qualify_and_ingest(connection, dataset, universe, request, identities, bars):
-            nonlocal authorization
-            stored, receipt, authorization = ingest_synthetic(
+            nonlocal authorization, provider_rights_review
+            stored, receipt, authorization, provider_rights_review = ingest_synthetic(
                 connection, dataset, universe, request, identities, bars,
                 directory=tmp_path, database=database,
             )
@@ -246,6 +247,7 @@ def test_connected_synthetic_research_chain(
             )
             connection.commit()
         assert authorization is not None
+        assert provider_rights_review is not None
         with engine.connect() as connection:
             assert (
                 connection.execute(text("SELECT current_database()")).scalar_one()
@@ -307,6 +309,7 @@ def test_connected_synthetic_research_chain(
                 lambda _: ParameterSnapshot(),
             ),
             lab_storage_authorization=authorization,
+            provider_rights_review=provider_rights_review,
         )
         registry = PaperJobRegistry([PaperJobDefinition(run.job_key, work)])
         clock = lambda: data["as_of"] + timedelta(minutes=1)

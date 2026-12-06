@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Callable
 from uuid import UUID
@@ -30,6 +30,10 @@ from hope.domain.strategy.candidates import StrategyMarket
 from hope.domain.strategy.models import ParameterSnapshot, Strategy
 from hope.domain.trading.kernel import create_order_intent, materialize_order
 from hope.infrastructure.market_data.storage_authorization import MarketDataStorageAuthorization
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    require_provider_rights_use,
+)
 from hope.infrastructure.repositories.execution_provenance import CertifiedExecutionPlanResolver, SqlAlchemyExecutionProvenanceRepository
 from hope.infrastructure.repositories.experiments import SqlAlchemyExperimentRepository
 from hope.infrastructure.repositories.market_contexts import PITMarketContextRepository
@@ -116,6 +120,8 @@ def resolve_certified_decision(connection: Connection, decision_id: str, strateg
         raise RuntimeError("PAPER_CERTIFIED_EVALUATION_INCOMPLETE")
     control = evidence.get(decision.control_run_id)
     variant = evidence.get(decision.variant_run_id)
+    if control is None or variant is None:
+        raise RuntimeError("PAPER_CERTIFIED_RUN_EVIDENCE_REQUIRED")
     rebuilt = build_research_comparison(variant_experiment_id=experiment.experiment_id,
         control_run_id=decision.control_run_id, variant_run_id=decision.variant_run_id,
         control_result_fingerprint=control.result_fingerprint, variant_result_fingerprint=variant.result_fingerprint,
@@ -136,25 +142,62 @@ class CertifiedResearchPaperWork:
     dataset_version_id: UUID
     definition: CertifiedPaperDefinition
     lab_storage_authorization: MarketDataStorageAuthorization | None = None
+    provider_rights_review: ProviderRightsReview | None = None
 
     def __post_init__(self):
         if any(not isinstance(v, UUID) for v in (self.strategy_version_id, self.classification_id, self.dataset_version_id)):
             raise TypeError("PAPER_CERTIFIED_UUID_IDENTITY_REQUIRED")
         if not isinstance(self.market, StrategyMarket) or not isinstance(self.definition, CertifiedPaperDefinition):
             raise TypeError("PAPER_CERTIFIED_BINDING_REQUIRED")
+        if (self.lab_storage_authorization is None) != (
+            self.provider_rights_review is None
+        ):
+            raise TypeError("PAPER_PROVIDER_RIGHTS_PAIR_REQUIRED")
+        if self.provider_rights_review is not None and type(
+            self.provider_rights_review
+        ) is not ProviderRightsReview:
+            raise TypeError("PAPER_PROVIDER_RIGHTS_REVIEW_REQUIRED")
 
     def bind(self, connection: Connection):
         # run_paper_once invokes bind before its new claim, holding this outer
         # transaction through all effects. Terminal/reconciliation paths skip it.
         grant = self.lab_storage_authorization
         if grant is not None:
-            database = connection.execute(text("SELECT current_database()")).scalar_one()
+            review = self.provider_rights_review
+            if review is None:  # constructor enforces the pair; defensive boundary
+                raise RuntimeError("PAPER_PROVIDER_RIGHTS_REQUIRED")
+            evaluated_at: object = connection.execute(
+                text("SELECT clock_timestamp()")
+            ).scalar_one()
+            if (
+                type(evaluated_at) is not datetime
+                or evaluated_at.tzinfo is None
+                or evaluated_at.utcoffset() is None
+            ):
+                raise RuntimeError("PAPER_PROVIDER_RIGHTS_CLOCK_INVALID")
+            try:
+                require_provider_rights_use(
+                    review,
+                    grant,
+                    market=self.market.value,
+                    rights=(
+                        "DERIVED_ANALYTICS",
+                        "BACKTESTING",
+                        "PAPER_SIMULATION",
+                    ),
+                    evaluated_at=evaluated_at,
+                )
+            except (TypeError, ValueError) as error:
+                raise RuntimeError("PAPER_PROVIDER_RIGHTS_REFUSED") from error
+            database: str = connection.execute(
+                text("SELECT current_database()")
+            ).scalar_one()
             if not re.fullmatch(r"hope_lab_chain_[0-9a-f]{32}", database):
                 raise RuntimeError("PAPER_CERTIFIED_LAB_DATABASE_REQUIRED")
         assert_current_eligibility(connection, self.strategy_version_id, self.market,
                                    self.classification_id, self.research_decision_id)
         decision, experiment, plan = resolve_certified_decision(connection, self.research_decision_id, self.strategy_version_id)
-        family = connection.execute(text("SELECT s.family FROM strategies s JOIN strategy_versions v USING(strategy_id) WHERE v.strategy_version_id=:id"), {"id": self.strategy_version_id}).scalar_one()
+        family: str = connection.execute(text("SELECT s.family FROM strategies s JOIN strategy_versions v USING(strategy_id) WHERE v.strategy_version_id=:id"), {"id": self.strategy_version_id}).scalar_one()
         if family != self.definition.family or plan.code_commit != self.definition.code_commit:
             raise RuntimeError("PAPER_CERTIFIED_IMPLEMENTATION_MISMATCH")
         if not isinstance(plan.configuration, dict):
@@ -169,8 +212,8 @@ class CertifiedResearchPaperWork:
             raise RuntimeError("PAPER_CERTIFIED_PARAMETERS_MISMATCH")
         if configuration_hash(plan.configuration) != plan.configuration_hash:
             raise RuntimeError("PAPER_CERTIFIED_CONFIGURATION_CHANGED")
-        sources = connection.execute(text("SELECT d.source FROM datasets d JOIN dataset_versions v USING(dataset_id) WHERE v.dataset_version_id IN (:research,:paper)"),
-            {"research": experiment.dataset_version_id, "paper": self.dataset_version_id}).scalars().all()
+        sources: tuple[str, ...] = tuple(connection.execute(text("SELECT d.source FROM datasets d JOIN dataset_versions v USING(dataset_id) WHERE v.dataset_version_id IN (:research,:paper)"),
+            {"research": experiment.dataset_version_id, "paper": self.dataset_version_id}).scalars().all())
         if not sources or len(set(sources)) != 1 or (self.dataset_version_id != experiment.dataset_version_id and len(sources) != 2):
             raise RuntimeError("PAPER_CERTIFIED_DATASET_SOURCE_MISMATCH")
 
