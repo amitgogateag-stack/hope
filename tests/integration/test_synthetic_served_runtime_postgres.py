@@ -77,7 +77,9 @@ def test_served_runtime_publishes_complete_research_evidence(
     output = Path(os.environ["HOPE_SYNTHETIC_RUNTIME_QUALIFICATION_DIR"])
     output.mkdir(parents=True, exist_ok=False)
     (output / "evidence.json").write_text(evidence, encoding="utf-8")
+    (output / "metrics.json").write_text(metrics, encoding="utf-8")
     inventory_bytes = (json.dumps(before, separators=(",", ":")) + "\n").encode()
+    (output / "database-inventory.json").write_bytes(inventory_bytes)
     summary = {
         "schema": "hope.synthetic-served-runtime-qualification.v1",
         "source_commit": source,
