@@ -159,6 +159,44 @@ def test_provider_provenance_without_a_storage_grant_cannot_be_read(source):
     with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_REQUIRED"):
         _verify_read_side_storage_authorization(manifest, authorization, evaluated_at=T0 + timedelta(days=2))
 
+
+@pytest.mark.parametrize("source", ["SYNTHETIC_INDIA_TEST", "SYNTHETIC_US_TEST"])
+def test_provider_bound_read_requires_embedded_rights_review(source):
+    manifest, authorization = _provider_bound_manifest(source)
+    manifest.pop("provider_rights_review")
+
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_REVIEW_REQUIRED"):
+        _verify_read_side_storage_authorization(
+            manifest,
+            authorization,
+            evaluated_at=T0 + timedelta(days=2),
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "replacement_source"),
+    [
+        ("SYNTHETIC_INDIA_TEST", "SYNTHETIC_US_TEST"),
+        ("SYNTHETIC_US_TEST", "SYNTHETIC_INDIA_TEST"),
+    ],
+)
+def test_provider_bound_read_rejects_review_detached_from_storage_receipt(
+    source,
+    replacement_source,
+):
+    manifest, authorization = _provider_bound_manifest(source)
+    replacement_manifest, _ = _provider_bound_manifest(replacement_source)
+    manifest["provider_rights_review"] = replacement_manifest[
+        "provider_rights_review"
+    ]
+
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_REVIEW_MISMATCH"):
+        _verify_read_side_storage_authorization(
+            manifest,
+            authorization,
+            evaluated_at=T0 + timedelta(days=2),
+        )
+
 @pytest.mark.parametrize("expire_on_check", [2, 4])
 def test_repository_enforces_database_clock_at_bar_read_boundaries(
     monkeypatch, expire_on_check,
