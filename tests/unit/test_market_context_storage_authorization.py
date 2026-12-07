@@ -293,6 +293,78 @@ def test_repository_rejects_provider_market_scope_before_bar_access(monkeypatch)
     assert any("FROM instruments" in sql for sql in statements)
     assert not any("market_bars" in sql for sql in statements)
 
+
+@pytest.mark.parametrize("mismatch_on_check", [2, 3, 4])
+def test_repository_rechecks_market_scope_at_bar_read_boundaries(
+    monkeypatch,
+    mismatch_on_check,
+):
+    from unittest.mock import Mock
+
+    import hope.infrastructure.repositories.market_contexts as contexts
+
+    manifest, authorization = _provider_bound_manifest("SYNTHETIC_US_TEST")
+    universe_id, dataset_id, instrument_id = uuid4(), uuid4(), uuid4()
+    expected_keys = {(instrument_id, T0)}
+    monkeypatch.setattr(
+        contexts,
+        "_verify_read_side_evidence",
+        Mock(return_value=expected_keys),
+    )
+    for name in (
+        "_verify_read_side_membership",
+        "_verify_requested_instruments",
+        "_verify_read_side_coverage",
+    ):
+        monkeypatch.setattr(contexts, name, Mock())
+    dataset = {
+        "immutable": True,
+        "pit_certified": True,
+        "vintage_label": "sealed",
+        "manifest": manifest,
+        "universe_version_id": universe_id,
+    }
+    market_checks = 0
+    statements = []
+
+    def execute(statement, parameters=None):
+        nonlocal market_checks
+        sql = str(statement)
+        statements.append(sql)
+        result = Mock()
+        if sql == "SELECT clock_timestamp()":
+            result.scalar_one.return_value = T0 + timedelta(days=2)
+        elif "FROM dataset_versions" in sql:
+            result.mappings.return_value.first.return_value = dataset
+        elif "FROM instruments" in sql:
+            market_checks += 1
+            exchange = "BSE" if market_checks == mismatch_on_check else "NASDAQ"
+            result.all.return_value = [
+                Mock(instrument_id=instrument_id, exchange=exchange)
+            ]
+        elif "FROM universe_members" in sql:
+            result.mappings.return_value = []
+        elif "market_bars" in sql:
+            result.all.return_value = []
+            result.mappings.return_value = []
+        else:
+            raise AssertionError(f"unexpected query: {sql}")
+        return result
+
+    repository = contexts.PITMarketContextRepository(Mock(execute=execute))
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH"):
+        repository.get(
+            dataset_id,
+            as_of=T0,
+            universe_version_id=universe_id,
+            instrument_ids=(instrument_id,),
+            storage_authorization=authorization,
+        )
+
+    assert market_checks == mismatch_on_check
+    assert sum("market_bars" in sql for sql in statements) == mismatch_on_check - 2
+
+
 @pytest.mark.parametrize("expire_on_check", [2, 4])
 def test_repository_enforces_database_clock_at_bar_read_boundaries(
     monkeypatch, expire_on_check,

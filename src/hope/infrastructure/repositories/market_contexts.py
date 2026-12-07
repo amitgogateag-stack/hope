@@ -274,34 +274,34 @@ class PITMarketContextRepository:
 
         expected_keys = _verify_read_side_evidence(dict(dataset))
 
-        def verify_storage_authorization() -> ProviderRightsReview | None:
+        def verify_provider_read_authorization() -> None:
             evaluated_at: datetime | None = None
             if storage_authorization is not None:
                 evaluated_at = self._connection.execute(
                     text("SELECT clock_timestamp()")
                 ).scalar_one()
-            return _verify_read_side_storage_authorization(
+            rights_review = _verify_read_side_storage_authorization(
                 dataset["manifest"], storage_authorization, evaluated_at=evaluated_at,
             )
+            if rights_review is not None:
+                instrument_rows = self._connection.execute(
+                    text(
+                        "SELECT instrument_id, exchange FROM instruments "
+                        "WHERE instrument_id = ANY(:instrument_ids)"
+                    ),
+                    {
+                        "instrument_ids": list(
+                            {instrument_id for instrument_id, _ in expected_keys}
+                        )
+                    },
+                ).all()
+                _verify_read_side_provider_market(
+                    rights_review,
+                    expected_keys,
+                    {row.instrument_id: row.exchange for row in instrument_rows},
+                )
 
-        rights_review = verify_storage_authorization()
-        if rights_review is not None:
-            instrument_rows = self._connection.execute(
-                text(
-                    "SELECT instrument_id, exchange FROM instruments "
-                    "WHERE instrument_id = ANY(:instrument_ids)"
-                ),
-                {
-                    "instrument_ids": list(
-                        {instrument_id for instrument_id, _ in expected_keys}
-                    )
-                },
-            ).all()
-            _verify_read_side_provider_market(
-                rights_review,
-                expected_keys,
-                {row.instrument_id: row.exchange for row in instrument_rows},
-            )
+        verify_provider_read_authorization()
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
         member_rows = self._connection.execute(
             text(
@@ -319,7 +319,7 @@ class PITMarketContextRepository:
         )
         _verify_requested_instruments(expected_keys, instrument_ids)
         if storage_authorization is not None:
-            verify_storage_authorization()
+            verify_provider_read_authorization()
         persisted_key_rows = self._connection.execute(
             text(
                 "SELECT instrument_id, event_time FROM market_bars "
@@ -346,7 +346,7 @@ class PITMarketContextRepository:
             "ORDER BY event_time, available_time, ingestion_time, instrument_id"
         ).bindparams(bindparam("instrument_ids", expanding=True))
         if storage_authorization is not None:
-            verify_storage_authorization()
+            verify_provider_read_authorization()
         rows = self._connection.execute(
             statement,
             {
@@ -371,5 +371,5 @@ class PITMarketContextRepository:
             for row in rows
         )
         if storage_authorization is not None:
-            verify_storage_authorization()
+            verify_provider_read_authorization()
         return PITMarketContext(as_of=as_of, bars=bars)
