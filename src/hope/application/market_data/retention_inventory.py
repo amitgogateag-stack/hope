@@ -143,6 +143,8 @@ def build_provider_retention_inventory(
             raise ValueError(
                 "MARKET_DATA_RETENTION_ACQUISITION_NOT_AUTHORIZED"
             ) from error
+        if evidence.observed_at > evaluated_at:
+            raise ValueError("MARKET_DATA_RETENTION_EVIDENCE_FROM_FUTURE")
         if (
             row["dataset_source"] != evidence.source
             or not hmac.compare_digest(review.source, evidence.source)
