@@ -7,11 +7,15 @@ import pytest
 
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
-from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    parse_provider_rights_review,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
 from hope.infrastructure.repositories.market_contexts import (
+    _verify_read_side_provider_market,
     _verify_read_side_storage_authorization,
 )
 from hope.infrastructure.repositories.market_data_manifest import (
@@ -197,6 +201,98 @@ def test_provider_bound_read_rejects_review_detached_from_storage_receipt(
             evaluated_at=T0 + timedelta(days=2),
         )
 
+
+@pytest.mark.parametrize(
+    ("source", "valid_exchange", "foreign_exchange"),
+    [
+        ("SYNTHETIC_INDIA_TEST", "NSE", "NASDAQ"),
+        ("SYNTHETIC_US_TEST", "NASDAQ", "BSE"),
+    ],
+)
+def test_provider_bound_read_revalidates_complete_market_inventory(
+    source,
+    valid_exchange,
+    foreign_exchange,
+):
+    manifest, _ = _provider_bound_manifest(source)
+    review_payload = manifest["provider_rights_review"]
+    review = parse_provider_rights_review(review_payload)
+    first, second = uuid4(), uuid4()
+    expected_keys = {
+        (first, T0),
+        (second, T0 + timedelta(days=1)),
+    }
+
+    _verify_read_side_provider_market(
+        review,
+        expected_keys,
+        {first: valid_exchange, second: valid_exchange},
+    )
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH"):
+        _verify_read_side_provider_market(
+            review,
+            expected_keys,
+            {first: valid_exchange, second: foreign_exchange},
+        )
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH"):
+        _verify_read_side_provider_market(
+            review,
+            expected_keys,
+            {first: valid_exchange},
+        )
+
+
+def test_repository_rejects_provider_market_scope_before_bar_access(monkeypatch):
+    from unittest.mock import Mock
+
+    import hope.infrastructure.repositories.market_contexts as contexts
+
+    manifest, authorization = _provider_bound_manifest("SYNTHETIC_US_TEST")
+    universe_id, dataset_id, instrument_id = uuid4(), uuid4(), uuid4()
+    expected_keys = {(instrument_id, T0)}
+    monkeypatch.setattr(
+        contexts,
+        "_verify_read_side_evidence",
+        Mock(return_value=expected_keys),
+    )
+    dataset = {
+        "immutable": True,
+        "pit_certified": True,
+        "vintage_label": "sealed",
+        "manifest": manifest,
+        "universe_version_id": universe_id,
+    }
+    statements = []
+
+    def execute(statement, parameters=None):
+        sql = str(statement)
+        statements.append(sql)
+        result = Mock()
+        if sql == "SELECT clock_timestamp()":
+            result.scalar_one.return_value = T0 + timedelta(days=2)
+        elif "FROM dataset_versions" in sql:
+            result.mappings.return_value.first.return_value = dataset
+        elif "FROM instruments" in sql:
+            result.all.return_value = [
+                Mock(instrument_id=instrument_id, exchange="BSE")
+            ]
+        else:
+            raise AssertionError(f"unexpected query after market mismatch: {sql}")
+        return result
+
+    repository = contexts.PITMarketContextRepository(Mock(execute=execute))
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH"):
+        repository.get(
+            dataset_id,
+            as_of=T0,
+            universe_version_id=universe_id,
+            instrument_ids=(instrument_id,),
+            storage_authorization=authorization,
+        )
+
+    assert any("FROM instruments" in sql for sql in statements)
+    assert not any("market_bars" in sql for sql in statements)
+
 @pytest.mark.parametrize("expire_on_check", [2, 4])
 def test_repository_enforces_database_clock_at_bar_read_boundaries(
     monkeypatch, expire_on_check,
@@ -207,9 +303,15 @@ def test_repository_enforces_database_clock_at_bar_read_boundaries(
 
     manifest, authorization = _provider_bound_manifest("SYNTHETIC_US_TEST")
     universe_id, dataset_id, instrument_id = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(
+        contexts,
+        "_verify_read_side_evidence",
+        Mock(return_value={(instrument_id, T0)}),
+    )
     for name in (
-        "_verify_read_side_evidence", "_verify_read_side_membership",
-        "_verify_requested_instruments", "_verify_read_side_coverage",
+        "_verify_read_side_membership",
+        "_verify_requested_instruments",
+        "_verify_read_side_coverage",
     ):
         monkeypatch.setattr(contexts, name, Mock())
     dataset = {
@@ -230,6 +332,10 @@ def test_repository_enforces_database_clock_at_bar_read_boundaries(
             result.scalar_one.return_value = next(clock)
         elif "FROM dataset_versions" in sql:
             result.mappings.return_value.first.return_value = dataset
+        elif "FROM instruments" in sql:
+            result.all.return_value = [
+                Mock(instrument_id=instrument_id, exchange="NASDAQ")
+            ]
         else:
             result.mappings.return_value = []
             result.all.return_value = []

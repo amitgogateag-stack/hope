@@ -12,6 +12,7 @@ from sqlalchemy.engine import Connection
 from hope.domain.market_data.context import PITMarketContext
 from hope.domain.market_data.models import MarketBar
 from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
     validate_provider_rights_storage_authorization,
 )
 from hope.infrastructure.market_data.storage_authorization import (
@@ -26,6 +27,11 @@ from hope.infrastructure.repositories.market_data_manifest import (
     validate_manifest_storage_authorization,
     validate_manifest_membership,
 )
+
+_MARKET_EXCHANGES = {
+    "INDIA": frozenset({"NSE", "BSE"}),
+    "USA": frozenset({"NYSE", "NASDAQ", "AMEX", "ARCA"}),
+}
 
 
 def _verify_read_side_evidence(
@@ -106,7 +112,7 @@ def _verify_read_side_storage_authorization(
     storage_authorization: MarketDataStorageAuthorization | None,
     *,
     evaluated_at: datetime | None,
-) -> None:
+) -> ProviderRightsReview | None:
     """Re-authorize provider-bound bytes before any market-bar read.
 
     Historical synthetic manifests remain readable without a storage receipt.
@@ -120,7 +126,7 @@ def _verify_read_side_storage_authorization(
             raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_REQUIRED")
         if storage_authorization is not None or evaluated_at is not None:
             raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_MISMATCH")
-        return
+        return None
     if storage_authorization is None or evaluated_at is None:
         raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_REQUIRED")
     try:
@@ -145,6 +151,22 @@ def _verify_read_side_storage_authorization(
     if evidence is None:
         raise ValueError("PIT_MARKET_CONTEXT_PROVIDER_EVIDENCE_REQUIRED")
     storage_authorization.authorize(evidence, evaluated_at=evaluated_at)
+    return rights_review
+
+
+def _verify_read_side_provider_market(
+    rights_review: ProviderRightsReview,
+    expected_keys: set[tuple[UUID, datetime]],
+    instrument_exchanges: Mapping[UUID, object],
+) -> None:
+    """Re-prove the complete manifest inventory belongs to its reviewed market."""
+    expected_instrument_ids = {instrument_id for instrument_id, _ in expected_keys}
+    if set(instrument_exchanges) != expected_instrument_ids or any(
+        type(exchange) is not str
+        or exchange not in _MARKET_EXCHANGES[rights_review.market]
+        for exchange in instrument_exchanges.values()
+    ):
+        raise ValueError("PIT_MARKET_CONTEXT_PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH")
 
 
 class PITMarketContextRepository:
@@ -252,17 +274,34 @@ class PITMarketContextRepository:
 
         expected_keys = _verify_read_side_evidence(dict(dataset))
 
-        def verify_storage_authorization() -> None:
+        def verify_storage_authorization() -> ProviderRightsReview | None:
             evaluated_at: datetime | None = None
             if storage_authorization is not None:
                 evaluated_at = self._connection.execute(
                     text("SELECT clock_timestamp()")
                 ).scalar_one()
-            _verify_read_side_storage_authorization(
+            return _verify_read_side_storage_authorization(
                 dataset["manifest"], storage_authorization, evaluated_at=evaluated_at,
             )
 
-        verify_storage_authorization()
+        rights_review = verify_storage_authorization()
+        if rights_review is not None:
+            instrument_rows = self._connection.execute(
+                text(
+                    "SELECT instrument_id, exchange FROM instruments "
+                    "WHERE instrument_id = ANY(:instrument_ids)"
+                ),
+                {
+                    "instrument_ids": list(
+                        {instrument_id for instrument_id, _ in expected_keys}
+                    )
+                },
+            ).all()
+            _verify_read_side_provider_market(
+                rights_review,
+                expected_keys,
+                {row.instrument_id: row.exchange for row in instrument_rows},
+            )
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
         member_rows = self._connection.execute(
             text(
