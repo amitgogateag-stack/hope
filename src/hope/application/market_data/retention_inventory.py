@@ -91,6 +91,7 @@ def build_provider_retention_inventory(
             "bar_count",
             "dataset_pit_certified",
             "dataset_source",
+            "bar_keys",
         }:
             raise ValueError("MARKET_DATA_RETENTION_ROW_INVALID")
         dataset_version_id = row["dataset_version_id"]
@@ -145,6 +146,36 @@ def build_provider_retention_inventory(
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID")
         if len(expected_keys) != bar_count:
             raise ValueError("MARKET_DATA_RETENTION_COVERAGE_MISMATCH")
+        bar_keys = row["bar_keys"]
+        if type(bar_keys) is not tuple:
+            raise ValueError("MARKET_DATA_RETENTION_BAR_KEYS_INVALID")
+        actual_keys: set[tuple[UUID, datetime]] = set()
+        canonical_keys: list[dict[str, str]] = []
+        for key in bar_keys:
+            if type(key) is not tuple or len(key) != 2:
+                raise ValueError("MARKET_DATA_RETENTION_BAR_KEYS_INVALID")
+            instrument_id, event_time = key
+            if not isinstance(instrument_id, UUID):
+                raise ValueError("MARKET_DATA_RETENTION_BAR_KEYS_INVALID")
+            try:
+                normalized = _utc(event_time)
+            except ValueError as error:
+                raise ValueError("MARKET_DATA_RETENTION_BAR_KEYS_INVALID") from error
+            normalized_key = (instrument_id, normalized)
+            if normalized_key in actual_keys:
+                raise ValueError("MARKET_DATA_RETENTION_BAR_KEYS_DUPLICATE")
+            actual_keys.add(normalized_key)
+            canonical_keys.append(
+                {
+                    "instrument_id": str(instrument_id),
+                    "event_time": normalized.isoformat(),
+                }
+            )
+        if len(actual_keys) != bar_count or actual_keys != expected_keys:
+            raise ValueError("MARKET_DATA_RETENTION_COVERAGE_MISMATCH")
+        canonical_keys.sort(
+            key=lambda key: (key["instrument_id"], key["event_time"])
+        )
 
         expired = evaluated_at >= authorization.retain_until
         datasets.append(
@@ -159,6 +190,7 @@ def build_provider_retention_inventory(
                 "market": review.market,
                 "retain_until": authorization.retain_until.isoformat(),
                 "bar_count": bar_count,
+                "logical_bar_keys_sha256": _canonical_sha256(canonical_keys),
                 "retention_state": (
                     "DISPOSITION_REQUIRES_APPROVAL"
                     if expired
@@ -169,7 +201,7 @@ def build_provider_retention_inventory(
 
     datasets.sort(key=lambda item: str(item["dataset_version_id"]))
     report: dict[str, object] = {
-        "schema": "hope.provider-retention-inventory.v3",
+        "schema": "hope.provider-retention-inventory.v4",
         "database_name": database_name,
         "evaluated_at": evaluated_at.isoformat(),
         "provider_dataset_count": len(datasets),
@@ -223,7 +255,7 @@ def inspect_provider_retention(
                 ") AS unmanifested_bar_datasets"
             )
         ).scalar_one()
-        rows = connection.execute(
+        manifest_rows = connection.execute(
             text(
                 "SELECT m.dataset_version_id, m.manifest_hash, m.manifest, "
                 "dv.immutable, dv.vintage_label, d.source AS dataset_source, "
@@ -237,9 +269,34 @@ def inspect_provider_retention(
                 "ORDER BY m.dataset_version_id"
             )
         ).mappings().all()
+        bar_key_rows = connection.execute(
+            text(
+                "SELECT b.dataset_version_id, b.instrument_id, b.event_time "
+                "FROM market_bars b "
+                "JOIN market_data_coverage_manifests m "
+                "ON m.dataset_version_id=b.dataset_version_id "
+                "ORDER BY b.dataset_version_id, b.instrument_id, b.event_time"
+            )
+        ).mappings().all()
+        bar_keys_by_dataset: dict[UUID, list[tuple[UUID, datetime]]] = {}
+        for bar_key_row in bar_key_rows:
+            dataset_version_id = bar_key_row["dataset_version_id"]
+            if not isinstance(dataset_version_id, UUID):
+                raise ValueError("MARKET_DATA_RETENTION_DATASET_ID_INVALID")
+            bar_keys_by_dataset.setdefault(dataset_version_id, []).append(
+                (bar_key_row["instrument_id"], bar_key_row["event_time"])
+            )
+        rows: list[dict[str, object]] = []
+        for manifest_row in manifest_rows:
+            row = dict(manifest_row)
+            dataset_version_id = row["dataset_version_id"]
+            if not isinstance(dataset_version_id, UUID):
+                raise ValueError("MARKET_DATA_RETENTION_DATASET_ID_INVALID")
+            row["bar_keys"] = tuple(bar_keys_by_dataset.get(dataset_version_id, ()))
+            rows.append(row)
         return build_provider_retention_inventory(
             database_name=actual_database_name,
             evaluated_at=evaluated_at,
             unmanifested_bar_dataset_count=unmanifested_bar_dataset_count,
-            rows=(dict(row) for row in rows),
+            rows=rows,
         )
