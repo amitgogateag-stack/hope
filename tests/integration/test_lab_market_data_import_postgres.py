@@ -311,6 +311,19 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert retention_inventory["provider_payload_bytes_read"] == 0
             assert retention_inventory["database_mutation"] is False
             assert retention_inventory["deletion_authority"] is False
+            logical_bar_keys_sha256 = hashlib.sha256(
+                json.dumps(
+                    [
+                        {
+                            "instrument_id": str(instrument_id),
+                            "event_time": event_time.isoformat(),
+                        }
+                        for event_time in (t0, t1)
+                    ],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
             assert retention_inventory["datasets"] == [
                 {
                     "dataset_version_id": str(good_version_id),
@@ -325,6 +338,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     "market": "USA",
                     "retain_until": authorization.retain_until.isoformat(),
                     "bar_count": 2,
+                    "logical_bar_keys_sha256": logical_bar_keys_sha256,
                     "retention_state": "RETAIN_UNTIL_DEADLINE",
                 }
             ]

@@ -22,6 +22,7 @@ from hope.infrastructure.market_data.provider_rights import (
 from hope.infrastructure.market_data.storage_authorization import (
     market_data_storage_authorization_payload,
 )
+from hope.infrastructure.repositories.market_data_manifest import manifest_evidence
 
 
 NOW = datetime(2026, 12, 7, 7, tzinfo=UTC)
@@ -105,6 +106,15 @@ def _row(
             if type(provider_evidence) is dict
             else "SYNTHETIC_TEST_ONLY"
         )
+    bar_keys: tuple[tuple[UUID, datetime], ...] = ()
+    if type(provider_evidence) is dict:
+        expected_keys, _ = manifest_evidence(
+            manifest,
+            expected_source=str(provider_evidence["source"]),
+        )
+        bar_keys = tuple(
+            sorted(expected_keys, key=lambda key: (str(key[0]), key[1]))
+        )
     return {
         "dataset_version_id": UUID(dataset_version_id),
         "manifest_hash": manifest_hash,
@@ -114,6 +124,7 @@ def _row(
         "bar_count": bar_count,
         "dataset_pit_certified": dataset_pit_certified,
         "dataset_source": dataset_source,
+        "bar_keys": bar_keys,
     }
 
 
@@ -160,13 +171,15 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
         rows=(active, expired, synthetic),
     )
 
-    assert report["schema"] == "hope.provider-retention-inventory.v3"
+    assert report["schema"] == "hope.provider-retention-inventory.v4"
     assert report["provider_dataset_count"] == 2
     assert report["expired_provider_dataset_count"] == 1
     assert report["non_provider_dataset_count"] == 1
     assert report["unmanifested_bar_dataset_count"] == 0
-    assert [item["market"] for item in report["datasets"]] == ["INDIA", "USA"]
-    assert [item["retention_state"] for item in report["datasets"]] == [
+    datasets = report["datasets"]
+    assert isinstance(datasets, list)
+    assert [item["market"] for item in datasets] == ["INDIA", "USA"]
+    assert [item["retention_state"] for item in datasets] == [
         "DISPOSITION_REQUIRES_APPROVAL",
         "RETAIN_UNTIL_DEADLINE",
     ]
@@ -206,6 +219,50 @@ def test_inventory_fails_closed_on_untrusted_metadata(mutation, error) -> None:
         _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
     )
     mutation(row)
+    with pytest.raises(ValueError, match=error):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(row,),
+        )
+
+
+def test_inventory_rejects_same_count_logical_key_substitution() -> None:
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+    )
+    stored_bar_keys = row["bar_keys"]
+    assert type(stored_bar_keys) is tuple
+    bar_keys = list(stored_bar_keys)
+    instrument_id, event_time = bar_keys[0]
+    bar_keys[0] = (instrument_id, event_time - timedelta(hours=1))
+    row["bar_keys"] = tuple(bar_keys)
+
+    with pytest.raises(ValueError, match="COVERAGE_MISMATCH"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(row,),
+        )
+
+
+@pytest.mark.parametrize(
+    ("bar_keys", "error"),
+    [
+        ([], "BAR_KEYS_INVALID"),
+        (((UUID(int=1), NOW.replace(tzinfo=None)),), "BAR_KEYS_INVALID"),
+        (((UUID(int=1), NOW), (UUID(int=1), NOW)), "BAR_KEYS_DUPLICATE"),
+    ],
+)
+def test_inventory_rejects_invalid_or_duplicate_bar_keys(bar_keys, error) -> None:
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+    )
+    row["bar_keys"] = bar_keys
     with pytest.raises(ValueError, match=error):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
