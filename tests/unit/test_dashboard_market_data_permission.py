@@ -65,6 +65,7 @@ def manifest(*, permission="GRANTED", display=True, retain_until=None):
     review = ProviderRightsReview(
         source="SYNTHETIC_TEST_ONLY",
         market="USA",
+        provider_account_sha256="8" * 64,
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
         rights=tuple(states.items()),

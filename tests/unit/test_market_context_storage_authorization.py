@@ -45,6 +45,7 @@ def _provider_bound_manifest(
     review = ProviderRightsReview(
         source=source,
         market="INDIA" if "INDIA" in source else "USA",
+        provider_account_sha256="8" * 64,
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
         rights=(

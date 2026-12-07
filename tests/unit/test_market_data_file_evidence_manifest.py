@@ -58,6 +58,7 @@ def rights_review(
     return ProviderRightsReview(
         source=pinned.source,
         market="USA",
+        provider_account_sha256="8" * 64,
         provider_contract_sha256=pinned.provider_contract_sha256,
         decision_receipt_sha256="d" * 64,
         rights=(

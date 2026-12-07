@@ -182,7 +182,7 @@ def ingest_synthetic(
         observed_at=observed_at,
     )
     instrument = identities[request.source, source_symbol]
-    exchange = connection.execute(
+    exchange: str = connection.execute(
         text("SELECT exchange FROM instruments WHERE instrument_id=:instrument"),
         {"instrument": instrument},
     ).scalar_one()
@@ -195,6 +195,9 @@ def ingest_synthetic(
     provider_rights_review = ProviderRightsReview(
         source=request.source,
         market=market,
+        provider_account_sha256=hashlib.sha256(
+            b"HOPE synthetic fixture account"
+        ).hexdigest(),
         provider_contract_sha256=evidence.provider_contract_sha256,
         decision_receipt_sha256=hashlib.sha256(b"HOPE synthetic fixture grant").hexdigest(),
         rights=(

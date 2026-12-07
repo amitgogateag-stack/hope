@@ -38,6 +38,7 @@ def review(**changes) -> ProviderRightsReview:
     values: dict[str, Any] = {
         "source": "SYNTHETIC_PROVIDER_TEST_ONLY",
         "market": "USA",
+        "provider_account_sha256": "f" * 64,
         "provider_contract_sha256": "a" * 64,
         "decision_receipt_sha256": "b" * 64,
         "rights": RIGHTS,
@@ -148,6 +149,23 @@ def test_compiled_storage_authorization_binds_underlying_decision_receipt():
     assert first.storage_authorization().decision_receipt_sha256 != (
         replacement.storage_authorization().decision_receipt_sha256
     )
+
+
+def test_compiled_storage_authorization_binds_opaque_provider_account():
+    first = review(rights=set_rights(EXCHANGE_LICENSING="GRANTED"))
+    other_account = review(
+        rights=set_rights(EXCHANGE_LICENSING="GRANTED"),
+        provider_account_sha256="e" * 64,
+    )
+
+    assert provider_rights_review_sha256(first) != (
+        provider_rights_review_sha256(other_account)
+    )
+    with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
+        validate_provider_rights_storage_authorization(
+            other_account,
+            first.storage_authorization(),
+        )
 
 
 def test_storage_authorization_context_requires_exact_review_and_backup_scope():
@@ -282,6 +300,8 @@ def test_review_round_trip_is_canonical_and_digest_bound():
     assessed = review()
     payload = provider_rights_review_payload(assessed)
 
+    assert payload["schema"] == "hope.provider-rights-review.v2"
+    assert payload["provider_account_sha256"] == assessed.provider_account_sha256
     assert parse_provider_rights_review(payload) == assessed
     assert len(provider_rights_review_sha256(assessed)) == 64
 
@@ -289,7 +309,8 @@ def test_review_round_trip_is_canonical_and_digest_bound():
 @pytest.mark.parametrize(
     "change",
     [
-        {"schema": "hope.provider-rights-review.v0"},
+        {"schema": "hope.provider-rights-review.v1"},
+        {"provider_account_sha256": "not-a-digest"},
         {"market": "GLOBAL"},
         {"rights": {**dict(RIGHTS), "UNSCOPED_USE": "GRANTED"}},
         {"valid_from": "2026-12-05T15:00:00Z"},

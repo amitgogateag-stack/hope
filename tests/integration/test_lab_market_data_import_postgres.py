@@ -128,6 +128,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             provider_rights_review = ProviderRightsReview(
                 source="TEST_EXPORT",
                 market="USA",
+                provider_account_sha256="8" * 64,
                 provider_contract_sha256="d" * 64,
                 decision_receipt_sha256="e" * 64,
                 rights=(
@@ -214,6 +215,9 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             india_review = ProviderRightsReview(
                 source=provider_rights_review.source,
                 market="INDIA",
+                provider_account_sha256=(
+                    provider_rights_review.provider_account_sha256
+                ),
                 provider_contract_sha256=(
                     provider_rights_review.provider_contract_sha256
                 ),
@@ -298,6 +302,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             wrong_source_review = ProviderRightsReview(
                 source="OTHER_EXPORT",
                 market="USA",
+                provider_account_sha256="8" * 64,
                 provider_contract_sha256="d" * 64,
                 decision_receipt_sha256="f" * 64,
                 rights=provider_rights_review.rights,

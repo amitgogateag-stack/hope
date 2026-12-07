@@ -58,10 +58,11 @@ def _permission_state(states: tuple[str, ...]) -> str:
 
 @dataclass(frozen=True)
 class ProviderRightsReview:
-    """Reviewed capability matrix for one provider and one market."""
+    """Reviewed capability matrix for one provider account and one market."""
 
     source: str
     market: str
+    provider_account_sha256: str
     provider_contract_sha256: str
     decision_receipt_sha256: str
     rights: tuple[tuple[str, str], ...]
@@ -81,6 +82,7 @@ class ProviderRightsReview:
         if any(
             type(value) is not str or _DIGEST.fullmatch(value) is None
             for value in (
+                self.provider_account_sha256,
                 self.provider_contract_sha256,
                 self.decision_receipt_sha256,
             )
@@ -140,8 +142,9 @@ class ProviderRightsReview:
 
         The storage receipt binds this exact market-specific review, not only
         the underlying provider correspondence.  The review digest itself
-        transitively binds the original decision receipt, contract, market,
-        complete rights matrix, validity window and retention deadline.
+        transitively binds the opaque provider account identity, original
+        decision receipt, contract, market, complete rights matrix, validity
+        window and retention deadline.  No provider credential is stored.
         """
         if type(include_backups) is not bool:
             raise TypeError("PROVIDER_BACKUP_SCOPE_INVALID")
@@ -166,9 +169,10 @@ def provider_rights_review_payload(review: ProviderRightsReview) -> dict[str, ob
     if type(review) is not ProviderRightsReview:
         raise TypeError("PROVIDER_RIGHTS_REVIEW_REQUIRED")
     return {
-        "schema": "hope.provider-rights-review.v1",
+        "schema": "hope.provider-rights-review.v2",
         "source": review.source,
         "market": review.market,
+        "provider_account_sha256": review.provider_account_sha256,
         "provider_contract_sha256": review.provider_contract_sha256,
         "decision_receipt_sha256": review.decision_receipt_sha256,
         "rights": dict(review.rights),
@@ -234,6 +238,7 @@ def parse_provider_rights_review(payload: object) -> ProviderRightsReview:
         "schema",
         "source",
         "market",
+        "provider_account_sha256",
         "provider_contract_sha256",
         "decision_receipt_sha256",
         "rights",
@@ -244,7 +249,7 @@ def parse_provider_rights_review(payload: object) -> ProviderRightsReview:
     if type(payload) is not dict or set(payload) != expected_fields:
         raise ValueError("PROVIDER_RIGHTS_REVIEW_INVALID")
     values = cast(dict[str, object], payload)
-    if values["schema"] != "hope.provider-rights-review.v1":
+    if values["schema"] != "hope.provider-rights-review.v2":
         raise ValueError("PROVIDER_RIGHTS_REVIEW_INVALID")
     raw_rights = values["rights"]
     if type(raw_rights) is not dict or set(raw_rights) != set(_RIGHTS):
@@ -266,6 +271,7 @@ def parse_provider_rights_review(payload: object) -> ProviderRightsReview:
         return ProviderRightsReview(
             source=cast(str, values["source"]),
             market=cast(str, values["market"]),
+            provider_account_sha256=cast(str, values["provider_account_sha256"]),
             provider_contract_sha256=cast(str, values["provider_contract_sha256"]),
             decision_receipt_sha256=cast(str, values["decision_receipt_sha256"]),
             rights=tuple((right, cast(str, rights[right])) for right in _RIGHTS),

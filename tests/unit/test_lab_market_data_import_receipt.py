@@ -73,6 +73,7 @@ def bound_context():
     review = ProviderRightsReview(
         source=evidence.source,
         market="USA",
+        provider_account_sha256="8" * 64,
         provider_contract_sha256=evidence.provider_contract_sha256,
         decision_receipt_sha256="9" * 64,
         rights=(
