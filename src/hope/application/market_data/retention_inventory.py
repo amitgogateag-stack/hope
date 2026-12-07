@@ -189,7 +189,9 @@ def inspect_provider_retention(
     if connection.in_transaction():
         raise ValueError("MARKET_DATA_RETENTION_TRANSACTION_MUST_BE_OWNED")
     with connection.begin():
-        connection.execute(text("SET TRANSACTION READ ONLY"))
+        connection.execute(
+            text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        )
         actual_database_name: str = connection.execute(
             text("SELECT current_database()")
         ).scalar_one()
