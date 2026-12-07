@@ -37,7 +37,12 @@ RIGHTS = (
 )
 
 
-def _manifest(*, market: str, retain_until: datetime) -> dict[str, object]:
+def _manifest(
+    *,
+    market: str,
+    retain_until: datetime,
+    bar_count: int = 10,
+) -> dict[str, object]:
     source = f"SYNTHETIC_{market}_TEST_ONLY"
     evidence = MarketDataFileEvidence(
         source=source,
@@ -60,7 +65,20 @@ def _manifest(*, market: str, retain_until: datetime) -> dict[str, object]:
     return {
         "version": 2,
         "universe_version_id": "11111111-1111-1111-1111-111111111111",
-        "windows": [],
+        "windows": [
+            {
+                "source": source,
+                "start": (NOW - timedelta(days=bar_count + 3)).isoformat(),
+                "end": (NOW - timedelta(days=3)).isoformat(),
+                "interval_seconds": 86400,
+                "instruments": [
+                    {
+                        "source_symbol": f"{market}_TEST",
+                        "instrument_id": "55555555-5555-5555-5555-555555555555",
+                    }
+                ],
+            }
+        ],
         "provider_evidence": market_data_file_evidence_payload(evidence),
         "provider_rights_review": provider_rights_review_payload(review),
         "storage_authorization": market_data_storage_authorization_payload(
@@ -74,10 +92,19 @@ def _row(
     manifest: dict[str, object],
     *,
     bar_count: int = 10,
+    dataset_pit_certified: bool = True,
+    dataset_source: str | None = None,
 ) -> dict[str, object]:
     manifest_hash = hashlib.sha256(
         json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+    provider_evidence = manifest.get("provider_evidence")
+    if dataset_source is None:
+        dataset_source = (
+            str(provider_evidence["source"])
+            if type(provider_evidence) is dict
+            else "SYNTHETIC_TEST_ONLY"
+        )
     return {
         "dataset_version_id": UUID(dataset_version_id),
         "manifest_hash": manifest_hash,
@@ -85,6 +112,8 @@ def _row(
         "immutable": True,
         "vintage_label": "sealed",
         "bar_count": bar_count,
+        "dataset_pit_certified": dataset_pit_certified,
+        "dataset_source": dataset_source,
     }
 
 
@@ -106,7 +135,11 @@ def _drop_review(row: dict[str, object]) -> None:
 def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
     active = _row(
         "33333333-3333-3333-3333-333333333333",
-        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+        _manifest(
+            market="USA",
+            retain_until=NOW + timedelta(days=1),
+            bar_count=20,
+        ),
         bar_count=20,
     )
     expired = _row(
@@ -127,7 +160,7 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
         rows=(active, expired, synthetic),
     )
 
-    assert report["schema"] == "hope.provider-retention-inventory.v2"
+    assert report["schema"] == "hope.provider-retention-inventory.v3"
     assert report["provider_dataset_count"] == 2
     assert report["expired_provider_dataset_count"] == 1
     assert report["non_provider_dataset_count"] == 1
@@ -156,6 +189,15 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
         (_drop_review, "CONTEXT_INCOMPLETE"),
         (lambda row: row.update(immutable=False), "DATASET_NOT_SEALED"),
         (lambda row: row.update(bar_count=-1), "BAR_COUNT_INVALID"),
+        (lambda row: row.update(bar_count=9), "COVERAGE_MISMATCH"),
+        (
+            lambda row: row.update(dataset_pit_certified=False),
+            "DATASET_NOT_PIT_CERTIFIED",
+        ),
+        (
+            lambda row: row.update(dataset_source="SUBSTITUTED_SOURCE"),
+            "PROVIDER_CONTEXT_INVALID",
+        ),
     ],
 )
 def test_inventory_fails_closed_on_untrusted_metadata(mutation, error) -> None:

@@ -23,6 +23,7 @@ from hope.infrastructure.market_data.provider_rights import (
     validate_provider_rights_storage_authorization,
 )
 from hope.infrastructure.repositories.market_data_manifest import (
+    manifest_evidence,
     manifest_file_evidence,
     manifest_provider_rights_review,
     manifest_storage_authorization,
@@ -88,6 +89,8 @@ def build_provider_retention_inventory(
             "immutable",
             "vintage_label",
             "bar_count",
+            "dataset_pit_certified",
+            "dataset_source",
         }:
             raise ValueError("MARKET_DATA_RETENTION_ROW_INVALID")
         dataset_version_id = row["dataset_version_id"]
@@ -111,6 +114,8 @@ def build_provider_retention_inventory(
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INCOMPLETE")
         if row["immutable"] is not True or row["vintage_label"] != "sealed":
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_DATASET_NOT_SEALED")
+        if row["dataset_pit_certified"] is not True:
+            raise ValueError("MARKET_DATA_RETENTION_DATASET_NOT_PIT_CERTIFIED")
         bar_count = row["bar_count"]
         if type(bar_count) is not int or bar_count < 0:
             raise ValueError("MARKET_DATA_RETENTION_BAR_COUNT_INVALID")
@@ -122,16 +127,24 @@ def build_provider_retention_inventory(
             if evidence is None or review is None or authorization is None:
                 raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INCOMPLETE")
             validate_provider_rights_storage_authorization(review, authorization)
+            expected_keys, _ = manifest_evidence(
+                manifest,
+                expected_source=evidence.source,
+            )
         except (TypeError, ValueError) as error:
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID") from error
         if (
-            not hmac.compare_digest(evidence.source, authorization.source)
+            row["dataset_source"] != evidence.source
+            or not hmac.compare_digest(review.source, evidence.source)
+            or not hmac.compare_digest(evidence.source, authorization.source)
             or not hmac.compare_digest(
                 evidence.provider_contract_sha256,
                 authorization.provider_contract_sha256,
             )
         ):
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID")
+        if len(expected_keys) != bar_count:
+            raise ValueError("MARKET_DATA_RETENTION_COVERAGE_MISMATCH")
 
         expired = evaluated_at >= authorization.retain_until
         datasets.append(
@@ -156,7 +169,7 @@ def build_provider_retention_inventory(
 
     datasets.sort(key=lambda item: str(item["dataset_version_id"]))
     report: dict[str, object] = {
-        "schema": "hope.provider-retention-inventory.v2",
+        "schema": "hope.provider-retention-inventory.v3",
         "database_name": database_name,
         "evaluated_at": evaluated_at.isoformat(),
         "provider_dataset_count": len(datasets),
@@ -213,12 +226,14 @@ def inspect_provider_retention(
         rows = connection.execute(
             text(
                 "SELECT m.dataset_version_id, m.manifest_hash, m.manifest, "
-                "dv.immutable, dv.vintage_label, "
+                "dv.immutable, dv.vintage_label, d.source AS dataset_source, "
+                "d.pit_certified AS dataset_pit_certified, "
                 "(SELECT count(*) FROM market_bars b "
                 " WHERE b.dataset_version_id=m.dataset_version_id) AS bar_count "
                 "FROM market_data_coverage_manifests m "
                 "JOIN dataset_versions dv "
                 "ON dv.dataset_version_id=m.dataset_version_id "
+                "JOIN datasets d ON d.dataset_id=dv.dataset_id "
                 "ORDER BY m.dataset_version_id"
             )
         ).mappings().all()
