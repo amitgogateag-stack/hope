@@ -22,7 +22,10 @@ from hope.infrastructure.market_data.provider_rights import (
 from hope.infrastructure.market_data.storage_authorization import (
     market_data_storage_authorization_payload,
 )
-from hope.infrastructure.repositories.market_data_manifest import manifest_evidence
+from hope.infrastructure.repositories.market_data_manifest import (
+    manifest_evidence,
+    manifest_universe_version_id,
+)
 
 
 NOW = datetime(2026, 12, 7, 7, tzinfo=UTC)
@@ -121,6 +124,7 @@ def _row(
         "dataset_version_id": UUID(dataset_version_id),
         "manifest_hash": manifest_hash,
         "manifest": manifest,
+        "persisted_universe_version_id": manifest_universe_version_id(manifest),
         "immutable": True,
         "vintage_label": "sealed",
         "bar_count": bar_count,
@@ -181,6 +185,10 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
     datasets = report["datasets"]
     assert isinstance(datasets, list)
     assert [item["market"] for item in datasets] == ["INDIA", "USA"]
+    assert [item["universe_version_id"] for item in datasets] == [
+        "11111111-1111-1111-1111-111111111111",
+        "11111111-1111-1111-1111-111111111111",
+    ]
     assert [item["retention_state"] for item in datasets] == [
         "DISPOSITION_REQUIRES_APPROVAL",
         "RETAIN_UNTIL_DEADLINE",
@@ -243,6 +251,22 @@ def test_inventory_rejects_same_count_logical_key_substitution() -> None:
     row["bar_keys"] = tuple(bar_keys)
 
     with pytest.raises(ValueError, match="COVERAGE_MISMATCH"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(row,),
+        )
+
+
+def test_inventory_rejects_persisted_universe_lineage_substitution() -> None:
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+    )
+    row["persisted_universe_version_id"] = UUID(int=2)
+
+    with pytest.raises(ValueError, match="UNIVERSE_VERSION_MISMATCH"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
             evaluated_at=NOW,
