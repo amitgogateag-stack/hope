@@ -182,6 +182,23 @@ def test_manifest_rejects_export_observed_before_declared_window_closed():
         )
 
 
+def test_manifest_parser_rejects_window_closing_after_provider_observation():
+    manifest = build_market_data_manifest(
+        uuid4(),
+        (request(),),
+        identity_map={("TEST", "ABC"): uuid4()},
+        provider_evidence=evidence(),
+    )
+    windows = manifest["windows"]
+    assert isinstance(windows, list)
+    window = windows[0]
+    assert isinstance(window, dict)
+    window["end"] = datetime(2026, 11, 20, 14, 36, tzinfo=UTC).isoformat()
+
+    with pytest.raises(ValueError, match="PROVIDER_EVIDENCE_PRECEDES_WINDOW"):
+        manifest_evidence(manifest)
+
+
 @pytest.mark.parametrize(
     "change",
     [

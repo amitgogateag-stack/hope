@@ -432,6 +432,8 @@ def manifest_evidence(
         # original offsets or changing the manifest's content hash.
         cursor = start.astimezone(UTC)
         end_utc = end.astimezone(UTC)
+        if provider_evidence is not None and provider_evidence.observed_at < end_utc:
+            raise ValueError("MARKET_DATA_MANIFEST_PROVIDER_EVIDENCE_PRECEDES_WINDOW")
         while cursor < end_utc:
             window_keys = {(instrument_id, cursor) for instrument_id in instrument_ids}
             if expected.intersection(window_keys):
