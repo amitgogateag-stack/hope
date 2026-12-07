@@ -43,6 +43,7 @@ def _manifest(
     market: str,
     retain_until: datetime,
     bar_count: int = 10,
+    rights: tuple[tuple[str, str], ...] = RIGHTS,
 ) -> dict[str, object]:
     source = f"SYNTHETIC_{market}_TEST_ONLY"
     evidence = MarketDataFileEvidence(
@@ -57,7 +58,7 @@ def _manifest(
         provider_account_sha256="8" * 64,
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
-        rights=RIGHTS,
+        rights=rights,
         valid_from=NOW - timedelta(days=10),
         valid_until=NOW + timedelta(days=10),
         retain_until=retain_until,
@@ -241,6 +242,32 @@ def test_inventory_rejects_same_count_logical_key_substitution() -> None:
     row["bar_keys"] = tuple(bar_keys)
 
     with pytest.raises(ValueError, match="COVERAGE_MISMATCH"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(row,),
+        )
+
+
+@pytest.mark.parametrize("state", ["PENDING", "DENIED", "REVOKED"])
+def test_inventory_rejects_provider_data_without_acquisition_storage_grant(
+    state: str,
+) -> None:
+    rights = tuple(
+        (right, state if right == "RESEARCH_STORAGE" else value)
+        for right, value in RIGHTS
+    )
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(
+            market="USA",
+            retain_until=NOW + timedelta(days=1),
+            rights=rights,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="ACQUISITION_NOT_AUTHORIZED"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
             evaluated_at=NOW,
