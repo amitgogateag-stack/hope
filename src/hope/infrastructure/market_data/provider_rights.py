@@ -33,6 +33,11 @@ _RIGHTS = (
     "BACKUP_RETENTION",
     "EXCHANGE_LICENSING",
 )
+_FOUNDATIONAL_USE_RIGHTS = (
+    "MARKET_DATA_ACCESS",
+    "RESEARCH_STORAGE",
+    "EXCHANGE_LICENSING",
+)
 
 
 def _utc(value: object, error: str) -> datetime:
@@ -217,8 +222,11 @@ def require_provider_rights_use(
         raise ValueError("PROVIDER_RIGHTS_MARKET_INVALID")
     if review.market != market:
         raise ValueError("PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH")
+    if type(rights) is not tuple or not rights:
+        raise ValueError("PROVIDER_RIGHTS_REQUIRED")
     validate_provider_rights_storage_authorization(review, authorization)
-    review.require(*rights, evaluated_at=evaluated_at)
+    required = tuple(dict.fromkeys((*_FOUNDATIONAL_USE_RIGHTS, *rights)))
+    review.require(*required, evaluated_at=evaluated_at)
 
 
 def parse_provider_rights_review(payload: object) -> ProviderRightsReview:

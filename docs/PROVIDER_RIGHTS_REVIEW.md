@@ -19,6 +19,11 @@ Storage requires explicit access, research-storage and exchange-licensing grants
 Backups require an additional backup-retention grant. Display, analytics,
 backtesting and PAPER simulation are never inferred from storage.
 
+Every downstream analytics, backtesting or PAPER check also requires explicit
+current grants for market-data access, research storage and exchange licensing.
+A use-specific grant cannot revive bytes whose foundational access, storage or
+licensing decision is pending, denied or revoked.
+
 The canonical receipt binds the market, provider-contract digest, written
 decision-receipt digest, validity window and retention deadline. India and USA
 use separate receipts. The receipt can compile only its storage subset into the

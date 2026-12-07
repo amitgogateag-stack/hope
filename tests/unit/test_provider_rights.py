@@ -203,6 +203,56 @@ def test_downstream_use_requires_exact_market_and_explicit_rights():
         )
 
 
+@pytest.mark.parametrize(
+    "missing",
+    ["MARKET_DATA_ACCESS", "RESEARCH_STORAGE", "EXCHANGE_LICENSING"],
+)
+def test_downstream_use_requires_foundational_data_rights(missing):
+    assessed = review(
+        rights=set_rights(
+            MARKET_DATA_ACCESS=(
+                "PENDING" if missing == "MARKET_DATA_ACCESS" else "GRANTED"
+            ),
+            RESEARCH_STORAGE=(
+                "PENDING" if missing == "RESEARCH_STORAGE" else "GRANTED"
+            ),
+            EXCHANGE_LICENSING=(
+                "PENDING" if missing == "EXCHANGE_LICENSING" else "GRANTED"
+            ),
+            DERIVED_ANALYTICS="GRANTED",
+            BACKTESTING="GRANTED",
+        )
+    )
+
+    with pytest.raises(ValueError, match=f"PROVIDER_RIGHT_{missing}_PENDING"):
+        require_provider_rights_use(
+            assessed,
+            assessed.storage_authorization(),
+            market="USA",
+            rights=("DERIVED_ANALYTICS", "BACKTESTING"),
+            evaluated_at=NOW,
+        )
+
+
+def test_downstream_use_requires_a_specific_use_right():
+    assessed = review(
+        rights=set_rights(
+            MARKET_DATA_ACCESS="GRANTED",
+            RESEARCH_STORAGE="GRANTED",
+            EXCHANGE_LICENSING="GRANTED",
+        )
+    )
+
+    with pytest.raises(ValueError, match="PROVIDER_RIGHTS_REQUIRED"):
+        require_provider_rights_use(
+            assessed,
+            assessed.storage_authorization(),
+            market="USA",
+            rights=(),
+            evaluated_at=NOW,
+        )
+
+
 def test_provider_backed_paper_work_requires_review_authorization_pair():
     assessed = review(rights=set_rights(EXCHANGE_LICENSING="GRANTED"))
     definition = CertifiedPaperDefinition("SYNTHETIC", "c" * 40, lambda _: None, lambda _: None)
