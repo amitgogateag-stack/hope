@@ -61,11 +61,19 @@ def build_provider_retention_inventory(
     *,
     database_name: str,
     evaluated_at: datetime,
+    unmanifested_bar_dataset_count: int,
     rows: Iterable[Mapping[str, object]],
 ) -> dict[str, object]:
     """Validate manifest metadata and build a non-authorizing retention inventory."""
     database_name = validate_lab_database_name(database_name)
     evaluated_at = _utc(evaluated_at)
+    if (
+        type(unmanifested_bar_dataset_count) is not int
+        or unmanifested_bar_dataset_count < 0
+    ):
+        raise ValueError("MARKET_DATA_RETENTION_UNMANIFESTED_COUNT_INVALID")
+    if unmanifested_bar_dataset_count:
+        raise ValueError("MARKET_DATA_RETENTION_UNMANIFESTED_BARS")
     if isinstance(rows, (str, bytes, Mapping)):
         raise TypeError("MARKET_DATA_RETENTION_ROWS_INVALID")
 
@@ -148,7 +156,7 @@ def build_provider_retention_inventory(
 
     datasets.sort(key=lambda item: str(item["dataset_version_id"]))
     report: dict[str, object] = {
-        "schema": "hope.provider-retention-inventory.v1",
+        "schema": "hope.provider-retention-inventory.v2",
         "database_name": database_name,
         "evaluated_at": evaluated_at.isoformat(),
         "provider_dataset_count": len(datasets),
@@ -157,6 +165,7 @@ def build_provider_retention_inventory(
             for item in datasets
         ),
         "non_provider_dataset_count": non_provider_count,
+        "unmanifested_bar_dataset_count": unmanifested_bar_dataset_count,
         "datasets": datasets,
         "provider_payload_bytes_read": 0,
         "database_mutation": False,
@@ -189,6 +198,16 @@ def inspect_provider_retention(
         evaluated_at: datetime = connection.execute(
             text("SELECT clock_timestamp()")
         ).scalar_one()
+        unmanifested_bar_dataset_count: int = connection.execute(
+            text(
+                "SELECT count(*) FROM ("
+                "SELECT DISTINCT b.dataset_version_id FROM market_bars b "
+                "LEFT JOIN market_data_coverage_manifests m "
+                "ON m.dataset_version_id=b.dataset_version_id "
+                "WHERE m.dataset_version_id IS NULL"
+                ") AS unmanifested_bar_datasets"
+            )
+        ).scalar_one()
         rows = connection.execute(
             text(
                 "SELECT m.dataset_version_id, m.manifest_hash, m.manifest, "
@@ -204,5 +223,6 @@ def inspect_provider_retention(
         return build_provider_retention_inventory(
             database_name=actual_database_name,
             evaluated_at=evaluated_at,
+            unmanifested_bar_dataset_count=unmanifested_bar_dataset_count,
             rows=(dict(row) for row in rows),
         )

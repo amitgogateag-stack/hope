@@ -307,6 +307,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert retention_inventory["provider_dataset_count"] == 1
             assert retention_inventory["expired_provider_dataset_count"] == 0
             assert retention_inventory["non_provider_dataset_count"] == 0
+            assert retention_inventory["unmanifested_bar_dataset_count"] == 0
             assert retention_inventory["provider_payload_bytes_read"] == 0
             assert retention_inventory["database_mutation"] is False
             assert retention_inventory["deletion_authority"] is False

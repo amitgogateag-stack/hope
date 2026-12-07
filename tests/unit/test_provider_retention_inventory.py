@@ -123,12 +123,15 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
     report = build_provider_retention_inventory(
         database_name="hope_market_lab",
         evaluated_at=NOW,
+        unmanifested_bar_dataset_count=0,
         rows=(active, expired, synthetic),
     )
 
+    assert report["schema"] == "hope.provider-retention-inventory.v2"
     assert report["provider_dataset_count"] == 2
     assert report["expired_provider_dataset_count"] == 1
     assert report["non_provider_dataset_count"] == 1
+    assert report["unmanifested_bar_dataset_count"] == 0
     assert [item["market"] for item in report["datasets"]] == ["INDIA", "USA"]
     assert [item["retention_state"] for item in report["datasets"]] == [
         "DISPOSITION_REQUIRES_APPROVAL",
@@ -165,7 +168,30 @@ def test_inventory_fails_closed_on_untrusted_metadata(mutation, error) -> None:
         build_provider_retention_inventory(
             database_name="hope_market_lab",
             evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
             rows=(row,),
+        )
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_inventory_refuses_bar_dataset_without_coverage_manifest(count: int) -> None:
+    with pytest.raises(ValueError, match="UNMANIFESTED_BARS"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=count,
+            rows=(),
+        )
+
+
+@pytest.mark.parametrize("count", [-1, True, 1.5, "0"])
+def test_inventory_rejects_invalid_unmanifested_dataset_count(count: object) -> None:
+    with pytest.raises(ValueError, match="UNMANIFESTED_COUNT_INVALID"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=count,  # type: ignore[arg-type]
+            rows=(),
         )
 
 
@@ -174,12 +200,14 @@ def test_inventory_rejects_production_and_caller_clock_or_connection_substitutes
         build_provider_retention_inventory(
             database_name="hope",
             evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
             rows=(),
         )
     with pytest.raises(ValueError, match="EVALUATED_AT_INVALID"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
             evaluated_at=NOW.replace(tzinfo=None),
+            unmanifested_bar_dataset_count=0,
             rows=(),
         )
     with pytest.raises(TypeError, match="CONNECTION_REQUIRED"):
