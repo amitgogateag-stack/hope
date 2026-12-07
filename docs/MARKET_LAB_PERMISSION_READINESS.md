@@ -34,6 +34,13 @@ projection reparses that durable review and requires an explicit current
 timestamps. A legacy manifest containing only the compact storage receipt fails
 closed; storage permission is never inferred to include display permission.
 
+New transactional LAB receipts use schema `hope.lab-market-data-import.v5` and
+carry the canonical `provider_rights_review_sha256` in their own binding. This
+makes the exact market decision independently visible to receipt auditors while
+the persisted manifest and compiled storage authorization remain the authority.
+Previously issued v4 receipts remain canonically parseable and still require
+their exact manifest/authorization context for bound verification.
+
 The CLI intentionally supplies no provider metadata, so its report can confirm
 schema compatibility but must show `ingestion_ready=false` and
 `PROVIDER_PERMISSION_NOT_EVALUATED`. No reported provider rows should be read,

@@ -27,6 +27,7 @@ from hope.infrastructure.market_data.lifecycle import (
 from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.market_data.provider_rights import (
     ProviderRightsReview,
+    provider_rights_review_sha256,
     validate_provider_rights_storage_authorization,
 )
 from hope.infrastructure.market_data.storage_authorization import (
@@ -54,7 +55,7 @@ _MARKET_EXCHANGES = {
     "INDIA": frozenset({"NSE", "BSE"}),
     "USA": frozenset({"NYSE", "NASDAQ", "AMEX", "ARCA"}),
 }
-_IMPORT_RECEIPT_FIELDS = frozenset(
+_IMPORT_RECEIPT_V4_FIELDS = frozenset(
     {
         "schema",
         "database_name",
@@ -76,6 +77,9 @@ _IMPORT_RECEIPT_FIELDS = frozenset(
         "live_enabled",
     }
 )
+_IMPORT_RECEIPT_FIELDS = _IMPORT_RECEIPT_V4_FIELDS | {
+    "provider_rights_review_sha256",
+}
 _BOUND_MANIFEST_FIELDS = {
     "version",
     "universe_version_id",
@@ -112,8 +116,13 @@ def validate_lab_database_name(value: object) -> str:
 
 
 def _canonical_lab_import_binding(receipt: Mapping[str, object]) -> bytes:
+    fields = (
+        _IMPORT_RECEIPT_V4_FIELDS
+        if receipt.get("schema") == "hope.lab-market-data-import.v4"
+        else _IMPORT_RECEIPT_FIELDS
+    )
     return json.dumps(
-        {field: receipt[field] for field in sorted(_IMPORT_RECEIPT_FIELDS)},
+        {field: receipt[field] for field in sorted(fields)},
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -122,12 +131,19 @@ def _canonical_lab_import_binding(receipt: Mapping[str, object]) -> bytes:
 
 def validate_lab_import_receipt(value: object) -> dict[str, object]:
     """Validate a bounded LAB receipt and its unsigned canonical binding."""
-    expected = _IMPORT_RECEIPT_FIELDS | {"import_binding_sha256"}
-    if type(value) is not dict or set(value) != expected:
+    if type(value) is not dict:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    schema = value.get("schema")
+    if schema == "hope.lab-market-data-import.v5":
+        fields = _IMPORT_RECEIPT_FIELDS
+    elif schema == "hope.lab-market-data-import.v4":
+        fields = _IMPORT_RECEIPT_V4_FIELDS
+    else:
+        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    expected = fields | {"import_binding_sha256"}
+    if set(value) != expected:
         raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
     receipt = dict(value)
-    if receipt["schema"] != "hope.lab-market-data-import.v4":
-        raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
     validate_lab_database_name(receipt["database_name"])
     for field in ("dataset_version_id", "universe_version_id"):
         raw = receipt[field]
@@ -142,6 +158,10 @@ def validate_lab_import_receipt(value: object) -> dict[str, object]:
         "import_binding_sha256",
     ):
         if type(receipt[field]) is not str or _DIGEST.fullmatch(receipt[field]) is None:
+            raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
+    if schema == "hope.lab-market-data-import.v5":
+        digest = receipt["provider_rights_review_sha256"]
+        if type(digest) is not str or _DIGEST.fullmatch(digest) is None:
             raise ValueError("MARKET_DATA_LAB_IMPORT_RECEIPT_INVALID")
     times: dict[str, datetime] = {}
     for field in (
@@ -291,6 +311,10 @@ def validate_bound_lab_import_receipt(
         "bar_count": qualification["bar_count"],
         "manifest_sha256": persisted_manifest_sha256,
     }
+    if receipt["schema"] == "hope.lab-market-data-import.v5":
+        expected["provider_rights_review_sha256"] = (
+            provider_rights_review_sha256(declared_review)
+        )
     if any(
         receipt[field] != expected_value
         for field, expected_value in expected.items()
@@ -485,7 +509,7 @@ def ingest_verified_export_to_lab(
             evaluated_at=authorization_committed_at,
         )
         receipt = {
-            "schema": "hope.lab-market-data-import.v4",
+            "schema": "hope.lab-market-data-import.v5",
             "database_name": actual_database_name,
             "dataset_version_id": str(dataset_version_id),
             "universe_version_id": str(universe_version_id),
@@ -494,6 +518,9 @@ def ingest_verified_export_to_lab(
             "provider_contract_sha256": evidence.provider_contract_sha256,
             "storage_authorization_sha256": market_data_storage_authorization_sha256(
                 storage_authorization
+            ),
+            "provider_rights_review_sha256": provider_rights_review_sha256(
+                provider_rights_review
             ),
             "qualification_receipt_sha256": (
                 market_data_export_qualification_sha256(qualification)

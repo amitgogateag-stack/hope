@@ -85,10 +85,12 @@ identity.
 
 The trusted authorization clock is sampled again after sealing and immediately
 before commit. If permission or retention has expired, or the clock regresses,
-the entire transaction is rolled back. The version 4 import receipt records both
-check instants and canonically binds the payload, provider contract, storage
-authorization, offline qualification receipt, coverage manifest,
-dataset/universe identities and row count.
+the entire transaction is rolled back. The version 5 import receipt records both
+check instants and canonically binds the payload, provider contract, complete
+provider-rights-review digest, storage authorization, offline qualification
+receipt, coverage manifest, dataset/universe identities and row count. Existing
+version 4 receipts remain parseable, but do not gain the new explicit review
+digest field.
 Its SHA-256 detects drift relative to a reviewed receipt; it is unsigned and is
 not independent attestation. The timestamps are authorization evidence, not
 market data.

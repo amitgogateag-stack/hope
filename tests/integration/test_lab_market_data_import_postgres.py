@@ -270,6 +270,9 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert receipt["qualification_receipt_sha256"] == (
                 market_data_export_qualification_sha256(qualification)
             )
+            assert receipt["provider_rights_review_sha256"] == (
+                provider_rights_review_sha256(provider_rights_review)
+            )
             assert validate_lab_import_receipt(receipt) == receipt
             manifest = connection.execute(
                 text(
