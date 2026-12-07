@@ -134,6 +134,15 @@ def build_provider_retention_inventory(
             )
         except (TypeError, ValueError) as error:
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID") from error
+        try:
+            authorization.authorize(
+                evidence,
+                evaluated_at=evidence.observed_at,
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "MARKET_DATA_RETENTION_ACQUISITION_NOT_AUTHORIZED"
+            ) from error
         if (
             row["dataset_source"] != evidence.source
             or not hmac.compare_digest(review.source, evidence.source)
