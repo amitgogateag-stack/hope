@@ -19,6 +19,7 @@ from hope.application.market_data.lab_import import (
     ingest_verified_export_to_lab,
     validate_lab_import_receipt,
 )
+from hope.application.market_data.retention_inventory import inspect_provider_retention
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
 from hope.infrastructure.market_data.provider_rights import (
@@ -298,6 +299,34 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert trusted_now <= started_at <= committed_at
             assert committed_at < authorization.retain_until
             connection.rollback()
+
+            retention_inventory = inspect_provider_retention(
+                connection,
+                expected_database_name=database_name,
+            )
+            assert retention_inventory["provider_dataset_count"] == 1
+            assert retention_inventory["expired_provider_dataset_count"] == 0
+            assert retention_inventory["non_provider_dataset_count"] == 0
+            assert retention_inventory["provider_payload_bytes_read"] == 0
+            assert retention_inventory["database_mutation"] is False
+            assert retention_inventory["deletion_authority"] is False
+            assert retention_inventory["datasets"] == [
+                {
+                    "dataset_version_id": str(good_version_id),
+                    "manifest_sha256": receipt["manifest_sha256"],
+                    "provider_rights_review_sha256": (
+                        receipt["provider_rights_review_sha256"]
+                    ),
+                    "storage_authorization_sha256": (
+                        receipt["storage_authorization_sha256"]
+                    ),
+                    "source": "TEST_EXPORT",
+                    "market": "USA",
+                    "retain_until": authorization.retain_until.isoformat(),
+                    "bar_count": 2,
+                    "retention_state": "RETAIN_UNTIL_DEADLINE",
+                }
+            ]
 
             wrong_source_review = ProviderRightsReview(
                 source="OTHER_EXPORT",

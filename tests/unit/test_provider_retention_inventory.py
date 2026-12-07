@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+import pytest
+
+from hope.application.market_data.retention_inventory import (
+    build_provider_retention_inventory,
+    inspect_provider_retention,
+)
+from hope.infrastructure.market_data.file_provider import (
+    MarketDataFileEvidence,
+    market_data_file_evidence_payload,
+)
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_payload,
+)
+from hope.infrastructure.market_data.storage_authorization import (
+    market_data_storage_authorization_payload,
+)
+
+
+NOW = datetime(2026, 12, 7, 7, tzinfo=UTC)
+RIGHTS = (
+    ("MARKET_DATA_ACCESS", "GRANTED"),
+    ("RESEARCH_STORAGE", "GRANTED"),
+    ("PRIVATE_DASHBOARD_DISPLAY", "PENDING"),
+    ("DERIVED_ANALYTICS", "PENDING"),
+    ("BACKTESTING", "PENDING"),
+    ("PAPER_SIMULATION", "PENDING"),
+    ("BACKUP_RETENTION", "PENDING"),
+    ("EXCHANGE_LICENSING", "GRANTED"),
+)
+
+
+def _manifest(*, market: str, retain_until: datetime) -> dict[str, object]:
+    source = f"SYNTHETIC_{market}_TEST_ONLY"
+    evidence = MarketDataFileEvidence(
+        source=source,
+        payload_sha256="a" * 64,
+        provider_contract_sha256="b" * 64,
+        observed_at=NOW - timedelta(days=2),
+    )
+    review = ProviderRightsReview(
+        source=source,
+        market=market,
+        provider_account_sha256="8" * 64,
+        provider_contract_sha256="b" * 64,
+        decision_receipt_sha256="c" * 64,
+        rights=RIGHTS,
+        valid_from=NOW - timedelta(days=10),
+        valid_until=NOW + timedelta(days=10),
+        retain_until=retain_until,
+    )
+    authorization = review.storage_authorization()
+    return {
+        "version": 2,
+        "universe_version_id": "11111111-1111-1111-1111-111111111111",
+        "windows": [],
+        "provider_evidence": market_data_file_evidence_payload(evidence),
+        "provider_rights_review": provider_rights_review_payload(review),
+        "storage_authorization": market_data_storage_authorization_payload(
+            authorization
+        ),
+    }
+
+
+def _row(
+    dataset_version_id: str,
+    manifest: dict[str, object],
+    *,
+    bar_count: int = 10,
+) -> dict[str, object]:
+    manifest_hash = hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return {
+        "dataset_version_id": UUID(dataset_version_id),
+        "manifest_hash": manifest_hash,
+        "manifest": manifest,
+        "immutable": True,
+        "vintage_label": "sealed",
+        "bar_count": bar_count,
+    }
+
+
+def _rehash(row: dict[str, object]) -> None:
+    manifest = row["manifest"]
+    assert type(manifest) is dict
+    row["manifest_hash"] = hashlib.sha256(
+        json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _drop_review(row: dict[str, object]) -> None:
+    manifest = row["manifest"]
+    assert type(manifest) is dict
+    manifest.pop("provider_rights_review")
+    _rehash(row)
+
+
+def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
+    active = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+        bar_count=20,
+    )
+    expired = _row(
+        "22222222-2222-2222-2222-222222222222",
+        _manifest(market="INDIA", retain_until=NOW),
+        bar_count=10,
+    )
+    synthetic = _row(
+        "44444444-4444-4444-4444-444444444444",
+        {"version": 2, "universe_version_id": str(UUID(int=1)), "windows": []},
+        bar_count=0,
+    )
+
+    report = build_provider_retention_inventory(
+        database_name="hope_market_lab",
+        evaluated_at=NOW,
+        rows=(active, expired, synthetic),
+    )
+
+    assert report["provider_dataset_count"] == 2
+    assert report["expired_provider_dataset_count"] == 1
+    assert report["non_provider_dataset_count"] == 1
+    assert [item["market"] for item in report["datasets"]] == ["INDIA", "USA"]
+    assert [item["retention_state"] for item in report["datasets"]] == [
+        "DISPOSITION_REQUIRES_APPROVAL",
+        "RETAIN_UNTIL_DEADLINE",
+    ]
+    assert report["provider_payload_bytes_read"] == 0
+    assert report["database_mutation"] is False
+    assert report["deletion_authority"] is False
+    assert report["paper_authority"] is False
+    assert report["live_enabled"] is False
+    assert "payload_sha256" not in json.dumps(report)
+    digest = report.pop("inventory_sha256")
+    assert digest == hashlib.sha256(
+        json.dumps(report, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        (lambda row: row.update(manifest_hash="f" * 64), "DIGEST_MISMATCH"),
+        (_drop_review, "CONTEXT_INCOMPLETE"),
+        (lambda row: row.update(immutable=False), "DATASET_NOT_SEALED"),
+        (lambda row: row.update(bar_count=-1), "BAR_COUNT_INVALID"),
+    ],
+)
+def test_inventory_fails_closed_on_untrusted_metadata(mutation, error) -> None:
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+    )
+    mutation(row)
+    with pytest.raises(ValueError, match=error):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            rows=(row,),
+        )
+
+
+def test_inventory_rejects_production_and_caller_clock_or_connection_substitutes() -> None:
+    with pytest.raises(ValueError, match="PRODUCTION_DATABASE_FORBIDDEN"):
+        build_provider_retention_inventory(
+            database_name="hope",
+            evaluated_at=NOW,
+            rows=(),
+        )
+    with pytest.raises(ValueError, match="EVALUATED_AT_INVALID"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW.replace(tzinfo=None),
+            rows=(),
+        )
+    with pytest.raises(TypeError, match="CONNECTION_REQUIRED"):
+        inspect_provider_retention(object(), expected_database_name="hope_market_lab")  # type: ignore[arg-type]
