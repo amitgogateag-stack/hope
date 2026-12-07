@@ -27,6 +27,7 @@ from hope.infrastructure.repositories.market_data_manifest import (
     manifest_file_evidence,
     manifest_provider_rights_review,
     manifest_storage_authorization,
+    manifest_universe_version_id,
 )
 from hope.infrastructure.market_data.storage_authorization import (
     market_data_storage_authorization_sha256,
@@ -86,6 +87,7 @@ def build_provider_retention_inventory(
             "dataset_version_id",
             "manifest_hash",
             "manifest",
+            "persisted_universe_version_id",
             "immutable",
             "vintage_label",
             "bar_count",
@@ -128,12 +130,15 @@ def build_provider_retention_inventory(
             if evidence is None or review is None or authorization is None:
                 raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INCOMPLETE")
             validate_provider_rights_storage_authorization(review, authorization)
+            declared_universe_version_id = manifest_universe_version_id(manifest)
             expected_keys, _ = manifest_evidence(
                 manifest,
                 expected_source=evidence.source,
             )
         except (TypeError, ValueError) as error:
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID") from error
+        if row["persisted_universe_version_id"] != declared_universe_version_id:
+            raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_VERSION_MISMATCH")
         try:
             authorization.authorize(
                 evidence,
@@ -192,6 +197,7 @@ def build_provider_retention_inventory(
         datasets.append(
             {
                 "dataset_version_id": str(dataset_version_id),
+                "universe_version_id": str(declared_universe_version_id),
                 "manifest_sha256": manifest_hash,
                 "provider_rights_review_sha256": provider_rights_review_sha256(review),
                 "storage_authorization_sha256": (
@@ -269,6 +275,7 @@ def inspect_provider_retention(
         manifest_rows = connection.execute(
             text(
                 "SELECT m.dataset_version_id, m.manifest_hash, m.manifest, "
+                "m.universe_version_id AS persisted_universe_version_id, "
                 "dv.immutable, dv.vintage_label, d.source AS dataset_source, "
                 "d.pit_certified AS dataset_pit_certified, "
                 "(SELECT count(*) FROM market_bars b "

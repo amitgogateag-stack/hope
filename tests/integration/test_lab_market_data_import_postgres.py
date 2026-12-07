@@ -327,6 +327,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert retention_inventory["datasets"] == [
                 {
                     "dataset_version_id": str(good_version_id),
+                    "universe_version_id": str(universe_version_id),
                     "manifest_sha256": receipt["manifest_sha256"],
                     "provider_rights_review_sha256": (
                         receipt["provider_rights_review_sha256"]
