@@ -25,6 +25,22 @@ provider authenticity, strategy qualification, independent release admission,
 PAPER authority or LIVE authority. The later manifest, transactional ingestion,
 PIT-read and dashboard-display gates remain independently mandatory.
 
+The transactional importer carries the complete market-specific
+`ProviderRightsReview` into the immutable coverage manifest alongside the
+compiled storage authorization. Declaration, preflight, final sealing and
+receipt verification require the pair to match exactly. A private dashboard
+projection reparses that durable review and requires an explicit current
+`PRIVATE_DASHBOARD_DISPLAY` grant before exposing even aggregate bar counts or
+timestamps. A legacy manifest containing only the compact storage receipt fails
+closed; storage permission is never inferred to include display permission.
+
+New transactional LAB receipts use schema `hope.lab-market-data-import.v5` and
+carry the canonical `provider_rights_review_sha256` in their own binding. This
+makes the exact market decision independently visible to receipt auditors while
+the persisted manifest and compiled storage authorization remain the authority.
+Previously issued v4 receipts remain canonically parseable and still require
+their exact manifest/authorization context for bound verification.
+
 The CLI intentionally supplies no provider metadata, so its report can confirm
 schema compatibility but must show `ingestion_ready=false` and
 `PROVIDER_PERMISSION_NOT_EVALUATED`. No reported provider rows should be read,

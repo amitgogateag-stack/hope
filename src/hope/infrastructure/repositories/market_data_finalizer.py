@@ -10,6 +10,7 @@ from sqlalchemy import Connection, text
 
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
@@ -19,6 +20,7 @@ from hope.infrastructure.repositories.market_data_manifest import (
     manifest_universe_version_id,
     validate_manifest_file_evidence,
     validate_manifest_membership,
+    validate_manifest_provider_rights_review,
     validate_manifest_storage_authorization,
 )
 
@@ -36,6 +38,7 @@ class SqlAlchemyMarketDataVersionFinalizer:
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        provider_rights_review: ProviderRightsReview | None = None,
         storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         """Prove the runtime plan exactly matches durable intent before fetching."""
@@ -87,6 +90,7 @@ class SqlAlchemyMarketDataVersionFinalizer:
                 requests,
                 identity_map=identity_map,
                 provider_evidence=provider_evidence,
+                provider_rights_review=provider_rights_review,
                 storage_authorization=storage_authorization,
             )
             runtime_canonical = json.dumps(
@@ -138,6 +142,7 @@ class SqlAlchemyMarketDataVersionFinalizer:
         *,
         identity_map: Mapping[tuple[str, str], UUID],
         provider_evidence: MarketDataFileEvidence | None = None,
+        provider_rights_review: ProviderRightsReview | None = None,
         storage_authorization: MarketDataStorageAuthorization | None = None,
     ) -> None:
         if not isinstance(dataset_version_id, UUID):
@@ -193,6 +198,9 @@ class SqlAlchemyMarketDataVersionFinalizer:
 
             manifest_universe_id = manifest_universe_version_id(manifest)
             validate_manifest_file_evidence(manifest, provider_evidence)
+            validate_manifest_provider_rights_review(
+                manifest, provider_rights_review
+            )
             validate_manifest_storage_authorization(manifest, storage_authorization)
             if manifest_row["universe_version_id"] != manifest_universe_id:
                 raise ValueError("MARKET_DATA_COVERAGE_MANIFEST_UNIVERSE_MISMATCH")

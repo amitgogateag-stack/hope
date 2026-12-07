@@ -127,12 +127,15 @@ def test_certified_adapter_validates_scope_market_and_pit_coverage(monkeypatch, 
         SimpleNamespace(instrument_id=item, exchange=exchange) for item in ids.values()
     ]
 
-    def classify(expected_sha256=scope.digest, scoped=scope):
+    def classify(expected_sha256=scope.digest, scoped=scope, **permissions):
         return certified_regime.classify_certified_regime(
             connection, scope=scoped, expected_scope_sha256=expected_sha256, as_of=AS_OF,
+            **permissions,
         )
 
     assert classify("0" * 64).reason == "SCOPE_PREDECLARATION_MISMATCH"
+    assert not get_universe.called
+    assert classify(storage_authorization=Mock()).reason == "PROVIDER_RIGHTS_REQUIRED"
     assert not get_universe.called
     late_scope = replace(scope, calendar_known_at=AS_OF + timedelta(seconds=1))
     assert classify(late_scope.digest, late_scope).reason == "CALENDAR_UNAVAILABLE_AT_DECISION"

@@ -1,0 +1,230 @@
+"""Read-only, digest-bound inventory of provider-data retention state.
+
+This module never reads provider payload bytes and never deletes data.  It gives an
+operator an exact, fail-closed inventory to review before any separately authorized
+retention disposition is designed or executed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+from datetime import UTC, datetime
+from typing import Iterable, Mapping
+from uuid import UUID
+
+from sqlalchemy import Connection, text
+
+from hope.application.market_data.lab_import import validate_lab_database_name
+from hope.infrastructure.market_data.provider_rights import (
+    provider_rights_review_sha256,
+    validate_provider_rights_storage_authorization,
+)
+from hope.infrastructure.repositories.market_data_manifest import (
+    manifest_file_evidence,
+    manifest_provider_rights_review,
+    manifest_storage_authorization,
+)
+from hope.infrastructure.market_data.storage_authorization import (
+    market_data_storage_authorization_sha256,
+)
+
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_PROVIDER_FIELDS = frozenset(
+    {"provider_evidence", "provider_rights_review", "storage_authorization"}
+)
+
+
+def _utc(value: object) -> datetime:
+    if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("MARKET_DATA_RETENTION_EVALUATED_AT_INVALID")
+    return value.astimezone(UTC)
+
+
+def _canonical_sha256(value: object) -> str:
+    try:
+        encoded = json.dumps(
+            value,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as error:
+        raise ValueError("MARKET_DATA_RETENTION_MANIFEST_INVALID") from error
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def build_provider_retention_inventory(
+    *,
+    database_name: str,
+    evaluated_at: datetime,
+    unmanifested_bar_dataset_count: int,
+    rows: Iterable[Mapping[str, object]],
+) -> dict[str, object]:
+    """Validate manifest metadata and build a non-authorizing retention inventory."""
+    database_name = validate_lab_database_name(database_name)
+    evaluated_at = _utc(evaluated_at)
+    if (
+        type(unmanifested_bar_dataset_count) is not int
+        or unmanifested_bar_dataset_count < 0
+    ):
+        raise ValueError("MARKET_DATA_RETENTION_UNMANIFESTED_COUNT_INVALID")
+    if unmanifested_bar_dataset_count:
+        raise ValueError("MARKET_DATA_RETENTION_UNMANIFESTED_BARS")
+    if isinstance(rows, (str, bytes, Mapping)):
+        raise TypeError("MARKET_DATA_RETENTION_ROWS_INVALID")
+
+    datasets: list[dict[str, object]] = []
+    non_provider_count = 0
+    seen: set[UUID] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or set(row) != {
+            "dataset_version_id",
+            "manifest_hash",
+            "manifest",
+            "immutable",
+            "vintage_label",
+            "bar_count",
+        }:
+            raise ValueError("MARKET_DATA_RETENTION_ROW_INVALID")
+        dataset_version_id = row["dataset_version_id"]
+        if not isinstance(dataset_version_id, UUID) or dataset_version_id in seen:
+            raise ValueError("MARKET_DATA_RETENTION_DATASET_ID_INVALID")
+        seen.add(dataset_version_id)
+        manifest_hash = row["manifest_hash"]
+        manifest = row["manifest"]
+        if (
+            type(manifest_hash) is not str
+            or _DIGEST.fullmatch(manifest_hash) is None
+            or type(manifest) is not dict
+            or not hmac.compare_digest(manifest_hash, _canonical_sha256(manifest))
+        ):
+            raise ValueError("MARKET_DATA_RETENTION_MANIFEST_DIGEST_MISMATCH")
+        present = _PROVIDER_FIELDS.intersection(manifest)
+        if not present:
+            non_provider_count += 1
+            continue
+        if present != _PROVIDER_FIELDS:
+            raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INCOMPLETE")
+        if row["immutable"] is not True or row["vintage_label"] != "sealed":
+            raise ValueError("MARKET_DATA_RETENTION_PROVIDER_DATASET_NOT_SEALED")
+        bar_count = row["bar_count"]
+        if type(bar_count) is not int or bar_count < 0:
+            raise ValueError("MARKET_DATA_RETENTION_BAR_COUNT_INVALID")
+
+        try:
+            evidence = manifest_file_evidence(manifest)
+            review = manifest_provider_rights_review(manifest)
+            authorization = manifest_storage_authorization(manifest)
+            if evidence is None or review is None or authorization is None:
+                raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INCOMPLETE")
+            validate_provider_rights_storage_authorization(review, authorization)
+        except (TypeError, ValueError) as error:
+            raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID") from error
+        if (
+            not hmac.compare_digest(evidence.source, authorization.source)
+            or not hmac.compare_digest(
+                evidence.provider_contract_sha256,
+                authorization.provider_contract_sha256,
+            )
+        ):
+            raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID")
+
+        expired = evaluated_at >= authorization.retain_until
+        datasets.append(
+            {
+                "dataset_version_id": str(dataset_version_id),
+                "manifest_sha256": manifest_hash,
+                "provider_rights_review_sha256": provider_rights_review_sha256(review),
+                "storage_authorization_sha256": (
+                    market_data_storage_authorization_sha256(authorization)
+                ),
+                "source": authorization.source,
+                "market": review.market,
+                "retain_until": authorization.retain_until.isoformat(),
+                "bar_count": bar_count,
+                "retention_state": (
+                    "DISPOSITION_REQUIRES_APPROVAL"
+                    if expired
+                    else "RETAIN_UNTIL_DEADLINE"
+                ),
+            }
+        )
+
+    datasets.sort(key=lambda item: str(item["dataset_version_id"]))
+    report: dict[str, object] = {
+        "schema": "hope.provider-retention-inventory.v2",
+        "database_name": database_name,
+        "evaluated_at": evaluated_at.isoformat(),
+        "provider_dataset_count": len(datasets),
+        "expired_provider_dataset_count": sum(
+            item["retention_state"] == "DISPOSITION_REQUIRES_APPROVAL"
+            for item in datasets
+        ),
+        "non_provider_dataset_count": non_provider_count,
+        "unmanifested_bar_dataset_count": unmanifested_bar_dataset_count,
+        "datasets": datasets,
+        "provider_payload_bytes_read": 0,
+        "database_mutation": False,
+        "deletion_authority": False,
+        "paper_authority": False,
+        "live_enabled": False,
+    }
+    report["inventory_sha256"] = _canonical_sha256(report)
+    return report
+
+
+def inspect_provider_retention(
+    connection: Connection,
+    *,
+    expected_database_name: str,
+) -> dict[str, object]:
+    """Read canonical LAB metadata under a read-only transaction and inventory it."""
+    if not isinstance(connection, Connection):
+        raise TypeError("MARKET_DATA_RETENTION_CONNECTION_REQUIRED")
+    expected_database_name = validate_lab_database_name(expected_database_name)
+    if connection.in_transaction():
+        raise ValueError("MARKET_DATA_RETENTION_TRANSACTION_MUST_BE_OWNED")
+    with connection.begin():
+        connection.execute(
+            text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        )
+        actual_database_name: str = connection.execute(
+            text("SELECT current_database()")
+        ).scalar_one()
+        if actual_database_name != expected_database_name:
+            raise ValueError("MARKET_DATA_RETENTION_DATABASE_IDENTITY_MISMATCH")
+        evaluated_at: datetime = connection.execute(
+            text("SELECT clock_timestamp()")
+        ).scalar_one()
+        unmanifested_bar_dataset_count: int = connection.execute(
+            text(
+                "SELECT count(*) FROM ("
+                "SELECT DISTINCT b.dataset_version_id FROM market_bars b "
+                "LEFT JOIN market_data_coverage_manifests m "
+                "ON m.dataset_version_id=b.dataset_version_id "
+                "WHERE m.dataset_version_id IS NULL"
+                ") AS unmanifested_bar_datasets"
+            )
+        ).scalar_one()
+        rows = connection.execute(
+            text(
+                "SELECT m.dataset_version_id, m.manifest_hash, m.manifest, "
+                "dv.immutable, dv.vintage_label, "
+                "(SELECT count(*) FROM market_bars b "
+                " WHERE b.dataset_version_id=m.dataset_version_id) AS bar_count "
+                "FROM market_data_coverage_manifests m "
+                "JOIN dataset_versions dv "
+                "ON dv.dataset_version_id=m.dataset_version_id "
+                "ORDER BY m.dataset_version_id"
+            )
+        ).mappings().all()
+        return build_provider_retention_inventory(
+            database_name=actual_database_name,
+            evaluated_at=evaluated_at,
+            unmanifested_bar_dataset_count=unmanifested_bar_dataset_count,
+            rows=(dict(row) for row in rows),
+        )

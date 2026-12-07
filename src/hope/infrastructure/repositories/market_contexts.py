@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Mapping
+from typing import Mapping, cast
 from uuid import UUID
 
 from sqlalchemy import bindparam, text
@@ -11,17 +11,27 @@ from sqlalchemy.engine import Connection
 
 from hope.domain.market_data.context import PITMarketContext
 from hope.domain.market_data.models import MarketBar
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    validate_provider_rights_storage_authorization,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
 from hope.infrastructure.repositories.market_data_manifest import (
     manifest_file_evidence,
     manifest_evidence,
+    manifest_provider_rights_review,
     manifest_storage_authorization,
     manifest_universe_version_id,
     validate_manifest_storage_authorization,
     validate_manifest_membership,
 )
+
+_MARKET_EXCHANGES = {
+    "INDIA": frozenset({"NSE", "BSE"}),
+    "USA": frozenset({"NYSE", "NASDAQ", "AMEX", "ARCA"}),
+}
 
 
 def _verify_read_side_evidence(
@@ -44,9 +54,12 @@ def _verify_read_side_evidence(
     if dataset.get("actual_member_count") != dataset.get("declared_member_count"):
         raise ValueError("PIT_MARKET_CONTEXT_UNIVERSE_CARDINALITY_MISMATCH")
 
+    source = dataset.get("source")
+    if source is not None and type(source) is not str:
+        raise ValueError("PIT_MARKET_CONTEXT_DATASET_SOURCE_INVALID")
     expected_keys, _ = manifest_evidence(
         manifest,
-        expected_source=dataset.get("source"),
+        expected_source=cast(str | None, source),
     )
     if not expected_keys:
         raise ValueError("PIT_MARKET_CONTEXT_MANIFEST_EVIDENCE_EMPTY")
@@ -99,7 +112,7 @@ def _verify_read_side_storage_authorization(
     storage_authorization: MarketDataStorageAuthorization | None,
     *,
     evaluated_at: datetime | None,
-) -> None:
+) -> ProviderRightsReview | None:
     """Re-authorize provider-bound bytes before any market-bar read.
 
     Historical synthetic manifests remain readable without a storage receipt.
@@ -113,7 +126,7 @@ def _verify_read_side_storage_authorization(
             raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_REQUIRED")
         if storage_authorization is not None or evaluated_at is not None:
             raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_MISMATCH")
-        return
+        return None
     if storage_authorization is None or evaluated_at is None:
         raise ValueError("PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_REQUIRED")
     try:
@@ -122,10 +135,38 @@ def _verify_read_side_storage_authorization(
         raise ValueError(
             "PIT_MARKET_CONTEXT_STORAGE_AUTHORIZATION_MISMATCH"
         ) from error
+    rights_review = manifest_provider_rights_review(manifest)
+    if rights_review is None:
+        raise ValueError("PIT_MARKET_CONTEXT_PROVIDER_RIGHTS_REVIEW_REQUIRED")
+    try:
+        validate_provider_rights_storage_authorization(
+            rights_review,
+            storage_authorization,
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "PIT_MARKET_CONTEXT_PROVIDER_RIGHTS_REVIEW_MISMATCH"
+        ) from error
     evidence = manifest_file_evidence(manifest)
     if evidence is None:
         raise ValueError("PIT_MARKET_CONTEXT_PROVIDER_EVIDENCE_REQUIRED")
     storage_authorization.authorize(evidence, evaluated_at=evaluated_at)
+    return rights_review
+
+
+def _verify_read_side_provider_market(
+    rights_review: ProviderRightsReview,
+    expected_keys: set[tuple[UUID, datetime]],
+    instrument_exchanges: Mapping[UUID, object],
+) -> None:
+    """Re-prove the complete manifest inventory belongs to its reviewed market."""
+    expected_instrument_ids = {instrument_id for instrument_id, _ in expected_keys}
+    if set(instrument_exchanges) != expected_instrument_ids or any(
+        type(exchange) is not str
+        or exchange not in _MARKET_EXCHANGES[rights_review.market]
+        for exchange in instrument_exchanges.values()
+    ):
+        raise ValueError("PIT_MARKET_CONTEXT_PROVIDER_RIGHTS_MARKET_SCOPE_MISMATCH")
 
 
 class PITMarketContextRepository:
@@ -173,7 +214,7 @@ class PITMarketContextRepository:
         if dataset["vintage_label"] != "sealed" or dataset["manifest"] is None:
             raise ValueError("PIT_MARKET_CONTEXT_REQUIRES_MANIFEST_BACKED_SEALED_VERSION")
 
-        _verify_read_side_evidence(dataset)
+        _verify_read_side_evidence(dict(dataset))
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
         if required_interval_seconds is not None and any(
             window["interval_seconds"] != required_interval_seconds
@@ -231,18 +272,36 @@ class PITMarketContextRepository:
         if dataset["vintage_label"] != "sealed" or dataset["manifest"] is None:
             raise ValueError("PIT_MARKET_CONTEXT_REQUIRES_MANIFEST_BACKED_SEALED_VERSION")
 
-        expected_keys = _verify_read_side_evidence(dataset)
-        def verify_storage_authorization() -> None:
-            evaluated_at = None
+        expected_keys = _verify_read_side_evidence(dict(dataset))
+
+        def verify_provider_read_authorization() -> None:
+            evaluated_at: datetime | None = None
             if storage_authorization is not None:
                 evaluated_at = self._connection.execute(
                     text("SELECT clock_timestamp()")
                 ).scalar_one()
-            _verify_read_side_storage_authorization(
+            rights_review = _verify_read_side_storage_authorization(
                 dataset["manifest"], storage_authorization, evaluated_at=evaluated_at,
             )
+            if rights_review is not None:
+                instrument_rows = self._connection.execute(
+                    text(
+                        "SELECT instrument_id, exchange FROM instruments "
+                        "WHERE instrument_id = ANY(:instrument_ids)"
+                    ),
+                    {
+                        "instrument_ids": list(
+                            {instrument_id for instrument_id, _ in expected_keys}
+                        )
+                    },
+                ).all()
+                _verify_read_side_provider_market(
+                    rights_review,
+                    expected_keys,
+                    {row.instrument_id: row.exchange for row in instrument_rows},
+                )
 
-        verify_storage_authorization()
+        verify_provider_read_authorization()
         _verify_requested_universe(dataset["universe_version_id"], universe_version_id)
         member_rows = self._connection.execute(
             text(
@@ -260,7 +319,7 @@ class PITMarketContextRepository:
         )
         _verify_requested_instruments(expected_keys, instrument_ids)
         if storage_authorization is not None:
-            verify_storage_authorization()
+            verify_provider_read_authorization()
         persisted_key_rows = self._connection.execute(
             text(
                 "SELECT instrument_id, event_time FROM market_bars "
@@ -287,7 +346,7 @@ class PITMarketContextRepository:
             "ORDER BY event_time, available_time, ingestion_time, instrument_id"
         ).bindparams(bindparam("instrument_ids", expanding=True))
         if storage_authorization is not None:
-            verify_storage_authorization()
+            verify_provider_read_authorization()
         rows = self._connection.execute(
             statement,
             {
@@ -312,5 +371,5 @@ class PITMarketContextRepository:
             for row in rows
         )
         if storage_authorization is not None:
-            verify_storage_authorization()
+            verify_provider_read_authorization()
         return PITMarketContext(as_of=as_of, bars=bars)

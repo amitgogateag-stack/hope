@@ -15,6 +15,10 @@ from hope.infrastructure.market_data.lifecycle import (
     ingest_and_seal_market_data_windows,
 )
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_payload,
+)
 from hope.infrastructure.market_data.recovery import ingest_market_data_recovery_windows
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
@@ -24,8 +28,10 @@ from hope.infrastructure.repositories.market_data_manifest import (
     build_market_data_manifest,
     manifest_evidence,
     manifest_file_evidence,
+    manifest_provider_rights_review,
     manifest_storage_authorization,
     validate_manifest_file_evidence,
+    validate_manifest_provider_rights_review,
     validate_manifest_storage_authorization,
 )
 
@@ -42,6 +48,33 @@ def evidence(payload: bytes = (HEADER + ROW).encode(), **changes) -> MarketDataF
     )
     values.update(changes)
     return MarketDataFileEvidence(**values)
+
+
+def rights_review(
+    pinned: MarketDataFileEvidence,
+    *,
+    display: bool = False,
+) -> ProviderRightsReview:
+    return ProviderRightsReview(
+        source=pinned.source,
+        market="USA",
+        provider_account_sha256="8" * 64,
+        provider_contract_sha256=pinned.provider_contract_sha256,
+        decision_receipt_sha256="d" * 64,
+        rights=(
+            ("MARKET_DATA_ACCESS", "GRANTED"),
+            ("RESEARCH_STORAGE", "GRANTED"),
+            ("PRIVATE_DASHBOARD_DISPLAY", "GRANTED" if display else "PENDING"),
+            ("DERIVED_ANALYTICS", "PENDING"),
+            ("BACKTESTING", "PENDING"),
+            ("PAPER_SIMULATION", "PENDING"),
+            ("BACKUP_RETENTION", "PENDING"),
+            ("EXCHANGE_LICENSING", "GRANTED"),
+        ),
+        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
+        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
+        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
+    )
 
 
 def request() -> MarketDataRequest:
@@ -70,69 +103,49 @@ def test_manifest_canonically_binds_file_and_provider_contract_identity():
 
 def test_manifest_canonically_binds_storage_permission_and_retention():
     pinned = evidence()
-    authorization = MarketDataStorageAuthorization(
-        source=pinned.source,
-        provider_contract_sha256=pinned.provider_contract_sha256,
-        decision_receipt_sha256="d" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
-        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
-        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
-        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
-        display_permitted=False,
-    )
+    review = rights_review(pinned)
+    authorization = review.storage_authorization()
     manifest = build_market_data_manifest(
         uuid4(),
         (request(),),
         identity_map={("TEST", "ABC"): uuid4()},
         provider_evidence=pinned,
+        provider_rights_review=review,
         storage_authorization=authorization,
     )
+    assert manifest["provider_rights_review"] == provider_rights_review_payload(review)
     assert manifest["storage_authorization"] == (
         market_data_storage_authorization_payload(authorization)
     )
     assert manifest_storage_authorization(manifest) == authorization
+    assert manifest_provider_rights_review(manifest) == review
+    validate_manifest_provider_rights_review(manifest, review)
     validate_manifest_storage_authorization(manifest, authorization)
 
 
 def test_storage_authorization_requires_matching_provider_evidence():
-    authorization = MarketDataStorageAuthorization(
-        source="TEST",
-        provider_contract_sha256="d" * 64,
-        decision_receipt_sha256="e" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
-        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
-        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
-        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
-        display_permitted=False,
-    )
+    mismatched_evidence = evidence(provider_contract_sha256="d" * 64)
+    review = rights_review(mismatched_evidence)
+    authorization = review.storage_authorization()
     with pytest.raises(ValueError, match="CONTRACT_DIGEST_MISMATCH"):
         build_market_data_manifest(
             uuid4(),
             (request(),),
             identity_map={("TEST", "ABC"): uuid4()},
             provider_evidence=evidence(),
+            provider_rights_review=review,
             storage_authorization=authorization,
         )
 
 
 def test_runtime_storage_authorization_must_match_manifest():
     pinned = evidence()
-    authorization = MarketDataStorageAuthorization(
-        source=pinned.source,
-        provider_contract_sha256=pinned.provider_contract_sha256,
-        decision_receipt_sha256="d" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
-        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
-        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
-        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
-        display_permitted=False,
-    )
+    review = rights_review(pinned)
+    authorization = review.storage_authorization()
     manifest = build_market_data_manifest(
         uuid4(), (request(),), identity_map={("TEST", "ABC"): uuid4()},
-        provider_evidence=pinned, storage_authorization=authorization,
+        provider_evidence=pinned, provider_rights_review=review,
+        storage_authorization=authorization,
     )
     with pytest.raises(ValueError, match="STORAGE_AUTHORIZATION_MISMATCH"):
         validate_manifest_storage_authorization(manifest, None)
@@ -205,17 +218,8 @@ def test_file_provider_evidence_crosses_preflight_and_final_seal(tmp_path):
     path.write_bytes(payload)
     pinned = evidence(payload)
     provider = VerifiedCsvMarketDataProvider(path, pinned)
-    authorization = MarketDataStorageAuthorization(
-        source=pinned.source,
-        provider_contract_sha256=pinned.provider_contract_sha256,
-        decision_receipt_sha256="d" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
-        valid_from=datetime(2026, 11, 20, tzinfo=UTC),
-        valid_until=datetime(2026, 12, 20, tzinfo=UTC),
-        retain_until=datetime(2026, 12, 19, tzinfo=UTC),
-        display_permitted=False,
-    )
+    review = rights_review(pinned)
+    authorization = review.storage_authorization()
     version, instrument = uuid4(), uuid4()
     calls = []
 
@@ -225,22 +229,27 @@ def test_file_provider_evidence_crosses_preflight_and_final_seal(tmp_path):
 
     class Finalizer:
         def preflight(self, dataset_version_id, requests, *, identity_map,
-                      provider_evidence, storage_authorization):
-            calls.append(("preflight", provider_evidence, storage_authorization))
+                      provider_evidence, provider_rights_review,
+                      storage_authorization):
+            calls.append(("preflight", provider_evidence,
+                          provider_rights_review, storage_authorization))
 
         def finalize(self, dataset_version_id, requests, *, identity_map,
-                     provider_evidence, storage_authorization):
-            calls.append(("finalize", provider_evidence, storage_authorization))
+                     provider_evidence, provider_rights_review,
+                     storage_authorization):
+            calls.append(("finalize", provider_evidence,
+                          provider_rights_review, storage_authorization))
 
     result = ingest_and_seal_market_data_windows(
         provider, Sink(), Finalizer(), version, (request(),),
         identity_map={("TEST", "ABC"): instrument},
+        provider_rights_review=review,
         storage_authorization=authorization,
     )
     assert result[0].safe_to_persist
-    assert calls[0] == ("preflight", pinned, authorization)
+    assert calls[0] == ("preflight", pinned, review, authorization)
     assert calls[1][0:2] == ("append", version)
-    assert calls[2] == ("finalize", pinned, authorization)
+    assert calls[2] == ("finalize", pinned, review, authorization)
 
 
 def test_file_provider_recovery_requires_same_evidence_before_read(tmp_path):

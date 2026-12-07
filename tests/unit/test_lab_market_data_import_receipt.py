@@ -18,6 +18,10 @@ from hope.application.market_data.export_qualification_receipt import (
 )
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_sha256,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
     market_data_storage_authorization_sha256,
@@ -30,7 +34,7 @@ from hope.infrastructure.repositories.market_data_manifest import (
 def receipt() -> dict[str, object]:
     started = datetime(2026, 12, 1, 12, tzinfo=UTC)
     value: dict[str, object] = {
-        "schema": "hope.lab-market-data-import.v4",
+        "schema": "hope.lab-market-data-import.v5",
         "database_name": "hope_market_lab",
         "dataset_version_id": str(UUID("11111111-1111-1111-1111-111111111111")),
         "universe_version_id": str(UUID("22222222-2222-2222-2222-222222222222")),
@@ -38,6 +42,7 @@ def receipt() -> dict[str, object]:
         "provider_payload_sha256": "b" * 64,
         "provider_contract_sha256": "c" * 64,
         "storage_authorization_sha256": "d" * 64,
+        "provider_rights_review_sha256": "f" * 64,
         "qualification_receipt_sha256": "e" * 64,
         "retain_until": (started + timedelta(days=10)).isoformat(),
         "display_permitted": False,
@@ -65,17 +70,27 @@ def bound_context():
         provider_contract_sha256="c" * 64,
         observed_at=observed,
     )
-    authorization = MarketDataStorageAuthorization(
+    review = ProviderRightsReview(
         source=evidence.source,
+        market="USA",
+        provider_account_sha256="8" * 64,
         provider_contract_sha256=evidence.provider_contract_sha256,
         decision_receipt_sha256="9" * 64,
-        permission_state="GRANTED",
-        usage_scope="RESEARCH_STORAGE",
+        rights=(
+            ("MARKET_DATA_ACCESS", "GRANTED"),
+            ("RESEARCH_STORAGE", "GRANTED"),
+            ("PRIVATE_DASHBOARD_DISPLAY", "PENDING"),
+            ("DERIVED_ANALYTICS", "PENDING"),
+            ("BACKTESTING", "PENDING"),
+            ("PAPER_SIMULATION", "PENDING"),
+            ("BACKUP_RETENTION", "PENDING"),
+            ("EXCHANGE_LICENSING", "GRANTED"),
+        ),
         valid_from=started - timedelta(minutes=1),
         valid_until=started + timedelta(days=11),
         retain_until=started + timedelta(days=10),
-        display_permitted=False,
     )
+    authorization = review.storage_authorization()
     qualification = {
         "schema": "hope.market-data-export-qualification.v2",
         "export_preflight_status": "PASS",
@@ -113,9 +128,11 @@ def bound_context():
         (request,),
         identity_map={(evidence.source, "ABC"): instrument},
         provider_evidence=evidence,
+        provider_rights_review=review,
         storage_authorization=authorization,
     )
     qualification_manifest = dict(manifest)
+    qualification_manifest.pop("provider_rights_review")
     qualification_manifest.pop("storage_authorization")
     qualification["manifest_sha256"] = hashlib.sha256(
         json.dumps(
@@ -133,6 +150,7 @@ def bound_context():
         storage_authorization_sha256=(
             market_data_storage_authorization_sha256(authorization)
         ),
+        provider_rights_review_sha256=provider_rights_review_sha256(review),
         qualification_receipt_sha256=(
             market_data_export_qualification_sha256(qualification)
         ),
@@ -157,6 +175,17 @@ def test_importer_exposes_no_caller_controlled_authorization_clock():
     ).parameters
 
 
+def test_legacy_v4_receipt_remains_canonically_validatable():
+    value = receipt()
+    value["schema"] = "hope.lab-market-data-import.v4"
+    value.pop("provider_rights_review_sha256")
+    value["import_binding_sha256"] = hashlib.sha256(
+        _canonical_lab_import_binding(value)
+    ).hexdigest()
+
+    assert validate_lab_import_receipt(value) == value
+
+
 @pytest.mark.parametrize(
     ("field", "replacement", "error"),
     [
@@ -164,6 +193,7 @@ def test_importer_exposes_no_caller_controlled_authorization_clock():
         ("provider_contract_sha256", "e" * 64, "BINDING_INVALID"),
         ("manifest_sha256", "e" * 64, "BINDING_INVALID"),
         ("storage_authorization_sha256", "e" * 64, "BINDING_INVALID"),
+        ("provider_rights_review_sha256", "e" * 64, "BINDING_INVALID"),
         ("qualification_receipt_sha256", "f" * 64, "BINDING_INVALID"),
         ("bar_count", 6499, "BINDING_INVALID"),
         ("display_permitted", True, "BINDING_INVALID"),
@@ -215,6 +245,7 @@ def test_bound_receipt_matches_exact_external_authority_context():
         ("provider_payload_sha256", "0" * 64),
         ("provider_contract_sha256", "1" * 64),
         ("storage_authorization_sha256", "2" * 64),
+        ("provider_rights_review_sha256", "4" * 64),
         ("qualification_receipt_sha256", "3" * 64),
         ("retain_until", datetime(2026, 12, 10, 12, tzinfo=UTC).isoformat()),
         ("display_permitted", True),

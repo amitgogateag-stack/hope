@@ -19,10 +19,12 @@ from hope.application.market_data.lab_import import (
     ingest_verified_export_to_lab,
     validate_lab_import_receipt,
 )
+from hope.application.market_data.retention_inventory import inspect_provider_retention
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
 from hope.infrastructure.market_data.provider import MarketDataRequest
-from hope.infrastructure.market_data.storage_authorization import (
-    MarketDataStorageAuthorization,
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_sha256,
 )
 from hope.infrastructure.postgres.migrations import apply_migrations
 
@@ -61,6 +63,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             source_failed_version_id = uuid4()
             expired_version_id = uuid4()
             qualification_failed_version_id = uuid4()
+            market_failed_version_id = uuid4()
             universe_id = uuid4()
             universe_version_id = uuid4()
             t0 = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
@@ -71,7 +74,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             ).scalar_one().astimezone(UTC)
             connection.execute(text(
                 "INSERT INTO instruments(instrument_id,canonical_symbol,exchange,status) "
-                "VALUES (:id,:symbol,'TEST','ACTIVE')"
+                "VALUES (:id,:symbol,'NASDAQ','ACTIVE')"
             ), {"id": instrument_id, "symbol": f"LAB-{instrument_id}"})
             connection.execute(text(
                 "INSERT INTO datasets(dataset_id,name,source,pit_certified) "
@@ -83,13 +86,15 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 "(:failed,:dataset,'failed','staging',FALSE),"
                 "(:source_failed,:dataset,'source-failed','staging',FALSE),"
                 "(:expired,:dataset,'expired','staging',FALSE),"
-                "(:qualification_failed,:dataset,'qualification-failed','staging',FALSE)"
+                "(:qualification_failed,:dataset,'qualification-failed','staging',FALSE),"
+                "(:market_failed,:dataset,'market-failed','staging',FALSE)"
             ), {
                 "good": good_version_id,
                 "failed": failed_version_id,
                 "source_failed": source_failed_version_id,
                 "expired": expired_version_id,
                 "qualification_failed": qualification_failed_version_id,
+                "market_failed": market_failed_version_id,
                 "dataset": dataset_id,
             })
             connection.execute(text(
@@ -121,17 +126,27 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 provider_contract_sha256="d" * 64,
                 observed_at=t2 + timedelta(minutes=2),
             )
-            authorization = MarketDataStorageAuthorization(
+            provider_rights_review = ProviderRightsReview(
                 source="TEST_EXPORT",
+                market="USA",
+                provider_account_sha256="8" * 64,
                 provider_contract_sha256="d" * 64,
                 decision_receipt_sha256="e" * 64,
-                permission_state="GRANTED",
-                usage_scope="RESEARCH_STORAGE",
+                rights=(
+                    ("MARKET_DATA_ACCESS", "GRANTED"),
+                    ("RESEARCH_STORAGE", "GRANTED"),
+                    ("PRIVATE_DASHBOARD_DISPLAY", "PENDING"),
+                    ("DERIVED_ANALYTICS", "PENDING"),
+                    ("BACKTESTING", "PENDING"),
+                    ("PAPER_SIMULATION", "PENDING"),
+                    ("BACKUP_RETENTION", "PENDING"),
+                    ("EXCHANGE_LICENSING", "GRANTED"),
+                ),
                 valid_from=t0,
                 valid_until=trusted_now + timedelta(days=31),
                 retain_until=trusted_now + timedelta(days=30),
-                display_permitted=False,
             )
+            authorization = provider_rights_review.storage_authorization()
             plan = {
                 "schema": "hope.market-data-export-plan.v1",
                 "universe_version_id": str(universe_version_id),
@@ -171,6 +186,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                     export_path=export,
                     evidence=evidence,
+                    provider_rights_review=provider_rights_review,
                     storage_authorization=authorization,
                     qualification_receipt=qualification,
                 )
@@ -187,6 +203,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                     export_path=tmp_path / "must-not-be-opened.csv",
                     evidence=evidence,
+                    provider_rights_review=provider_rights_review,
                     storage_authorization=authorization,
                     qualification_receipt=mismatched_qualification,
                 )
@@ -195,6 +212,44 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 "WHERE dataset_version_id=:id"
             ), {"id": qualification_failed_version_id}).scalar_one() == 0
             connection.rollback()
+
+            india_review = ProviderRightsReview(
+                source=provider_rights_review.source,
+                market="INDIA",
+                provider_account_sha256=(
+                    provider_rights_review.provider_account_sha256
+                ),
+                provider_contract_sha256=(
+                    provider_rights_review.provider_contract_sha256
+                ),
+                decision_receipt_sha256=(
+                    provider_rights_review.decision_receipt_sha256
+                ),
+                rights=provider_rights_review.rights,
+                valid_from=provider_rights_review.valid_from,
+                valid_until=provider_rights_review.valid_until,
+                retain_until=provider_rights_review.retain_until,
+            )
+            with pytest.raises(ValueError, match="MARKET_SCOPE_MISMATCH"):
+                ingest_verified_export_to_lab(
+                    connection,
+                    expected_database_name=database_name,
+                    dataset_version_id=market_failed_version_id,
+                    universe_version_id=universe_version_id,
+                    requests=(market_request,),
+                    identity_map={("TEST_EXPORT", "ABC"): instrument_id},
+                    export_path=tmp_path / "must-not-be-opened.csv",
+                    evidence=evidence,
+                    provider_rights_review=india_review,
+                    storage_authorization=india_review.storage_authorization(),
+                    qualification_receipt=qualification,
+                )
+            assert connection.execute(text(
+                "SELECT count(*) FROM market_data_coverage_manifests "
+                "WHERE dataset_version_id=:id"
+            ), {"id": market_failed_version_id}).scalar_one() == 0
+            connection.rollback()
+
             receipt = ingest_verified_export_to_lab(
                 connection,
                 expected_database_name=database_name,
@@ -204,6 +259,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                 export_path=export,
                 evidence=evidence,
+                provider_rights_review=provider_rights_review,
                 storage_authorization=authorization,
                 qualification_receipt=qualification,
             )
@@ -219,6 +275,9 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert receipt["qualification_receipt_sha256"] == (
                 market_data_export_qualification_sha256(qualification)
             )
+            assert receipt["provider_rights_review_sha256"] == (
+                provider_rights_review_sha256(provider_rights_review)
+            )
             assert validate_lab_import_receipt(receipt) == receipt
             manifest = connection.execute(
                 text(
@@ -227,7 +286,9 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 ),
                 {"id": good_version_id},
             ).scalar_one()
-            assert manifest["storage_authorization"]["decision_receipt_sha256"] == "e" * 64
+            assert manifest["storage_authorization"]["decision_receipt_sha256"] == (
+                provider_rights_review_sha256(provider_rights_review)
+            )
             assert manifest["storage_authorization"]["retain_until"] == (
                 authorization.retain_until.isoformat()
             )
@@ -239,17 +300,47 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert committed_at < authorization.retain_until
             connection.rollback()
 
-            wrong_source_authorization = MarketDataStorageAuthorization(
+            retention_inventory = inspect_provider_retention(
+                connection,
+                expected_database_name=database_name,
+            )
+            assert retention_inventory["provider_dataset_count"] == 1
+            assert retention_inventory["expired_provider_dataset_count"] == 0
+            assert retention_inventory["non_provider_dataset_count"] == 0
+            assert retention_inventory["unmanifested_bar_dataset_count"] == 0
+            assert retention_inventory["provider_payload_bytes_read"] == 0
+            assert retention_inventory["database_mutation"] is False
+            assert retention_inventory["deletion_authority"] is False
+            assert retention_inventory["datasets"] == [
+                {
+                    "dataset_version_id": str(good_version_id),
+                    "manifest_sha256": receipt["manifest_sha256"],
+                    "provider_rights_review_sha256": (
+                        receipt["provider_rights_review_sha256"]
+                    ),
+                    "storage_authorization_sha256": (
+                        receipt["storage_authorization_sha256"]
+                    ),
+                    "source": "TEST_EXPORT",
+                    "market": "USA",
+                    "retain_until": authorization.retain_until.isoformat(),
+                    "bar_count": 2,
+                    "retention_state": "RETAIN_UNTIL_DEADLINE",
+                }
+            ]
+
+            wrong_source_review = ProviderRightsReview(
                 source="OTHER_EXPORT",
+                market="USA",
+                provider_account_sha256="8" * 64,
                 provider_contract_sha256="d" * 64,
                 decision_receipt_sha256="f" * 64,
-                permission_state="GRANTED",
-                usage_scope="RESEARCH_STORAGE",
+                rights=provider_rights_review.rights,
                 valid_from=t0,
                 valid_until=trusted_now + timedelta(days=31),
                 retain_until=trusted_now + timedelta(days=30),
-                display_permitted=False,
             )
+            wrong_source_authorization = wrong_source_review.storage_authorization()
             with pytest.raises(ValueError, match="SOURCE_MISMATCH"):
                 ingest_verified_export_to_lab(
                     connection,
@@ -260,6 +351,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                     export_path=export,
                     evidence=evidence,
+                    provider_rights_review=wrong_source_review,
                     storage_authorization=wrong_source_authorization,
                     qualification_receipt=qualification,
                 )
@@ -286,6 +378,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                     export_path=export,
                     evidence=evidence,
+                    provider_rights_review=provider_rights_review,
                     storage_authorization=authorization,
                     qualification_receipt=qualification,
                 )
@@ -322,6 +415,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     identity_map={("TEST_EXPORT", "ABC"): instrument_id},
                     export_path=export,
                     evidence=evidence,
+                    provider_rights_review=provider_rights_review,
                     storage_authorization=authorization,
                     qualification_receipt=qualification,
                 )
