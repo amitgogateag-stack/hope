@@ -44,13 +44,14 @@ def _manifest(
     retain_until: datetime,
     bar_count: int = 10,
     rights: tuple[tuple[str, str], ...] = RIGHTS,
+    observed_at: datetime = NOW - timedelta(days=2),
 ) -> dict[str, object]:
     source = f"SYNTHETIC_{market}_TEST_ONLY"
     evidence = MarketDataFileEvidence(
         source=source,
         payload_sha256="a" * 64,
         provider_contract_sha256="b" * 64,
-        observed_at=NOW - timedelta(days=2),
+        observed_at=observed_at,
     )
     review = ProviderRightsReview(
         source=source,
@@ -268,6 +269,25 @@ def test_inventory_rejects_provider_data_without_acquisition_storage_grant(
     )
 
     with pytest.raises(ValueError, match="ACQUISITION_NOT_AUTHORIZED"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(row,),
+        )
+
+
+def test_inventory_rejects_provider_evidence_from_after_database_clock() -> None:
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(
+            market="USA",
+            retain_until=NOW + timedelta(days=1),
+            observed_at=NOW + timedelta(microseconds=1),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="EVIDENCE_FROM_FUTURE"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
             evaluated_at=NOW,
