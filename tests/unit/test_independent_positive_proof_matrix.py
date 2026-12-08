@@ -371,6 +371,36 @@ def test_case_evidence_artifacts_are_complete_bounded_and_digest_verified(fault)
         )
 
 
+def test_oversized_evidence_mapping_is_rejected_before_values_are_read():
+    class OversizedEvidence(dict[str, bytes]):
+        def __init__(self) -> None:
+            super().__init__(evidence_for_major(16))
+            self["0" * 64] = b"extra"
+            self.value_reads = 0
+
+        def __getitem__(self, digest: str) -> bytes:
+            self.value_reads += 1
+            return super().__getitem__(digest)
+
+    artifacts = OversizedEvidence()
+    with pytest.raises(PositiveProofError, match="invalid case evidence artifact set"):
+        verify_signed_matrix(
+            signed(proof_payload()), pinned_public_key=PUBLIC,
+            expected_signer=SIGNER, expected_source_commit=SOURCE,
+            expected_tested_commit=TESTED, expected_postgres_major=16,
+            expected_challenge_sha256="1" * 64,
+            expected_harness_sha256=HARNESS,
+            expected_request_sha256=request_digest(), expected_policy_generation=7,
+            expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=NOT_AFTER,
+            case_evidence=artifacts, now=NOW,
+        )
+    assert artifacts.value_reads == 0
+
+
 @pytest.mark.parametrize(("field", "value", "message"), [
     ("protocol", "wrong", "protocol"),
     ("requirement", "wrong", "outcome"),
