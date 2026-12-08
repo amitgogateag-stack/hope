@@ -224,6 +224,8 @@ def verify_proof_request(
     now: datetime,
 ) -> dict[str, Any]:
     """Validate canonical operator request bytes against an out-of-band digest."""
+    if type(raw) is not bytes or not raw:
+        raise PositiveProofError("invalid proof request bytes")
     if len(raw) > MAX_BUNDLE_BYTES:
         raise PositiveProofError("proof request too large")
     expected_digest = _require_hex(expected_request_sha256, _HEX64, "request digest")
@@ -413,6 +415,8 @@ def verify_signed_matrix(
     now: datetime,
 ) -> dict[str, Any]:
     """Validate one PG16/17 proof matrix without granting admission authority."""
+    if type(raw) is not bytes or not raw:
+        raise PositiveProofError("invalid evidence bundle bytes")
     if len(raw) > MAX_BUNDLE_BYTES:
         raise PositiveProofError("evidence bundle too large")
     if len(pinned_public_key) != 32:
