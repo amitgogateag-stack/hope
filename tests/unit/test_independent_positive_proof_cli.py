@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -9,11 +10,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
+from hope.security import positive_proof_cli
 from hope.security.positive_proof_cli import main
 from hope.security.positive_proof_plan_cli import main as plan_main
 from hope.security.positive_proof_plan_verify_cli import main as plan_verify_main
@@ -23,6 +26,7 @@ from hope.security.positive_proof_matrix import (
     DOMAIN,
     PROTOCOL,
     REQUIREMENTS,
+    PositiveProofError,
     build_execution_plan,
     build_proof_request,
 )
@@ -400,20 +404,39 @@ def test_cli_requires_posix_nofollow_primitives(tmp_path, capsys, monkeypatch):
 
 def test_cli_rejects_directory_inventory_race(tmp_path, capsys, monkeypatch):
     args, _ = prepare(tmp_path)
-    original = os.listdir
+    original = positive_proof_cli._bounded_directory_names
     calls = 0
 
-    def changing_listdir(path):
+    def changing_inventory(directory_fd):
         nonlocal calls
         calls += 1
-        names = original(path)
+        names = original(directory_fd)
         return names if calls != 2 else [*names, "0" * 64 + ".json"]
 
-    monkeypatch.setattr(os, "listdir", changing_listdir)
+    monkeypatch.setattr(
+        positive_proof_cli, "_bounded_directory_names", changing_inventory,
+    )
     assert main(args) == 65
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "POSITIVE_PROOF_VALIDATION_FAILED\n"
+
+
+def test_cli_bounds_oversized_directory_enumeration(tmp_path, monkeypatch):
+    inspected = 0
+
+    def entries():
+        nonlocal inspected
+        for index in range(1000):
+            inspected += 1
+            yield SimpleNamespace(name=f"{index:064x}.json")
+
+    monkeypatch.setattr(os, "scandir", lambda _fd: nullcontext(entries()))
+    with pytest.raises(
+        PositiveProofError, match="evidence directory must contain exactly 20 files",
+    ):
+        positive_proof_cli._read_evidence_directory(tmp_path)
+    assert inspected == 21
 
 
 @pytest.mark.parametrize("fault", [

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -18,12 +19,14 @@ from typing import Never, Sequence
 from hope.security.positive_proof_matrix import (
     MAX_BUNDLE_BYTES,
     MAX_CASE_EVIDENCE_BYTES,
+    REQUIREMENTS,
     PositiveProofError,
     verify_matrices_from_request,
 )
 
 _DIGEST_FILE = re.compile(r"[0-9a-f]{64}\.json\Z")
 _FAILURE = b"POSITIVE_PROOF_VALIDATION_FAILED\n"
+_EVIDENCE_FILE_COUNT = len(REQUIREMENTS)
 
 
 class _FailClosedParser(argparse.ArgumentParser):
@@ -81,14 +84,20 @@ def _read_regular(path: Path, maximum: int) -> bytes:
         os.close(fd)
 
 
+def _bounded_directory_names(directory_fd: int) -> list[str]:
+    """Inspect at most one entry beyond the exact evidence inventory."""
+    with os.scandir(directory_fd) as entries:
+        return [entry.name for entry in islice(entries, _EVIDENCE_FILE_COUNT + 1)]
+
+
 def _read_evidence_directory(path: Path) -> dict[str, bytes]:
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY
     directory_fd = _open_no_symlink_components(path, flags)
     try:
         if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
             raise PositiveProofError("evidence path is not a directory")
-        names = os.listdir(directory_fd)
-        if len(names) != 20:
+        names = _bounded_directory_names(directory_fd)
+        if len(names) != _EVIDENCE_FILE_COUNT:
             raise PositiveProofError("evidence directory must contain exactly 20 files")
         result: dict[str, bytes] = {}
         for name in names:
@@ -104,7 +113,7 @@ def _read_evidence_directory(path: Path) -> dict[str, bytes]:
                 result[name[:-5]] = _read_fd(fd, MAX_CASE_EVIDENCE_BYTES)
             finally:
                 os.close(fd)
-        if sorted(os.listdir(directory_fd)) != sorted(names):
+        if sorted(_bounded_directory_names(directory_fd)) != sorted(names):
             raise PositiveProofError("evidence directory changed during validation")
         return result
     finally:
