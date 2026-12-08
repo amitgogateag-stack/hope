@@ -311,18 +311,18 @@ def inspect_provider_retention(
             text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         )
         actual_database_name: str = connection.execute(
-            text("SELECT current_database()")
+            text("SELECT pg_catalog.current_database()")
         ).scalar_one()
         if actual_database_name != expected_database_name:
             raise ValueError("MARKET_DATA_RETENTION_DATABASE_IDENTITY_MISMATCH")
         evaluated_at: datetime = connection.execute(
-            text("SELECT clock_timestamp()")
+            text("SELECT pg_catalog.clock_timestamp()")
         ).scalar_one()
         unmanifested_bar_dataset_count: int = connection.execute(
             text(
                 "SELECT count(*) FROM ("
-                "SELECT DISTINCT b.dataset_version_id FROM market_bars b "
-                "LEFT JOIN market_data_coverage_manifests m "
+                "SELECT DISTINCT b.dataset_version_id FROM public.market_bars b "
+                "LEFT JOIN public.market_data_coverage_manifests m "
                 "ON m.dataset_version_id=b.dataset_version_id "
                 "WHERE m.dataset_version_id IS NULL"
                 ") AS unmanifested_bar_datasets"
@@ -337,13 +337,13 @@ def inspect_provider_retention(
                 "AS persisted_universe_declared_member_count, "
                 "dv.immutable, dv.vintage_label, d.source AS dataset_source, "
                 "d.pit_certified AS dataset_pit_certified, "
-                "(SELECT count(*) FROM market_bars b "
+                "(SELECT count(*) FROM public.market_bars b "
                 " WHERE b.dataset_version_id=m.dataset_version_id) AS bar_count "
-                "FROM market_data_coverage_manifests m "
-                "JOIN dataset_versions dv "
+                "FROM public.market_data_coverage_manifests m "
+                "JOIN public.dataset_versions dv "
                 "ON dv.dataset_version_id=m.dataset_version_id "
-                "JOIN datasets d ON d.dataset_id=dv.dataset_id "
-                "JOIN universe_versions uv "
+                "JOIN public.datasets d ON d.dataset_id=dv.dataset_id "
+                "JOIN public.universe_versions uv "
                 "ON uv.universe_version_id=m.universe_version_id "
                 "ORDER BY m.dataset_version_id"
             )
@@ -351,8 +351,8 @@ def inspect_provider_retention(
         bar_key_rows = connection.execute(
             text(
                 "SELECT b.dataset_version_id, b.instrument_id, b.event_time "
-                "FROM market_bars b "
-                "JOIN market_data_coverage_manifests m "
+                "FROM public.market_bars b "
+                "JOIN public.market_data_coverage_manifests m "
                 "ON m.dataset_version_id=b.dataset_version_id "
                 "ORDER BY b.dataset_version_id, b.instrument_id, b.event_time"
             )
@@ -361,8 +361,8 @@ def inspect_provider_retention(
             text(
                 "SELECT m.dataset_version_id, um.instrument_id, "
                 "um.valid_from, um.valid_to "
-                "FROM market_data_coverage_manifests m "
-                "JOIN universe_members um "
+                "FROM public.market_data_coverage_manifests m "
+                "JOIN public.universe_members um "
                 "ON um.universe_version_id=m.universe_version_id "
                 "ORDER BY m.dataset_version_id, um.instrument_id"
             )
