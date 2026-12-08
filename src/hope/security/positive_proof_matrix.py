@@ -147,17 +147,21 @@ def _snapshot_case_evidence(
     )
     result: dict[int, dict[str, bytes]] = {}
     for major in (16, 17):
-        artifacts = majors[major]
-        if not isinstance(artifacts, MappingABC):
-            raise PositiveProofError("invalid case evidence artifact set")
-        try:
-            digests = tuple(artifacts)
-            if len(digests) != len(set(digests)):
-                raise PositiveProofError("invalid case evidence artifact set")
-            result[major] = {digest: artifacts[digest] for digest in digests}
-        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-            raise PositiveProofError("invalid case evidence artifact set") from exc
+        result[major] = _snapshot_case_artifacts(majors[major])
     return result
+
+
+def _snapshot_case_artifacts(value: Mapping[str, bytes]) -> dict[str, bytes]:
+    """Bound and pin the exact 20 evidence values before reading their bytes."""
+    if not isinstance(value, MappingABC):
+        raise PositiveProofError("invalid case evidence artifact set")
+    try:
+        digests = tuple(value)
+        if len(digests) != len(REQUIREMENTS) or len(digests) != len(set(digests)):
+            raise PositiveProofError("invalid case evidence artifact set")
+        return {digest: value[digest] for digest in digests}
+    except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+        raise PositiveProofError("invalid case evidence artifact set") from exc
 
 
 def _require_hex(value: object, pattern: re.Pattern[str], field: str) -> str:
@@ -577,6 +581,7 @@ def verify_signed_matrix(
     except (InvalidSignature, ValueError) as exc:
         raise PositiveProofError("evidence signature verification failed") from exc
 
+    case_evidence = _snapshot_case_artifacts(case_evidence)
     if set(case_evidence) != evidence_digests:
         raise PositiveProofError("case evidence artifact set mismatch")
     total_evidence_bytes = 0
