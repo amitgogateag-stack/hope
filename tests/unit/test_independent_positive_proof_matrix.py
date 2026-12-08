@@ -288,7 +288,8 @@ def test_case_matrix_mutations_fail_closed(mutation):
 
 @pytest.mark.parametrize("fault", [
     "tampered", "wrong-key", "bad-base64", "noncanonical-base64", "duplicate-key",
-    "unknown-envelope-field", "unknown-payload-field", "oversized", "float",
+    "noncanonical-json", "unknown-envelope-field", "unknown-payload-field",
+    "oversized", "float",
 ])
 def test_wire_and_signature_faults_fail_closed(fault):
     payload = proof_payload()
@@ -305,6 +306,8 @@ def test_wire_and_signature_faults_fail_closed(fault):
         envelope = json.loads(raw); envelope["signature"] += "="; raw = canonical(envelope)
     elif fault == "duplicate-key":
         raw = b'{"payload":{},"payload":{},"signature":""}'
+    elif fault == "noncanonical-json":
+        raw = json.dumps(json.loads(raw), indent=2).encode("ascii")
     elif fault == "unknown-envelope-field":
         envelope = json.loads(raw); envelope["worker_claim"] = True; raw = canonical(envelope)
     elif fault == "unknown-payload-field":
