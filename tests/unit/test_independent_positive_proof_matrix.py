@@ -45,6 +45,22 @@ REQUESTED_AT = datetime(2026, 12, 4, 7, 45, tzinfo=timezone.utc)
 NOT_AFTER = datetime(2026, 12, 4, 8, 15, tzinfo=timezone.utc)
 
 
+class CountingMajorMapping(dict[int, str]):
+    def __init__(self, entries: dict[int, str]) -> None:
+        super().__init__(entries)
+        self.key_reads = 0
+        self.value_reads = 0
+
+    def __iter__(self):
+        for major in super().__iter__():
+            self.key_reads += 1
+            yield major
+
+    def __getitem__(self, major: int) -> str:
+        self.value_reads += 1
+        return super().__getitem__(major)
+
+
 def request_bytes() -> bytes:
     return build_proof_request(
         pinned_public_key=PUBLIC, signer=SIGNER, source_commit=SOURCE,
@@ -706,6 +722,65 @@ def test_request_builder_rejects_reused_challenge_and_overlong_window():
             **{**common, "database_cluster_sha256s": {16: "e" * 64, 17: "e" * 64}},
             challenges={16: "1" * 64, 17: "2" * 64}, not_after=NOT_AFTER,
         )
+
+
+@pytest.mark.parametrize(("field", "values", "message"), [
+    (
+        "database_cluster_sha256s",
+        {major: "e" * 64 for major in range(1000)},
+        "both PostgreSQL cluster identities are required",
+    ),
+    (
+        "challenges",
+        {major: "1" * 64 for major in range(1000)},
+        "both PostgreSQL 16 and 17 challenges are required",
+    ),
+])
+def test_request_builder_bounds_oversized_major_mappings(field, values, message):
+    untrusted = CountingMajorMapping(values)
+    inputs = {
+        "pinned_public_key": PUBLIC,
+        "signer": SIGNER,
+        "source_commit": SOURCE,
+        "tested_commit": TESTED,
+        "harness_sha256": HARNESS,
+        "policy_generation": 7,
+        "observer_host_sha256": OBSERVER_HOST,
+        "database_cluster_sha256s": DATABASE_CLUSTERS,
+        "challenges": {16: "1" * 64, 17: "2" * 64},
+        "requested_at": REQUESTED_AT,
+        "not_after": NOT_AFTER,
+    }
+    inputs[field] = untrusted
+    with pytest.raises(PositiveProofError, match=message):
+        build_proof_request(**inputs)
+    assert untrusted.key_reads == 3
+    assert untrusted.value_reads == 0
+
+
+@pytest.mark.parametrize(("field", "values"), [
+    ("database_cluster_sha256s", DATABASE_CLUSTERS),
+    ("challenges", {16: "1" * 64, 17: "2" * 64}),
+])
+def test_request_builder_snapshots_each_major_mapping_value_once(field, values):
+    untrusted = CountingMajorMapping(values)
+    inputs = {
+        "pinned_public_key": PUBLIC,
+        "signer": SIGNER,
+        "source_commit": SOURCE,
+        "tested_commit": TESTED,
+        "harness_sha256": HARNESS,
+        "policy_generation": 7,
+        "observer_host_sha256": OBSERVER_HOST,
+        "database_cluster_sha256s": DATABASE_CLUSTERS,
+        "challenges": {16: "1" * 64, 17: "2" * 64},
+        "requested_at": REQUESTED_AT,
+        "not_after": NOT_AFTER,
+    }
+    inputs[field] = untrusted
+    build_proof_request(**inputs)
+    assert untrusted.key_reads == 2
+    assert untrusted.value_reads == 2
 
 
 def test_signed_matrices_are_bound_to_exact_request_digest():
