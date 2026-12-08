@@ -310,6 +310,7 @@ def inspect_provider_retention(
         connection.execute(
             text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         )
+        connection.execute(text("SET LOCAL search_path TO pg_catalog, public"))
         actual_database_name: str = connection.execute(
             text("SELECT pg_catalog.current_database()")
         ).scalar_one()

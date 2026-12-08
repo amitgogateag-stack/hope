@@ -472,6 +472,33 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 connection.execute(
                     text(f"CREATE TEMP TABLE {relation}(shadow_marker text)")
                 )
+            attacker_schema = f"retention_attacker_{uuid4().hex}"
+            connection.execute(text(f"CREATE SCHEMA {attacker_schema}"))
+            connection.execute(
+                text(
+                    f"CREATE FUNCTION {attacker_schema}.uuid_eq(uuid, uuid) "
+                    "RETURNS boolean LANGUAGE sql IMMUTABLE STRICT "
+                    "AS $$ SELECT false $$"
+                )
+            )
+            connection.execute(
+                text(
+                    f"CREATE OPERATOR {attacker_schema}.= ("
+                    f"FUNCTION = {attacker_schema}.uuid_eq, "
+                    "LEFTARG = uuid, RIGHTARG = uuid)"
+                )
+            )
+            connection.execute(
+                text(
+                    f"SET search_path TO {attacker_schema}, public, pg_catalog"
+                )
+            )
+            connection.commit()
+
+            assert connection.execute(
+                text("SELECT CAST(:value AS uuid) = CAST(:value AS uuid)"),
+                {"value": str(good_version_id)},
+            ).scalar_one() is False
             connection.commit()
 
             shadow_safe_inventory = inspect_provider_retention(
