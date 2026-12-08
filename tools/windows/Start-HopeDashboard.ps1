@@ -120,6 +120,183 @@ function Get-Sha256Hex([byte[]] $Bytes) {
     }
 }
 
+function Confirm-ExactFields($Value, [string[]] $Expected, [string] $Message) {
+    if ($null -eq $Value -or $Value -isnot [pscustomobject]) {
+        throw $Message
+    }
+    $actual = @($Value.PSObject.Properties.Name) | Sort-Object
+    $wanted = @($Expected) | Sort-Object
+    if (($actual -join "`n") -cne ($wanted -join "`n")) {
+        throw $Message
+    }
+}
+
+function Convert-JsonObject([string] $Raw, [string] $Message) {
+    try {
+        $value = $Raw | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        throw $Message
+    }
+    if ($null -eq $value -or $value -isnot [pscustomobject]) {
+        throw $Message
+    }
+    return $value
+}
+
+function Confirm-BoundJson(
+    $Bound,
+    [string] $ContentField,
+    [string[]] $ExpectedFields,
+    [string] $Message
+) {
+    Confirm-ExactFields $Bound $ExpectedFields $Message
+    $raw = $Bound.$ContentField
+    if ($raw -isnot [string] -or
+        $Bound.sha256 -isnot [string] -or
+        (Get-Sha256Hex ([System.Text.UTF8Encoding]::new($false, $true).GetBytes($raw))) `
+            -cne $Bound.sha256) {
+        throw $Message
+    }
+    return Convert-JsonObject $raw $Message
+}
+
+function Confirm-DashboardResearchEvidence(
+    [string] $RawEvidence,
+    [string] $ExpectedSource,
+    [string] $ExpectedTested,
+    [string] $ExpectedPostgresMajor
+) {
+    $evidence = Convert-JsonObject $RawEvidence 'Dashboard evidence schema mismatch.'
+    Confirm-ExactFields $evidence @(
+        'holdout_evidence', 'manifest', 'ranking_evidence', 'receipts',
+        'regime_evidence', 'schema'
+    ) 'Dashboard evidence schema mismatch.'
+    if ($evidence.schema -cne 'hope.synthetic-preview.v1' -or
+        $evidence.manifest -isnot [string]) {
+        throw 'Dashboard evidence schema mismatch.'
+    }
+
+    $manifest = Convert-JsonObject $evidence.manifest 'Dashboard manifest mismatch.'
+    Confirm-ExactFields $manifest @(
+        'independent_production_admission', 'live_enabled', 'operational_paper',
+        'receipts', 'schema_version', 'scope', 'source_commit', 'tested_commit'
+    ) 'Dashboard manifest mismatch.'
+    if ($manifest.schema_version -ne 1 -or
+        $manifest.scope -cne 'SYNTHETIC_LAB_RECEIPT_BUNDLE' -or
+        $manifest.source_commit -cne $ExpectedSource -or
+        $manifest.tested_commit -cne $ExpectedTested -or
+        $manifest.independent_production_admission -isnot [bool] -or
+        $manifest.independent_production_admission -or
+        $manifest.operational_paper -isnot [bool] -or $manifest.operational_paper -or
+        $manifest.live_enabled -isnot [bool] -or $manifest.live_enabled) {
+        throw 'Dashboard evidence authority mismatch.'
+    }
+
+    $expectedCases = @(
+        'SYNTHETIC_LAB_INDIA_FILLED.json',
+        'SYNTHETIC_LAB_INDIA_NO_TRADE.json',
+        'SYNTHETIC_LAB_INDIA_RISK_BLOCKED.json',
+        'SYNTHETIC_LAB_USA_FILLED.json',
+        'SYNTHETIC_LAB_USA_NO_TRADE.json',
+        'SYNTHETIC_LAB_USA_RISK_BLOCKED.json'
+    )
+    Confirm-ExactFields $evidence.receipts $expectedCases 'Dashboard receipt set mismatch.'
+    Confirm-ExactFields $manifest.receipts $expectedCases 'Dashboard receipt set mismatch.'
+    $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
+    foreach ($name in $expectedCases) {
+        $raw = $evidence.receipts.$name
+        if ($raw -isnot [string] -or
+            (Get-Sha256Hex ($utf8.GetBytes($raw))) -cne $manifest.receipts.$name) {
+            throw 'Dashboard research evidence digest mismatch.'
+        }
+    }
+
+    $markets = @('INDIA', 'USA')
+    Confirm-ExactFields $evidence.regime_evidence $markets 'Dashboard regime evidence mismatch.'
+    Confirm-ExactFields $evidence.holdout_evidence $markets 'Dashboard holdout evidence mismatch.'
+    Confirm-ExactFields $evidence.ranking_evidence $markets 'Dashboard ranking evidence mismatch.'
+    $hypotheses = @(
+        'BREAKOUT', 'DEFENSIVE_RELATIVE_STRENGTH',
+        'RELATIVE_STRENGTH_RECOVERY', 'RSI2_REVERSAL'
+    )
+    $regimes = @('BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS')
+
+    foreach ($market in $markets) {
+        $regime = Confirm-BoundJson $evidence.regime_evidence.$market 'receipt' `
+            @('receipt', 'sha256') 'Dashboard regime evidence mismatch.'
+        Confirm-ExactFields $regime @(
+            'generated_at', 'market', 'postgres_major', 'projection', 'schema',
+            'source_commit', 'tested_commit'
+        ) 'Dashboard regime evidence mismatch.'
+        if ($regime.schema -cne 'hope.synthetic-regime-receipt.v1' -or
+            $regime.market -cne $market -or
+            $regime.source_commit -cne $ExpectedSource -or
+            $regime.tested_commit -cne $ExpectedTested -or
+            "$($regime.postgres_major)" -cne $ExpectedPostgresMajor) {
+            throw 'Dashboard regime evidence mismatch.'
+        }
+
+        Confirm-ExactFields $evidence.holdout_evidence.$market $hypotheses `
+            'Dashboard holdout evidence mismatch.'
+        foreach ($hypothesis in $hypotheses) {
+            $bound = $evidence.holdout_evidence.$market.$hypothesis
+            $study = Confirm-BoundJson $bound 'evidence' `
+                @('evidence', 'sha256', 'source_commit', 'tested_commit') `
+                'Dashboard holdout evidence mismatch.'
+            Confirm-ExactFields $study @(
+                'folds', 'hypothesis', 'market', 'minimum_completed_trades',
+                'regime', 'sample_sufficient', 'schema', 'strategy_family',
+                'study_sha256'
+            ) 'Dashboard holdout evidence mismatch.'
+            if ($bound.source_commit -cne $ExpectedSource -or
+                $bound.tested_commit -cne $ExpectedTested -or
+                $study.schema -cne 'hope.research.synthetic-hypothesis-evidence.v1' -or
+                $study.market -cne $market -or $study.hypothesis -cne $hypothesis) {
+                throw 'Dashboard holdout evidence mismatch.'
+            }
+        }
+
+        Confirm-ExactFields $evidence.ranking_evidence.$market $regimes `
+            'Dashboard ranking regime set mismatch.'
+        foreach ($regimeName in $regimes) {
+            $ranking = Confirm-BoundJson $evidence.ranking_evidence.$market.$regimeName `
+                'receipt' @('receipt', 'sha256') 'Dashboard ranking evidence mismatch.'
+            Confirm-ExactFields $ranking @(
+                'policy', 'policy_sha256', 'research_only', 'result',
+                'result_sha256', 'schema', 'source_commit', 'studies',
+                'tested_commit'
+            ) 'Dashboard ranking evidence mismatch.'
+            if ($ranking.schema -cne 'hope.research.regime-ranking-receipt.v1' -or
+                $ranking.source_commit -cne $ExpectedSource -or
+                $ranking.tested_commit -cne $ExpectedTested -or
+                $ranking.research_only -isnot [bool] -or -not $ranking.research_only -or
+                $ranking.policy -isnot [string] -or $ranking.result -isnot [string] -or
+                (Get-Sha256Hex ($utf8.GetBytes($ranking.policy))) -cne $ranking.policy_sha256 -or
+                (Get-Sha256Hex ($utf8.GetBytes($ranking.result))) -cne $ranking.result_sha256) {
+                throw 'Dashboard ranking evidence mismatch.'
+            }
+            $policy = Convert-JsonObject $ranking.policy 'Dashboard ranking evidence mismatch.'
+            $result = Convert-JsonObject $ranking.result 'Dashboard ranking evidence mismatch.'
+            Confirm-ExactFields $policy @(
+                'currency', 'expected_study_sha256s', 'market',
+                'minimum_completed_trades', 'minimum_folds', 'regime', 'schema'
+            ) 'Dashboard ranking evidence mismatch.'
+            Confirm-ExactFields $result @(
+                'candidates', 'currency', 'market', 'policy_sha256', 'regime',
+                'research_only', 'schema'
+            ) 'Dashboard ranking evidence mismatch.'
+            if ($policy.schema -cne 'hope.research.regime-ranking-policy.v1' -or
+                $result.schema -cne 'hope.research.regime-ranking-result.v1' -or
+                $policy.market -cne $market -or $result.market -cne $market -or
+                $policy.regime -cne $regimeName -or $result.regime -cne $regimeName -or
+                $result.research_only -isnot [bool] -or -not $result.research_only) {
+                throw 'Dashboard ranking evidence mismatch.'
+            }
+        }
+    }
+}
+
 function Read-BoundedStreamBytes(
     [System.IO.Stream] $Stream,
     [int] $MaximumBytes,
@@ -283,6 +460,8 @@ function Confirm-DashboardPublicationBytes(
         (Get-Sha256Hex ($utf8.GetBytes($document.evidence))) -cne $document.sha256) {
         throw "Dashboard evidence digest mismatch."
     }
+    Confirm-DashboardResearchEvidence $document.evidence $ExpectedSource `
+        $ExpectedTested "$($document.postgres_major)"
     if ($document.metrics -isnot [string] -or
         (Get-Sha256Hex ($utf8.GetBytes($document.metrics))) -cne $document.metrics_sha256) {
         throw "Dashboard metrics digest mismatch."

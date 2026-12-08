@@ -93,6 +93,11 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Dashboard metrics digest mismatch" in value
     assert "Dashboard metrics are not bound to evidence" in value
     assert "Dashboard receipt set mismatch" in value
+    assert "Confirm-DashboardResearchEvidence" in value
+    assert "Dashboard evidence authority mismatch" in value
+    assert "Dashboard ranking regime set mismatch" in value
+    for regime in ("BULL_TREND", "BEAR_TREND", "SIDEWAYS", "RECOVERY"):
+        assert regime in value
     assert value.index("Confirm-DashboardPublication") < value.index("Start-Process $url")
 
 
@@ -144,6 +149,9 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "tampered metrics",
         "unbound metrics",
         "incomplete receipt set",
+        "missing bull ranking",
+        "tampered sideways ranking",
+        "operational PAPER evidence",
         "unknown publication field",
         "exact-size bounded response",
         "chunked oversized response",
