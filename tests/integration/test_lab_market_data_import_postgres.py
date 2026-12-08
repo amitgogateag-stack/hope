@@ -54,8 +54,15 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
     with postgres_engine.connect() as connection:
         transaction = connection.begin()
         try:
-            database_name = connection.execute(text("SELECT current_database()")).scalar_one()
+            database_name, database_oid = connection.execute(
+                text(
+                    "SELECT pg_catalog.current_database(), d.oid "
+                    "FROM pg_catalog.pg_database AS d "
+                    "WHERE d.datname = pg_catalog.current_database()"
+                )
+            ).one()
             assert database_name == lab_database_name
+            assert type(database_oid) is int and database_oid > 0
             instrument_id = uuid4()
             dataset_id = uuid4()
             good_version_id = uuid4()
@@ -300,10 +307,19 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert committed_at < authorization.retain_until
             connection.rollback()
 
+            with pytest.raises(ValueError, match="DATABASE_OID_MISMATCH"):
+                inspect_provider_retention(
+                    connection,
+                    expected_database_name=database_name,
+                    expected_database_oid=database_oid + 1,
+                )
+
             retention_inventory = inspect_provider_retention(
                 connection,
                 expected_database_name=database_name,
+                expected_database_oid=database_oid,
             )
+            assert retention_inventory["database_oid"] == database_oid
             assert retention_inventory["provider_dataset_count"] == 1
             assert retention_inventory["expired_provider_dataset_count"] == 0
             assert retention_inventory["non_provider_dataset_count"] == 0
@@ -504,6 +520,7 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             shadow_safe_inventory = inspect_provider_retention(
                 connection,
                 expected_database_name=database_name,
+                expected_database_oid=database_oid,
             )
             call_specific_fields = {"evaluated_at", "inventory_sha256"}
             assert {

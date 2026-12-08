@@ -63,12 +63,15 @@ def _canonical_sha256(value: object) -> str:
 def build_provider_retention_inventory(
     *,
     database_name: str,
+    database_oid: int,
     evaluated_at: datetime,
     unmanifested_bar_dataset_count: int,
     rows: Iterable[Mapping[str, object]],
 ) -> dict[str, object]:
     """Validate manifest metadata and build a non-authorizing retention inventory."""
     database_name = validate_lab_database_name(database_name)
+    if type(database_oid) is not int or not 0 < database_oid <= 4_294_967_295:
+        raise ValueError("MARKET_DATA_RETENTION_DATABASE_OID_INVALID")
     evaluated_at = _utc(evaluated_at)
     if (
         type(unmanifested_bar_dataset_count) is not int
@@ -274,8 +277,9 @@ def build_provider_retention_inventory(
 
     datasets.sort(key=lambda item: str(item["dataset_version_id"]))
     report: dict[str, object] = {
-        "schema": "hope.provider-retention-inventory.v5",
+        "schema": "hope.provider-retention-inventory.v6",
         "database_name": database_name,
+        "database_oid": database_oid,
         "evaluated_at": evaluated_at.isoformat(),
         "provider_dataset_count": len(datasets),
         "expired_provider_dataset_count": sum(
@@ -299,11 +303,17 @@ def inspect_provider_retention(
     connection: Connection,
     *,
     expected_database_name: str,
+    expected_database_oid: int,
 ) -> dict[str, object]:
     """Read canonical LAB metadata under a read-only transaction and inventory it."""
     if not isinstance(connection, Connection):
         raise TypeError("MARKET_DATA_RETENTION_CONNECTION_REQUIRED")
     expected_database_name = validate_lab_database_name(expected_database_name)
+    if (
+        type(expected_database_oid) is not int
+        or not 0 < expected_database_oid <= 4_294_967_295
+    ):
+        raise ValueError("MARKET_DATA_RETENTION_DATABASE_OID_INVALID")
     if connection.in_transaction():
         raise ValueError("MARKET_DATA_RETENTION_TRANSACTION_MUST_BE_OWNED")
     with connection.begin():
@@ -316,6 +326,14 @@ def inspect_provider_retention(
         ).scalar_one()
         if actual_database_name != expected_database_name:
             raise ValueError("MARKET_DATA_RETENTION_DATABASE_IDENTITY_MISMATCH")
+        actual_database_oid: int = connection.execute(
+            text(
+                "SELECT d.oid FROM pg_catalog.pg_database AS d "
+                "WHERE d.datname = pg_catalog.current_database()"
+            )
+        ).scalar_one()
+        if actual_database_oid != expected_database_oid:
+            raise ValueError("MARKET_DATA_RETENTION_DATABASE_OID_MISMATCH")
         evaluated_at: datetime = connection.execute(
             text("SELECT pg_catalog.clock_timestamp()")
         ).scalar_one()
@@ -403,6 +421,7 @@ def inspect_provider_retention(
             rows.append(row)
         return build_provider_retention_inventory(
             database_name=actual_database_name,
+            database_oid=actual_database_oid,
             evaluated_at=evaluated_at,
             unmanifested_bar_dataset_count=unmanifested_bar_dataset_count,
             rows=rows,
