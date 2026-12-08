@@ -440,6 +440,8 @@ def verify_signed_matrix(
         raise PositiveProofError("invalid evidence JSON") from exc
     if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
         raise PositiveProofError("invalid evidence envelope")
+    if _canonical(envelope) != raw:
+        raise PositiveProofError("non-canonical evidence envelope")
     payload = envelope["payload"]
     if not isinstance(payload, dict) or set(payload) != _PAYLOAD_KEYS:
         raise PositiveProofError("invalid evidence payload")
