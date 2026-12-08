@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections.abc import Mapping as MappingABC
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -121,6 +122,42 @@ def _require_public_key(value: object) -> bytes:
     if type(value) is not bytes or len(value) != 32:
         raise PositiveProofError("invalid pinned public key")
     return value
+
+
+def _snapshot_major_mapping(
+    value: Mapping[int, Any], *, error: str,
+) -> dict[int, Any]:
+    """Read each PG16/17 mapping value once before security validation."""
+    if not isinstance(value, MappingABC):
+        raise PositiveProofError(error)
+    try:
+        keys = tuple(value)
+        if len(keys) != 2 or set(keys) != {16, 17}:
+            raise PositiveProofError(error)
+        return {major: value[major] for major in (16, 17)}
+    except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+        raise PositiveProofError(error) from exc
+
+
+def _snapshot_case_evidence(
+    value: Mapping[int, Mapping[str, bytes]],
+) -> dict[int, dict[str, bytes]]:
+    majors = _snapshot_major_mapping(
+        value, error="both PostgreSQL evidence artifact sets are required",
+    )
+    result: dict[int, dict[str, bytes]] = {}
+    for major in (16, 17):
+        artifacts = majors[major]
+        if not isinstance(artifacts, MappingABC):
+            raise PositiveProofError("invalid case evidence artifact set")
+        try:
+            digests = tuple(artifacts)
+            if len(digests) != len(set(digests)):
+                raise PositiveProofError("invalid case evidence artifact set")
+            result[major] = {digest: artifacts[digest] for digest in digests}
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            raise PositiveProofError("invalid case evidence artifact set") from exc
+    return result
 
 
 def _require_hex(value: object, pattern: re.Pattern[str], field: str) -> str:
@@ -642,14 +679,20 @@ def verify_pg16_pg17_matrices(
     now: datetime,
 ) -> dict[str, Any]:
     """Require complete, distinct matrices for both supported PostgreSQL majors."""
-    if set(bundles) != {16, 17} or set(expected_challenges) != {16, 17}:
-        raise PositiveProofError("both PostgreSQL 16 and 17 matrices are required")
+    bundles = _snapshot_major_mapping(
+        bundles, error="both PostgreSQL 16 and 17 matrices are required",
+    )
+    expected_challenges = _snapshot_major_mapping(
+        expected_challenges,
+        error="both PostgreSQL 16 and 17 matrices are required",
+    )
+    case_evidence_by_major = _snapshot_case_evidence(case_evidence_by_major)
+    expected_database_clusters = _snapshot_major_mapping(
+        expected_database_clusters,
+        error="both PostgreSQL cluster identities are required",
+    )
     if expected_challenges[16] == expected_challenges[17]:
         raise PositiveProofError("PostgreSQL challenges must be distinct")
-    if set(case_evidence_by_major) != {16, 17}:
-        raise PositiveProofError("both PostgreSQL evidence artifact sets are required")
-    if set(expected_database_clusters) != {16, 17}:
-        raise PositiveProofError("both PostgreSQL cluster identities are required")
     if expected_database_clusters[16] == expected_database_clusters[17]:
         raise PositiveProofError("PostgreSQL cluster identities must be distinct")
     results = {
@@ -711,6 +754,10 @@ def verify_matrices_from_request(
     now: datetime,
 ) -> dict[str, Any]:
     """Validate a pinned request and its two signed responses as one handoff."""
+    bundles = _snapshot_major_mapping(
+        bundles, error="both PostgreSQL 16 and 17 matrices are required",
+    )
+    case_evidence_by_major = _snapshot_case_evidence(case_evidence_by_major)
     request = verify_proof_request(
         request_raw, expected_request_sha256=expected_request_sha256,
         pinned_public_key=pinned_public_key, now=now,
