@@ -96,6 +96,7 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Confirm-DashboardResearchEvidence" in value
     assert "Dashboard evidence authority mismatch" in value
     assert "Dashboard ranking regime set mismatch" in value
+    assert "$result.policy_sha256 -cne $ranking.policy_sha256" in value
     for regime in ("BULL_TREND", "BEAR_TREND", "SIDEWAYS", "RECOVERY"):
         assert regime in value
     assert value.index("Confirm-DashboardPublication") < value.index("Start-Process $url")
@@ -151,6 +152,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "incomplete receipt set",
         "missing bull ranking",
         "tampered sideways ranking",
+        "detached ranking policy",
         "operational PAPER evidence",
         "unknown publication field",
         "exact-size bounded response",

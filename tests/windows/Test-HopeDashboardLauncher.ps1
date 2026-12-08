@@ -341,6 +341,23 @@ $tamperedRankingEvidence.ranking_evidence.USA.SIDEWAYS.receipt += ' '
 Set-PublicationEvidence $tamperedRanking $tamperedRankingEvidence
 Assert-Rejected 'tampered sideways ranking' $tamperedRanking 'Dashboard ranking evidence mismatch.'
 
+$detachedPolicy = New-Publication
+$detachedPolicyEvidence = $detachedPolicy.evidence | ConvertFrom-Json
+$detachedPolicyBound = $detachedPolicyEvidence.ranking_evidence.INDIA.BEAR_TREND
+$detachedPolicyRanking = $detachedPolicyBound.receipt | ConvertFrom-Json
+$detachedPolicyResult = $detachedPolicyRanking.result | ConvertFrom-Json
+$detachedPolicyResult.policy_sha256 = 'd' * 64
+$detachedPolicyRanking.result = Json-Text $detachedPolicyResult
+$detachedPolicyRanking.result_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedPolicyRanking.result)
+)
+$detachedPolicyBound.receipt = Json-Text $detachedPolicyRanking
+$detachedPolicyBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedPolicyBound.receipt)
+)
+Set-PublicationEvidence $detachedPolicy $detachedPolicyEvidence
+Assert-Rejected 'detached ranking policy' $detachedPolicy 'Dashboard ranking evidence mismatch.'
+
 $paperAuthority = New-Publication
 $paperAuthorityEvidence = $paperAuthority.evidence | ConvertFrom-Json
 $paperAuthorityManifest = $paperAuthorityEvidence.manifest | ConvertFrom-Json

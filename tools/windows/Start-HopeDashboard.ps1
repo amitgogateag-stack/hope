@@ -290,6 +290,7 @@ function Confirm-DashboardResearchEvidence(
                 $result.schema -cne 'hope.research.regime-ranking-result.v1' -or
                 $policy.market -cne $market -or $result.market -cne $market -or
                 $policy.regime -cne $regimeName -or $result.regime -cne $regimeName -or
+                $result.policy_sha256 -cne $ranking.policy_sha256 -or
                 $result.research_only -isnot [bool] -or -not $result.research_only) {
                 throw 'Dashboard ranking evidence mismatch.'
             }

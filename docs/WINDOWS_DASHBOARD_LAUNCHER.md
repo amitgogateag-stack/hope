@@ -54,7 +54,7 @@ an evidence-bound metrics document, and the exact six India/USA synthetic LAB
 receipt names. It independently checks the digest-bound India and USA regime
 receipts, all four holdout hypotheses, and the research-only ranking receipts
 for `BULL_TREND`, `BEAR_TREND`, `SIDEWAYS`, and `RECOVERY`. Missing,
-cross-labelled, mutated, PAPER-authorizing, or LIVE-authorizing research
+cross-labelled, policy-detached, mutated, PAPER-authorizing, or LIVE-authorizing research
 evidence fails before the browser opens. The maximum age can be reduced with
 `-MaximumPublicationAgeSeconds`; it cannot be raised above 900 seconds.
 
