@@ -117,6 +117,12 @@ def _sha256(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+def _require_public_key(value: object) -> bytes:
+    if type(value) is not bytes or len(value) != 32:
+        raise PositiveProofError("invalid pinned public key")
+    return value
+
+
 def _require_hex(value: object, pattern: re.Pattern[str], field: str) -> str:
     if not isinstance(value, str) or pattern.fullmatch(value) is None:
         raise PositiveProofError(f"invalid {field}")
@@ -157,8 +163,7 @@ def build_proof_request(
     Challenge creation and custody remain outside HOPE.  The returned bytes grant no
     authority; the operator must distribute and pin their SHA-256 out of band.
     """
-    if len(pinned_public_key) != 32:
-        raise PositiveProofError("invalid pinned public key")
+    pinned_public_key = _require_public_key(pinned_public_key)
     if not isinstance(signer, str) or _IDENTITY.fullmatch(signer) is None:
         raise PositiveProofError("invalid signer identity")
     source = _require_hex(source_commit, _HEX40, "source commit")
@@ -231,8 +236,7 @@ def verify_proof_request(
     expected_digest = _require_hex(expected_request_sha256, _HEX64, "request digest")
     if _sha256(raw) != expected_digest:
         raise PositiveProofError("request digest mismatch")
-    if len(pinned_public_key) != 32:
-        raise PositiveProofError("invalid pinned public key")
+    pinned_public_key = _require_public_key(pinned_public_key)
     if now.tzinfo is None or now.utcoffset() is None:
         raise PositiveProofError("now must be timezone-aware")
     try:
@@ -419,8 +423,7 @@ def verify_signed_matrix(
         raise PositiveProofError("invalid evidence bundle bytes")
     if len(raw) > MAX_BUNDLE_BYTES:
         raise PositiveProofError("evidence bundle too large")
-    if len(pinned_public_key) != 32:
-        raise PositiveProofError("invalid pinned public key")
+    pinned_public_key = _require_public_key(pinned_public_key)
     if now.tzinfo is None or now.utcoffset() is None:
         raise PositiveProofError("now must be timezone-aware")
     now = now.astimezone(timezone.utc)

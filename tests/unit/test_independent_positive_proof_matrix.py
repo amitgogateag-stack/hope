@@ -531,6 +531,52 @@ def test_request_requires_nonempty_exact_bytes(raw):
         )
 
 
+@pytest.mark.parametrize("key", [bytearray(PUBLIC), memoryview(PUBLIC)])
+def test_pinned_public_key_requires_exact_immutable_bytes(key):
+    with pytest.raises(PositiveProofError, match="invalid pinned public key"):
+        build_proof_request(
+            pinned_public_key=key,  # type: ignore[arg-type]
+            signer=SIGNER,
+            source_commit=SOURCE,
+            tested_commit=TESTED,
+            harness_sha256=HARNESS,
+            policy_generation=7,
+            observer_host_sha256=OBSERVER_HOST,
+            database_cluster_sha256s=DATABASE_CLUSTERS,
+            challenges={16: "1" * 64, 17: "2" * 64},
+            requested_at=REQUESTED_AT,
+            not_after=NOT_AFTER,
+        )
+    raw = request_bytes()
+    with pytest.raises(PositiveProofError, match="invalid pinned public key"):
+        verify_proof_request(
+            raw,
+            expected_request_sha256=hashlib.sha256(raw).hexdigest(),
+            pinned_public_key=key,  # type: ignore[arg-type]
+            now=NOW,
+        )
+    with pytest.raises(PositiveProofError, match="invalid pinned public key"):
+        verify_signed_matrix(
+            signed(proof_payload()),
+            pinned_public_key=key,  # type: ignore[arg-type]
+            expected_signer=SIGNER,
+            expected_source_commit=SOURCE,
+            expected_tested_commit=TESTED,
+            expected_postgres_major=16,
+            expected_challenge_sha256="1" * 64,
+            expected_harness_sha256=HARNESS,
+            expected_request_sha256=request_digest(),
+            expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=NOT_AFTER,
+            expected_policy_generation=7,
+            case_evidence=evidence_for_major(16),
+            now=NOW,
+        )
+
+
 @pytest.mark.parametrize("fault", [
     "digest", "key", "expired", "noncanonical", "extra", "requirements",
     "authority", "same-challenge", "wrong-order", "missing-major",
