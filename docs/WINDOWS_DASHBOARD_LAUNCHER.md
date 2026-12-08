@@ -51,7 +51,11 @@ The launcher also authenticates `/current.json` before opening the browser. It
 requires the approved source and tested commit identities, a `CURRENT`
 publication no older than 390 seconds, matching evidence and metrics digests,
 an evidence-bound metrics document, and the exact six India/USA synthetic LAB
-receipt names. The maximum age can be reduced with
+receipt names. It independently checks the digest-bound India and USA regime
+receipts, all four holdout hypotheses, and the research-only ranking receipts
+for `BULL_TREND`, `BEAR_TREND`, `SIDEWAYS`, and `RECOVERY`. Missing,
+cross-labelled, mutated, PAPER-authorizing, or LIVE-authorizing research
+evidence fails before the browser opens. The maximum age can be reduced with
 `-MaximumPublicationAgeSeconds`; it cannot be raised above 900 seconds.
 
 The launcher never treats a reachable page as release qualification. Snapshot

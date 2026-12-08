@@ -68,8 +68,131 @@ function Set-Metrics($Publication, [string] $EvidenceSha, [string[]] $Names = $c
     $Publication.metrics_sha256 = Get-Sha256Hex ($utf8.GetBytes($metrics))
 }
 
+function Json-Text($Value) {
+    return $Value | ConvertTo-Json -Compress -Depth 30
+}
+
+function New-ResearchEvidence {
+    $receipts = [ordered]@{}
+    $receiptDigests = [ordered]@{}
+    foreach ($name in $caseNames) {
+        $raw = Json-Text ([ordered]@{ name = $name; scope = 'SYNTHETIC_LAB' })
+        $receipts[$name] = $raw
+        $receiptDigests[$name] = Get-Sha256Hex ($utf8.GetBytes($raw))
+    }
+    $manifest = Json-Text ([ordered]@{
+        independent_production_admission = $false
+        live_enabled = $false
+        operational_paper = $false
+        receipts = $receiptDigests
+        schema_version = 1
+        scope = 'SYNTHETIC_LAB_RECEIPT_BUNDLE'
+        source_commit = $sourceCommit
+        tested_commit = $testedCommit
+    })
+    $regimeEvidence = [ordered]@{}
+    $holdoutEvidence = [ordered]@{}
+    $rankingEvidence = [ordered]@{}
+    $hypotheses = @(
+        'BREAKOUT', 'DEFENSIVE_RELATIVE_STRENGTH',
+        'RELATIVE_STRENGTH_RECOVERY', 'RSI2_REVERSAL'
+    )
+    $regimes = @('BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS')
+    foreach ($market in @('INDIA', 'USA')) {
+        $regimeReceipt = Json-Text ([ordered]@{
+            generated_at = '2026-12-03T15:59:30+00:00'
+            market = $market
+            postgres_major = 16
+            projection = [ordered]@{ schema = 'hope.dashboard.synthetic-regimes.v1' }
+            schema = 'hope.synthetic-regime-receipt.v1'
+            source_commit = $sourceCommit
+            tested_commit = $testedCommit
+        })
+        $regimeEvidence[$market] = [ordered]@{
+            receipt = $regimeReceipt
+            sha256 = Get-Sha256Hex ($utf8.GetBytes($regimeReceipt))
+        }
+
+        $marketHoldouts = [ordered]@{}
+        foreach ($hypothesis in $hypotheses) {
+            $study = Json-Text ([ordered]@{
+                folds = @()
+                hypothesis = $hypothesis
+                market = $market
+                minimum_completed_trades = 2
+                regime = 'SIDEWAYS'
+                sample_sufficient = $false
+                schema = 'hope.research.synthetic-hypothesis-evidence.v1'
+                strategy_family = 'SYNTHETIC_TEST'
+                study_sha256 = 'c' * 64
+            })
+            $marketHoldouts[$hypothesis] = [ordered]@{
+                evidence = $study
+                sha256 = Get-Sha256Hex ($utf8.GetBytes($study))
+                source_commit = $sourceCommit
+                tested_commit = $testedCommit
+            }
+        }
+        $holdoutEvidence[$market] = $marketHoldouts
+
+        $marketRankings = [ordered]@{}
+        foreach ($regime in $regimes) {
+            $policy = Json-Text ([ordered]@{
+                currency = $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' })
+                expected_study_sha256s = @()
+                market = $market
+                minimum_completed_trades = 2
+                minimum_folds = 2
+                regime = $regime
+                schema = 'hope.research.regime-ranking-policy.v1'
+            })
+            $policySha = Get-Sha256Hex ($utf8.GetBytes($policy))
+            $result = Json-Text ([ordered]@{
+                candidates = @()
+                currency = $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' })
+                market = $market
+                policy_sha256 = $policySha
+                regime = $regime
+                research_only = $true
+                schema = 'hope.research.regime-ranking-result.v1'
+            })
+            $ranking = Json-Text ([ordered]@{
+                policy = $policy
+                policy_sha256 = $policySha
+                research_only = $true
+                result = $result
+                result_sha256 = Get-Sha256Hex ($utf8.GetBytes($result))
+                schema = 'hope.research.regime-ranking-receipt.v1'
+                source_commit = $sourceCommit
+                studies = @()
+                tested_commit = $testedCommit
+            })
+            $marketRankings[$regime] = [ordered]@{
+                receipt = $ranking
+                sha256 = Get-Sha256Hex ($utf8.GetBytes($ranking))
+            }
+        }
+        $rankingEvidence[$market] = $marketRankings
+    }
+    return Json-Text ([ordered]@{
+        holdout_evidence = $holdoutEvidence
+        manifest = $manifest
+        ranking_evidence = $rankingEvidence
+        receipts = $receipts
+        regime_evidence = $regimeEvidence
+        schema = 'hope.synthetic-preview.v1'
+    })
+}
+
+function Set-PublicationEvidence($Publication, $Evidence) {
+    $raw = if ($Evidence -is [string]) { $Evidence } else { Json-Text $Evidence }
+    $Publication.evidence = $raw
+    $Publication.sha256 = Get-Sha256Hex ($utf8.GetBytes($raw))
+    Set-Metrics $Publication $Publication.sha256
+}
+
 function New-Publication {
-    $evidence = '{"receipts":[]}'
+    $evidence = New-ResearchEvidence
     $evidenceSha = Get-Sha256Hex ($utf8.GetBytes($evidence))
     $value = [ordered]@{
         source = $sourceCommit
@@ -205,6 +328,26 @@ Assert-Rejected 'unbound metrics' $unbound 'Dashboard metrics are not bound to e
 $incomplete = New-Publication
 Set-Metrics $incomplete $incomplete.sha256 $caseNames[0..4]
 Assert-Rejected 'incomplete receipt set' $incomplete 'Dashboard receipt set mismatch.'
+
+$missingBull = New-Publication
+$missingBullEvidence = $missingBull.evidence | ConvertFrom-Json
+$missingBullEvidence.ranking_evidence.INDIA.PSObject.Properties.Remove('BULL_TREND')
+Set-PublicationEvidence $missingBull $missingBullEvidence
+Assert-Rejected 'missing bull ranking' $missingBull 'Dashboard ranking regime set mismatch.'
+
+$tamperedRanking = New-Publication
+$tamperedRankingEvidence = $tamperedRanking.evidence | ConvertFrom-Json
+$tamperedRankingEvidence.ranking_evidence.USA.SIDEWAYS.receipt += ' '
+Set-PublicationEvidence $tamperedRanking $tamperedRankingEvidence
+Assert-Rejected 'tampered sideways ranking' $tamperedRanking 'Dashboard ranking evidence mismatch.'
+
+$paperAuthority = New-Publication
+$paperAuthorityEvidence = $paperAuthority.evidence | ConvertFrom-Json
+$paperAuthorityManifest = $paperAuthorityEvidence.manifest | ConvertFrom-Json
+$paperAuthorityManifest.operational_paper = $true
+$paperAuthorityEvidence.manifest = Json-Text $paperAuthorityManifest
+Set-PublicationEvidence $paperAuthority $paperAuthorityEvidence
+Assert-Rejected 'operational PAPER evidence' $paperAuthority 'Dashboard evidence authority mismatch.'
 
 $extraField = New-Publication
 $extraField['debug'] = 'not-approved'
