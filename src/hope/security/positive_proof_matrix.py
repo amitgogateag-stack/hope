@@ -426,7 +426,10 @@ def verify_signed_matrix(
         raise PositiveProofError("request bounds must be timezone-aware")
     request_started_at = expected_request_started_at.astimezone(timezone.utc)
     request_not_after = expected_request_not_after.astimezone(timezone.utc)
-    if not request_started_at < request_not_after:
+    if (
+        not request_started_at < request_not_after
+        or request_not_after - request_started_at > MAX_REQUEST_LIFETIME
+    ):
         raise PositiveProofError("invalid proof request interval")
     try:
         envelope = json.loads(
