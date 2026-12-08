@@ -660,6 +660,53 @@ def test_signed_matrices_are_bound_to_exact_request_digest():
     assert result["admission_issued"] is False
 
 
+def test_verification_manifest_snapshots_each_matrix_input_once():
+    bundles = {
+        16: signed(proof_payload(16)),
+        17: signed(proof_payload(17)),
+    }
+
+    class ChangingBundles(dict[int, bytes]):
+        def __init__(self) -> None:
+            super().__init__(bundles)
+            self.reads = {16: 0, 17: 0}
+
+        def __getitem__(self, major: int) -> bytes:
+            self.reads[major] += 1
+            if self.reads[major] > 1:
+                return b"unverified replacement"
+            return super().__getitem__(major)
+
+    changing = ChangingBundles()
+    evidence = {16: evidence_for_major(16), 17: evidence_for_major(17)}
+    result = verify_matrices_from_request(
+        changing,
+        request_bytes(),
+        expected_request_sha256=request_digest(),
+        pinned_public_key=PUBLIC,
+        case_evidence_by_major=evidence,
+        now=NOW,
+    )
+    expected_manifest = {
+        "protocol": "hope-independent-positive-verification-input-v1",
+        "request_sha256": request_digest(),
+        "execution_plan_sha256": execution_plan_digest(),
+        "public_key_sha256": hashlib.sha256(PUBLIC).hexdigest(),
+        "matrices": [
+            {
+                "postgres_major": major,
+                "matrix_sha256": hashlib.sha256(bundles[major]).hexdigest(),
+                "evidence_sha256s": sorted(evidence[major]),
+            }
+            for major in (16, 17)
+        ],
+    }
+    assert changing.reads == {16: 1, 17: 1}
+    assert result["verification_input_sha256"] == hashlib.sha256(
+        canonical(expected_manifest)
+    ).hexdigest()
+
+
 def test_execution_plan_is_exact_deterministic_non_authorizing_inventory():
     raw = request_bytes()
     plan_raw = build_execution_plan(
