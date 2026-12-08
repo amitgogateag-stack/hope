@@ -474,10 +474,20 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                 )
             connection.commit()
 
-            assert inspect_provider_retention(
+            shadow_safe_inventory = inspect_provider_retention(
                 connection,
                 expected_database_name=database_name,
-            ) == retention_inventory
+            )
+            call_specific_fields = {"evaluated_at", "inventory_sha256"}
+            assert {
+                key: value
+                for key, value in shadow_safe_inventory.items()
+                if key not in call_specific_fields
+            } == {
+                key: value
+                for key, value in retention_inventory.items()
+                if key not in call_specific_fields
+            }
         finally:
             if connection.in_transaction():
                 connection.rollback()
