@@ -216,8 +216,10 @@ def build_proof_request(
     observer_host = _require_hex(
         observer_host_sha256, _HEX64, "observer host identity"
     )
-    if set(database_cluster_sha256s) != {16, 17}:
-        raise PositiveProofError("both PostgreSQL cluster identities are required")
+    database_cluster_sha256s = _snapshot_major_mapping(
+        database_cluster_sha256s,
+        error="both PostgreSQL cluster identities are required",
+    )
     database_clusters = {
         major: _require_hex(
             database_cluster_sha256s[major], _HEX64,
@@ -227,8 +229,10 @@ def build_proof_request(
     }
     if database_clusters[16] == database_clusters[17]:
         raise PositiveProofError("PostgreSQL cluster identities must be distinct")
-    if set(challenges) != {16, 17}:
-        raise PositiveProofError("both PostgreSQL 16 and 17 challenges are required")
+    challenges = _snapshot_major_mapping(
+        challenges,
+        error="both PostgreSQL 16 and 17 challenges are required",
+    )
     challenge16 = _require_hex(challenges[16], _HEX64, "PostgreSQL 16 challenge")
     challenge17 = _require_hex(challenges[17], _HEX64, "PostgreSQL 17 challenge")
     if challenge16 == challenge17:
