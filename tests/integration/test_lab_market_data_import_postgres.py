@@ -459,6 +459,25 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
             assert connection.execute(text(
                 "SELECT immutable FROM dataset_versions WHERE dataset_version_id=:id"
             ), {"id": expired_version_id}).scalar_one() is False
+            connection.rollback()
+
+            for relation in (
+                "market_bars",
+                "market_data_coverage_manifests",
+                "dataset_versions",
+                "datasets",
+                "universe_versions",
+                "universe_members",
+            ):
+                connection.execute(
+                    text(f"CREATE TEMP TABLE {relation}(shadow_marker text)")
+                )
+            connection.commit()
+
+            assert inspect_provider_retention(
+                connection,
+                expected_database_name=database_name,
+            ) == retention_inventory
         finally:
             if connection.in_transaction():
                 connection.rollback()
