@@ -28,6 +28,7 @@ from hope.infrastructure.repositories.market_data_manifest import (
     manifest_provider_rights_review,
     manifest_storage_authorization,
     manifest_universe_version_id,
+    validate_manifest_membership,
 )
 from hope.infrastructure.market_data.storage_authorization import (
     market_data_storage_authorization_sha256,
@@ -88,6 +89,9 @@ def build_provider_retention_inventory(
             "manifest_hash",
             "manifest",
             "persisted_universe_version_id",
+            "persisted_universe_pit_certified",
+            "persisted_universe_declared_member_count",
+            "persisted_universe_members",
             "immutable",
             "vintage_label",
             "bar_count",
@@ -139,6 +143,56 @@ def build_provider_retention_inventory(
             raise ValueError("MARKET_DATA_RETENTION_PROVIDER_CONTEXT_INVALID") from error
         if row["persisted_universe_version_id"] != declared_universe_version_id:
             raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_VERSION_MISMATCH")
+        if row["persisted_universe_pit_certified"] is not True:
+            raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_NOT_PIT_CERTIFIED")
+        declared_member_count = row["persisted_universe_declared_member_count"]
+        if type(declared_member_count) is not int or declared_member_count < 0:
+            raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_CARDINALITY_INVALID")
+        persisted_members = row["persisted_universe_members"]
+        if type(persisted_members) is not tuple:
+            raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_MEMBERS_INVALID")
+        memberships: dict[UUID, tuple[datetime | None, datetime | None]] = {}
+        canonical_members: list[dict[str, str | None]] = []
+        for member in persisted_members:
+            if type(member) is not tuple or len(member) != 3:
+                raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_MEMBERS_INVALID")
+            instrument_id, valid_from, valid_to = member
+            if not isinstance(instrument_id, UUID) or instrument_id in memberships:
+                raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_MEMBERS_INVALID")
+            try:
+                normalized_from = None if valid_from is None else _utc(valid_from)
+                normalized_to = None if valid_to is None else _utc(valid_to)
+            except ValueError as error:
+                raise ValueError(
+                    "MARKET_DATA_RETENTION_UNIVERSE_MEMBERS_INVALID"
+                ) from error
+            if (
+                normalized_from is not None
+                and normalized_to is not None
+                and normalized_from >= normalized_to
+            ):
+                raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_MEMBERS_INVALID")
+            memberships[instrument_id] = (normalized_from, normalized_to)
+            canonical_members.append(
+                {
+                    "instrument_id": str(instrument_id),
+                    "valid_from": (
+                        None if normalized_from is None else normalized_from.isoformat()
+                    ),
+                    "valid_to": (
+                        None if normalized_to is None else normalized_to.isoformat()
+                    ),
+                }
+            )
+        if len(memberships) != declared_member_count:
+            raise ValueError("MARKET_DATA_RETENTION_UNIVERSE_CARDINALITY_MISMATCH")
+        try:
+            validate_manifest_membership(expected_keys, memberships=memberships)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "MARKET_DATA_RETENTION_UNIVERSE_MEMBERSHIP_MISMATCH"
+            ) from error
+        canonical_members.sort(key=lambda member: str(member["instrument_id"]))
         try:
             authorization.authorize(
                 evidence,
@@ -198,6 +252,8 @@ def build_provider_retention_inventory(
             {
                 "dataset_version_id": str(dataset_version_id),
                 "universe_version_id": str(declared_universe_version_id),
+                "universe_declared_member_count": declared_member_count,
+                "universe_membership_sha256": _canonical_sha256(canonical_members),
                 "manifest_sha256": manifest_hash,
                 "provider_rights_review_sha256": provider_rights_review_sha256(review),
                 "storage_authorization_sha256": (
@@ -218,7 +274,7 @@ def build_provider_retention_inventory(
 
     datasets.sort(key=lambda item: str(item["dataset_version_id"]))
     report: dict[str, object] = {
-        "schema": "hope.provider-retention-inventory.v4",
+        "schema": "hope.provider-retention-inventory.v5",
         "database_name": database_name,
         "evaluated_at": evaluated_at.isoformat(),
         "provider_dataset_count": len(datasets),
@@ -276,6 +332,9 @@ def inspect_provider_retention(
             text(
                 "SELECT m.dataset_version_id, m.manifest_hash, m.manifest, "
                 "m.universe_version_id AS persisted_universe_version_id, "
+                "uv.pit_certified AS persisted_universe_pit_certified, "
+                "uv.declared_member_count "
+                "AS persisted_universe_declared_member_count, "
                 "dv.immutable, dv.vintage_label, d.source AS dataset_source, "
                 "d.pit_certified AS dataset_pit_certified, "
                 "(SELECT count(*) FROM market_bars b "
@@ -284,6 +343,8 @@ def inspect_provider_retention(
                 "JOIN dataset_versions dv "
                 "ON dv.dataset_version_id=m.dataset_version_id "
                 "JOIN datasets d ON d.dataset_id=dv.dataset_id "
+                "JOIN universe_versions uv "
+                "ON uv.universe_version_id=m.universe_version_id "
                 "ORDER BY m.dataset_version_id"
             )
         ).mappings().all()
@@ -296,6 +357,16 @@ def inspect_provider_retention(
                 "ORDER BY b.dataset_version_id, b.instrument_id, b.event_time"
             )
         ).mappings().all()
+        universe_member_rows = connection.execute(
+            text(
+                "SELECT m.dataset_version_id, um.instrument_id, "
+                "um.valid_from, um.valid_to "
+                "FROM market_data_coverage_manifests m "
+                "JOIN universe_members um "
+                "ON um.universe_version_id=m.universe_version_id "
+                "ORDER BY m.dataset_version_id, um.instrument_id"
+            )
+        ).mappings().all()
         bar_keys_by_dataset: dict[UUID, list[tuple[UUID, datetime]]] = {}
         for bar_key_row in bar_key_rows:
             dataset_version_id = bar_key_row["dataset_version_id"]
@@ -304,6 +375,20 @@ def inspect_provider_retention(
             bar_keys_by_dataset.setdefault(dataset_version_id, []).append(
                 (bar_key_row["instrument_id"], bar_key_row["event_time"])
             )
+        universe_members_by_dataset: dict[
+            UUID, list[tuple[UUID, datetime | None, datetime | None]]
+        ] = {}
+        for member_row in universe_member_rows:
+            dataset_version_id = member_row["dataset_version_id"]
+            if not isinstance(dataset_version_id, UUID):
+                raise ValueError("MARKET_DATA_RETENTION_DATASET_ID_INVALID")
+            universe_members_by_dataset.setdefault(dataset_version_id, []).append(
+                (
+                    member_row["instrument_id"],
+                    member_row["valid_from"],
+                    member_row["valid_to"],
+                )
+            )
         rows: list[dict[str, object]] = []
         for manifest_row in manifest_rows:
             row = dict(manifest_row)
@@ -311,6 +396,9 @@ def inspect_provider_retention(
             if not isinstance(dataset_version_id, UUID):
                 raise ValueError("MARKET_DATA_RETENTION_DATASET_ID_INVALID")
             row["bar_keys"] = tuple(bar_keys_by_dataset.get(dataset_version_id, ()))
+            row["persisted_universe_members"] = tuple(
+                universe_members_by_dataset.get(dataset_version_id, ())
+            )
             rows.append(row)
         return build_provider_retention_inventory(
             database_name=actual_database_name,
