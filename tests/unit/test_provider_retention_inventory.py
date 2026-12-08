@@ -29,6 +29,7 @@ from hope.infrastructure.repositories.market_data_manifest import (
 
 
 NOW = datetime(2026, 12, 7, 7, tzinfo=UTC)
+DATABASE_OID = 16_384
 RIGHTS = (
     ("MARKET_DATA_ACCESS", "GRANTED"),
     ("RESEARCH_STORAGE", "GRANTED"),
@@ -182,12 +183,14 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
 
     report = build_provider_retention_inventory(
         database_name="hope_market_lab",
+        database_oid=DATABASE_OID,
         evaluated_at=NOW,
         unmanifested_bar_dataset_count=0,
         rows=(active, expired, synthetic),
     )
 
-    assert report["schema"] == "hope.provider-retention-inventory.v5"
+    assert report["schema"] == "hope.provider-retention-inventory.v6"
+    assert report["database_oid"] == DATABASE_OID
     assert report["provider_dataset_count"] == 2
     assert report["expired_provider_dataset_count"] == 1
     assert report["non_provider_dataset_count"] == 1
@@ -264,6 +267,7 @@ def test_inventory_fails_closed_on_untrusted_metadata(mutation, error) -> None:
     with pytest.raises(ValueError, match=error):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -285,6 +289,7 @@ def test_inventory_rejects_same_count_logical_key_substitution() -> None:
     with pytest.raises(ValueError, match="COVERAGE_MISMATCH"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -301,6 +306,7 @@ def test_inventory_rejects_persisted_universe_lineage_substitution() -> None:
     with pytest.raises(ValueError, match="UNIVERSE_VERSION_MISMATCH"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -344,6 +350,7 @@ def test_inventory_rejects_corrupt_relational_universe_snapshot(
     with pytest.raises(ValueError, match=error):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -370,6 +377,7 @@ def test_inventory_rejects_provider_data_without_acquisition_storage_grant(
     with pytest.raises(ValueError, match="ACQUISITION_NOT_AUTHORIZED"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -389,6 +397,7 @@ def test_inventory_rejects_provider_evidence_from_after_database_clock() -> None
     with pytest.raises(ValueError, match="EVIDENCE_FROM_FUTURE"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -412,6 +421,7 @@ def test_inventory_rejects_invalid_or_duplicate_bar_keys(bar_keys, error) -> Non
     with pytest.raises(ValueError, match=error):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(row,),
@@ -423,6 +433,7 @@ def test_inventory_refuses_bar_dataset_without_coverage_manifest(count: int) -> 
     with pytest.raises(ValueError, match="UNMANIFESTED_BARS"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=count,
             rows=(),
@@ -434,6 +445,7 @@ def test_inventory_rejects_invalid_unmanifested_dataset_count(count: object) -> 
     with pytest.raises(ValueError, match="UNMANIFESTED_COUNT_INVALID"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=count,  # type: ignore[arg-type]
             rows=(),
@@ -441,9 +453,18 @@ def test_inventory_rejects_invalid_unmanifested_dataset_count(count: object) -> 
 
 
 def test_inventory_rejects_production_and_caller_clock_or_connection_substitutes() -> None:
+    with pytest.raises(ValueError, match="DATABASE_OID_INVALID"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            database_oid=0,
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(),
+        )
     with pytest.raises(ValueError, match="PRODUCTION_DATABASE_FORBIDDEN"):
         build_provider_retention_inventory(
             database_name="hope",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW,
             unmanifested_bar_dataset_count=0,
             rows=(),
@@ -451,9 +472,14 @@ def test_inventory_rejects_production_and_caller_clock_or_connection_substitutes
     with pytest.raises(ValueError, match="EVALUATED_AT_INVALID"):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
+            database_oid=DATABASE_OID,
             evaluated_at=NOW.replace(tzinfo=None),
             unmanifested_bar_dataset_count=0,
             rows=(),
         )
     with pytest.raises(TypeError, match="CONNECTION_REQUIRED"):
-        inspect_provider_retention(object(), expected_database_name="hope_market_lab")  # type: ignore[arg-type]
+        inspect_provider_retention(
+            object(),  # type: ignore[arg-type]
+            expected_database_name="hope_market_lab",
+            expected_database_oid=DATABASE_OID,
+        )
