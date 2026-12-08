@@ -320,6 +320,12 @@ def test_wire_and_signature_faults_fail_closed(fault):
         verify(raw)
 
 
+@pytest.mark.parametrize("raw", [b"", bytearray(b"{}"), memoryview(b"{}")])
+def test_matrix_requires_nonempty_exact_bytes(raw):
+    with pytest.raises(PositiveProofError, match="evidence bundle bytes"):
+        verify(raw)  # type: ignore[arg-type]
+
+
 def test_naive_clock_and_expired_bundle_are_rejected():
     raw = signed(proof_payload())
     with pytest.raises(PositiveProofError, match="timezone-aware"):
@@ -512,6 +518,17 @@ def test_canonical_request_binds_operator_expectations_without_authority():
     assert request["database_clusters"] == DATABASE_CLUSTERS
     assert request["policy_generation"] == 7
     assert request["admission_authority"] is False
+
+
+@pytest.mark.parametrize("raw", [b"", bytearray(b"{}"), memoryview(b"{}")])
+def test_request_requires_nonempty_exact_bytes(raw):
+    with pytest.raises(PositiveProofError, match="proof request bytes"):
+        verify_proof_request(
+            raw,  # type: ignore[arg-type]
+            expected_request_sha256="0" * 64,
+            pinned_public_key=PUBLIC,
+            now=NOW,
+        )
 
 
 @pytest.mark.parametrize("fault", [
