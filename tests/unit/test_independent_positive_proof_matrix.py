@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -230,6 +230,29 @@ def test_matrix_observation_and_expiry_must_stay_inside_request_interval():
         verify(
             signed(after_deadline),
             now=datetime(2026, 12, 4, 8, 0, 1, tzinfo=timezone.utc),
+        )
+
+
+def test_direct_matrix_verifier_rejects_overlong_request_interval():
+    with pytest.raises(PositiveProofError, match="invalid proof request interval"):
+        verify_signed_matrix(
+            signed(proof_payload()),
+            pinned_public_key=PUBLIC,
+            expected_signer=SIGNER,
+            expected_source_commit=SOURCE,
+            expected_tested_commit=TESTED,
+            expected_postgres_major=16,
+            expected_challenge_sha256="1" * 64,
+            expected_harness_sha256=HARNESS,
+            expected_request_sha256=request_digest(),
+            expected_execution_plan_sha256=execution_plan_digest(),
+            expected_observer_host_sha256=OBSERVER_HOST,
+            expected_database_cluster_sha256=DATABASE_CLUSTERS[16],
+            expected_request_started_at=REQUESTED_AT,
+            expected_request_not_after=REQUESTED_AT + timedelta(hours=1, microseconds=1),
+            expected_policy_generation=7,
+            case_evidence=evidence_for_major(16),
+            now=NOW,
         )
 
 
