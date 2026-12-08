@@ -112,6 +112,7 @@ def _row(
             else "SYNTHETIC_TEST_ONLY"
         )
     bar_keys: tuple[tuple[UUID, datetime], ...] = ()
+    universe_members: tuple[tuple[UUID, None, None], ...] = ()
     if type(provider_evidence) is dict:
         expected_keys, _ = manifest_evidence(
             manifest,
@@ -120,11 +121,20 @@ def _row(
         bar_keys = tuple(
             sorted(expected_keys, key=lambda key: (str(key[0]), key[1]))
         )
+        universe_members = tuple(
+            (instrument_id, None, None)
+            for instrument_id in sorted(
+                {key[0] for key in expected_keys}, key=str
+            )
+        )
     return {
         "dataset_version_id": UUID(dataset_version_id),
         "manifest_hash": manifest_hash,
         "manifest": manifest,
         "persisted_universe_version_id": manifest_universe_version_id(manifest),
+        "persisted_universe_pit_certified": True,
+        "persisted_universe_declared_member_count": len(universe_members),
+        "persisted_universe_members": universe_members,
         "immutable": True,
         "vintage_label": "sealed",
         "bar_count": bar_count,
@@ -177,7 +187,7 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
         rows=(active, expired, synthetic),
     )
 
-    assert report["schema"] == "hope.provider-retention-inventory.v4"
+    assert report["schema"] == "hope.provider-retention-inventory.v5"
     assert report["provider_dataset_count"] == 2
     assert report["expired_provider_dataset_count"] == 1
     assert report["non_provider_dataset_count"] == 1
@@ -188,6 +198,24 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
     assert [item["universe_version_id"] for item in datasets] == [
         "11111111-1111-1111-1111-111111111111",
         "11111111-1111-1111-1111-111111111111",
+    ]
+    assert [item["universe_declared_member_count"] for item in datasets] == [1, 1]
+    expected_membership_sha256 = hashlib.sha256(
+        json.dumps(
+            [
+                {
+                    "instrument_id": "55555555-5555-5555-5555-555555555555",
+                    "valid_from": None,
+                    "valid_to": None,
+                }
+            ],
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    assert [item["universe_membership_sha256"] for item in datasets] == [
+        expected_membership_sha256,
+        expected_membership_sha256,
     ]
     assert [item["retention_state"] for item in datasets] == [
         "DISPOSITION_REQUIRES_APPROVAL",
@@ -220,6 +248,10 @@ def test_inventory_is_exact_read_only_and_covers_india_and_usa() -> None:
         (
             lambda row: row.update(dataset_source="SUBSTITUTED_SOURCE"),
             "PROVIDER_CONTEXT_INVALID",
+        ),
+        (
+            lambda row: row.update(persisted_universe_pit_certified=False),
+            "UNIVERSE_NOT_PIT_CERTIFIED",
         ),
     ],
 )
@@ -267,6 +299,49 @@ def test_inventory_rejects_persisted_universe_lineage_substitution() -> None:
     row["persisted_universe_version_id"] = UUID(int=2)
 
     with pytest.raises(ValueError, match="UNIVERSE_VERSION_MISMATCH"):
+        build_provider_retention_inventory(
+            database_name="hope_market_lab",
+            evaluated_at=NOW,
+            unmanifested_bar_dataset_count=0,
+            rows=(row,),
+        )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        (
+            lambda row: row.update(
+                persisted_universe_declared_member_count=2
+            ),
+            "UNIVERSE_CARDINALITY_MISMATCH",
+        ),
+        (
+            lambda row: row.update(
+                persisted_universe_members=((UUID(int=2), None, None),)
+            ),
+            "UNIVERSE_MEMBERSHIP_MISMATCH",
+        ),
+        (
+            lambda row: row.update(
+                persisted_universe_members=(
+                    (UUID("55555555-5555-5555-5555-555555555555"), NOW, None),
+                )
+            ),
+            "UNIVERSE_MEMBERSHIP_MISMATCH",
+        ),
+    ],
+)
+def test_inventory_rejects_corrupt_relational_universe_snapshot(
+    mutation, error
+) -> None:
+    row = _row(
+        "33333333-3333-3333-3333-333333333333",
+        _manifest(market="USA", retain_until=NOW + timedelta(days=1)),
+    )
+    mutation(row)
+
+    with pytest.raises(ValueError, match=error):
         build_provider_retention_inventory(
             database_name="hope_market_lab",
             evaluated_at=NOW,

@@ -324,10 +324,25 @@ def test_lab_export_import_is_atomic_manifest_bound_and_sealed(
                     separators=(",", ":"),
                 ).encode()
             ).hexdigest()
+            universe_membership_sha256 = hashlib.sha256(
+                json.dumps(
+                    [
+                        {
+                            "instrument_id": str(instrument_id),
+                            "valid_from": t0.isoformat(),
+                            "valid_to": t2.isoformat(),
+                        }
+                    ],
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
             assert retention_inventory["datasets"] == [
                 {
                     "dataset_version_id": str(good_version_id),
                     "universe_version_id": str(universe_version_id),
+                    "universe_declared_member_count": 1,
+                    "universe_membership_sha256": universe_membership_sha256,
                     "manifest_sha256": receipt["manifest_sha256"],
                     "provider_rights_review_sha256": (
                         receipt["provider_rights_review_sha256"]
