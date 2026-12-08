@@ -12,6 +12,7 @@ import binascii
 from collections.abc import Mapping as MappingABC
 from datetime import datetime, timedelta, timezone
 import hashlib
+from itertools import islice
 import json
 import re
 from typing import Any, Mapping
@@ -131,7 +132,7 @@ def _snapshot_major_mapping(
     if not isinstance(value, MappingABC):
         raise PositiveProofError(error)
     try:
-        keys = tuple(value)
+        keys = tuple(islice(iter(value), 3))
         if len(keys) != 2 or set(keys) != {16, 17}:
             raise PositiveProofError(error)
         return {major: value[major] for major in (16, 17)}
@@ -156,7 +157,7 @@ def _snapshot_case_artifacts(value: Mapping[str, bytes]) -> dict[str, bytes]:
     if not isinstance(value, MappingABC):
         raise PositiveProofError("invalid case evidence artifact set")
     try:
-        digests = tuple(value)
+        digests = tuple(islice(iter(value), len(REQUIREMENTS) + 1))
         if len(digests) != len(REQUIREMENTS) or len(digests) != len(set(digests)):
             raise PositiveProofError("invalid case evidence artifact set")
         return {digest: value[digest] for digest in digests}

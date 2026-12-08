@@ -375,8 +375,15 @@ def test_oversized_evidence_mapping_is_rejected_before_values_are_read():
     class OversizedEvidence(dict[str, bytes]):
         def __init__(self) -> None:
             super().__init__(evidence_for_major(16))
-            self["0" * 64] = b"extra"
+            for index in range(1000):
+                self[f"{index:064x}"] = b"extra"
+            self.key_reads = 0
             self.value_reads = 0
+
+        def __iter__(self):
+            for digest in super().__iter__():
+                self.key_reads += 1
+                yield digest
 
         def __getitem__(self, digest: str) -> bytes:
             self.value_reads += 1
@@ -398,7 +405,42 @@ def test_oversized_evidence_mapping_is_rejected_before_values_are_read():
             expected_request_not_after=NOT_AFTER,
             case_evidence=artifacts, now=NOW,
         )
+    assert artifacts.key_reads == len(REQUIREMENTS) + 1
     assert artifacts.value_reads == 0
+
+
+def test_oversized_major_mapping_uses_three_key_lookahead_only():
+    class OversizedMajors(dict[int, bytes]):
+        def __init__(self) -> None:
+            super().__init__({major: b"untrusted" for major in range(1000)})
+            self.key_reads = 0
+            self.value_reads = 0
+
+        def __iter__(self):
+            for major in super().__iter__():
+                self.key_reads += 1
+                yield major
+
+        def __getitem__(self, major: int) -> bytes:
+            self.value_reads += 1
+            return super().__getitem__(major)
+
+    bundles = OversizedMajors()
+    with pytest.raises(
+        PositiveProofError, match="both PostgreSQL 16 and 17 matrices are required",
+    ):
+        verify_matrices_from_request(
+            bundles,
+            request_bytes(),
+            expected_request_sha256=request_digest(),
+            pinned_public_key=PUBLIC,
+            case_evidence_by_major={
+                16: evidence_for_major(16), 17: evidence_for_major(17),
+            },
+            now=NOW,
+        )
+    assert bundles.key_reads == 3
+    assert bundles.value_reads == 0
 
 
 @pytest.mark.parametrize(("field", "value", "message"), [
