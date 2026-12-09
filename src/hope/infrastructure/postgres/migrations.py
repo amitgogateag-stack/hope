@@ -9,10 +9,16 @@ import re
 import stat
 from sqlalchemy import Connection, text
 
+_O_CLOEXEC = getattr(os, 'O_CLOEXEC', 0)
+_O_DIRECTORY = getattr(os, 'O_DIRECTORY', 0)
+_O_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
+_O_NONBLOCK = getattr(os, 'O_NONBLOCK', 0)
+
 PINNED_DIRECTORY_SUPPORTED = (
     os.open in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
     and os.scandir in os.supports_fd
+    and all((_O_CLOEXEC, _O_DIRECTORY, _O_NOFOLLOW, _O_NONBLOCK))
 )
 
 
@@ -51,8 +57,7 @@ def _read_pinned_migration(directory_fd, name):
         raise MigrationError('migration inventory byte limit exceeded')
     descriptor = os.open(
         name,
-        os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0)
-        | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
+        os.O_RDONLY | _O_CLOEXEC | _O_NOFOLLOW | _O_NONBLOCK,
         dir_fd=directory_fd,
     )
     try:
@@ -88,8 +93,7 @@ def migration_inventory(directory: str | Path) -> tuple[Migration, ...]:
     directory_identity = _identity(directory.lstat())
     descriptor = os.open(
         directory,
-        os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0)
-        | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0),
+        os.O_RDONLY | _O_CLOEXEC | _O_DIRECTORY | _O_NOFOLLOW,
     )
     try:
         if _identity(os.fstat(descriptor)) != directory_identity:

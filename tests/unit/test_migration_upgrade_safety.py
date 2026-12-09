@@ -87,6 +87,12 @@ def test_inventory_stops_after_bounded_lookahead(chain,monkeypatch):
     assert len(pulled)==1000
 
 
+def test_inventory_fails_closed_without_required_descriptor_flags(chain,monkeypatch):
+    monkeypatch.setattr(module,'PINNED_DIRECTORY_SUPPORTED',False)
+    with pytest.raises(MigrationError,match='pinned migration directory unsupported'):
+        migration_inventory(chain)
+
+
 @pytest.mark.skipif(os.name!='posix',reason='Native POSIX directory descriptor')
 def test_inventory_rejects_path_replacement_after_pinned_scan(chain,monkeypatch):
     original=module._migration_names
