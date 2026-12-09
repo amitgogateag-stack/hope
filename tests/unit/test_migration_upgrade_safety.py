@@ -112,6 +112,18 @@ def test_inventory_rejects_path_replacement_after_pinned_scan(chain,monkeypatch)
     assert calls==[True,True]
 
 
+def test_inventory_rejects_earlier_file_change_during_later_read(chain,monkeypatch):
+    original=module._read_pinned_migration
+    def changing(directory_fd,name):
+        result=original(directory_fd,name)
+        if name=='002_step.sql':
+            (chain/'001_step.sql').write_text('SELECT 77;')
+        return result
+    monkeypatch.setattr(module,'_read_pinned_migration',changing)
+    with pytest.raises(MigrationError,match='source changed'):
+        migration_inventory(chain)
+
+
 def test_newline_normalization_preserves_existing_checksums(chain):
     before=migration_inventory(chain)
     for path in chain.glob('*.sql'):path.write_bytes(path.read_bytes().replace(b';',b';\r\n'))
