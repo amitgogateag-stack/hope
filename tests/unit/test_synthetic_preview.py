@@ -1,10 +1,14 @@
+from contextlib import nullcontext
 import hashlib
 import json
+import os
+from types import SimpleNamespace
 
 import pytest
 from synthetic_receipt_bundle import verify_and_manifest
 from test_synthetic_receipt_bundle import SOURCE, TESTED, _bundle
 
+import hope.api.synthetic_preview as synthetic_preview
 from hope.api.synthetic_preview import build_preview
 from hope.application.experiments.regime_hypotheses import HYPOTHESES, ResearchHypothesis
 from hope.application.experiments.ranking_publication import ranking_publication_receipt
@@ -56,6 +60,53 @@ def test_preview_preserves_original_evidence_and_requires_exact_manifest(tmp_pat
     with pytest.raises(ValueError, match="CI_MANIFEST_MISMATCH"):
         build_preview(original, tmp_path / "bad", source=SOURCE, tested=TESTED)
     assert not (tmp_path / "bad").exists()
+
+
+def test_preview_bounds_oversized_receipt_inventory(tmp_path, monkeypatch):
+    inspected = 0
+
+    def entries():
+        nonlocal inspected
+        for index in range(1_000):
+            inspected += 1
+            yield SimpleNamespace(name=f"unexpected-{index}.json")
+
+    monkeypatch.setattr(os, "scandir", lambda _path: nullcontext(entries()))
+    with pytest.raises(ValueError, match="TEST_RECEIPT_SET_MISMATCH"):
+        synthetic_preview._verify_exact_directory(
+            tmp_path, {"expected-a.json", "expected-b.json"},
+            "TEST_RECEIPT_SET_MISMATCH",
+        )
+    assert inspected == 3
+
+
+def test_preview_rechecks_base_receipt_inventory_after_snapshot(
+    tmp_path, monkeypatch,
+):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    verify_inventory = synthetic_preview._verify_exact_directory
+    calls = 0
+
+    def change_after_snapshot(directory, expected, mismatch):
+        nonlocal calls
+        if mismatch == "RECEIPT_SET_MISMATCH":
+            calls += 1
+            if calls == 2:
+                (directory / "unexpected.json").write_text("{}")
+        return verify_inventory(directory, expected, mismatch)
+
+    monkeypatch.setattr(
+        synthetic_preview, "_verify_exact_directory", change_after_snapshot,
+    )
+    with pytest.raises(ValueError, match="RECEIPT_SET_MISMATCH"):
+        build_preview(
+            original, tmp_path / "preview", source=SOURCE, tested=TESTED,
+        )
+    assert calls == 2
+    assert not (tmp_path / "preview").exists()
 
 
 def test_preview_publishes_only_complete_verified_research_ranking_matrix(tmp_path):
