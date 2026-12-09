@@ -78,7 +78,7 @@ def _read_pinned_migration(directory_fd, name):
                     name, dir_fd=directory_fd, follow_symlinks=False,
                 )) != identity):
             raise MigrationError('migration source changed during inventory')
-        return bytes(payload)
+        return bytes(payload), identity
     finally:
         os.close(descriptor)
 
@@ -100,6 +100,7 @@ def migration_inventory(directory: str | Path) -> tuple[Migration, ...]:
             raise MigrationError('migration source changed during inventory')
         names = _migration_names(descriptor)
         result = []
+        identities = {}
         total = 0
         for number, name in enumerate(names, 1):
             if (not re.fullmatch(r'[0-9]{3}_[a-z0-9_]+\.sql', name)
@@ -107,7 +108,8 @@ def migration_inventory(directory: str | Path) -> tuple[Migration, ...]:
                 raise MigrationError(
                     'migration inventory is missing, out-of-order or noncanonical'
                 )
-            payload = _read_pinned_migration(descriptor, name)
+            payload, identity = _read_pinned_migration(descriptor, name)
+            identities[name] = identity
             total += len(payload)
             if total > 16 * 1024 * 1024:
                 raise MigrationError('migration inventory byte limit exceeded')
@@ -120,7 +122,14 @@ def migration_inventory(directory: str | Path) -> tuple[Migration, ...]:
             result.append(Migration(
                 name, sql, hashlib.sha256(sql.encode('utf-8')).hexdigest(),
             ))
+        final_identities = {
+            name: _identity(os.stat(
+                name, dir_fd=descriptor, follow_symlinks=False,
+            ))
+            for name in names
+        }
         if (_migration_names(descriptor) != names
+                or final_identities != identities
                 or _identity(os.fstat(descriptor)) != directory_identity
                 or _identity(directory.lstat()) != directory_identity):
             raise MigrationError('migration source changed during inventory')
