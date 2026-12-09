@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import runpy
+import stat
 import tempfile
 from datetime import datetime
 from itertools import islice
@@ -21,7 +23,7 @@ from hope.domain.strategy_family import ResearchRegime
 
 
 def _verify_exact_directory(
-    directory: Path, expected: Collection[str], mismatch: str,
+    directory: Path | int, expected: Collection[str], mismatch: str,
 ) -> None:
     """Inspect only the exact inventory plus one lookahead entry."""
     expected_names = frozenset(expected)
@@ -33,33 +35,73 @@ def _verify_exact_directory(
         raise ValueError(mismatch)
 
 
+@contextmanager
+def _pinned_exact_directory(
+    directory: Path, expected: Collection[str], mismatch: str,
+):
+    descriptor = os.open(
+        directory,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_mode & 0o022:
+            raise ValueError("UNTRUSTED_RECEIPT_DIRECTORY")
+        _verify_exact_directory(descriptor, expected, mismatch)
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _read_pinned_receipt(
+    directory_fd: int, name: str, limit: int, too_large: str,
+) -> bytes:
+    descriptor = os.open(
+        name,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+        dir_fd=directory_fd,
+    )
+    with os.fdopen(descriptor, "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o022:
+            raise ValueError("UNTRUSTED_RECEIPT_FILE")
+        if metadata.st_size > limit:
+            raise ValueError(too_large)
+        raw = stream.read(limit + 1)
+        if not 0 < len(raw) <= limit or len(raw) != metadata.st_size:
+            raise ValueError("RECEIPT_FILE_CHANGED")
+        return raw
+
+
 def _regime_evidence(directory: Path, *, source: str, tested: str, postgres_major: int) -> dict:
     markets = ("INDIA", "USA")
     names = {f"SYNTHETIC_REGIME_{market}.json" for market in markets}
-    _verify_exact_directory(directory, names, "REGIME_RECEIPT_SET_MISMATCH")
     fields = {"schema", "market", "source_commit", "tested_commit", "postgres_major", "generated_at", "projection"}
     evidence = {}
-    for market in markets:
-        with (directory / f"SYNTHETIC_REGIME_{market}.json").open("rb") as stream:
-            raw = stream.read(16385)
-        if len(raw) > 16384:
-            raise ValueError("REGIME_RECEIPT_TOO_LARGE")
-        receipt = strict_json(raw)
-        if (not isinstance(receipt, dict) or set(receipt) != fields
-                or receipt["schema"] != "hope.synthetic-regime-receipt.v1"
-                or receipt["market"] != market or receipt["source_commit"] != source
-                or receipt["tested_commit"] != tested or type(receipt["postgres_major"]) is not int
-                or receipt["postgres_major"] != postgres_major):
-            raise ValueError("REGIME_RECEIPT_IDENTITY_MISMATCH")
-        generated = datetime.fromisoformat(receipt["generated_at"])
-        if generated.utcoffset() is None:
-            raise ValueError("REGIME_RECEIPT_TIME_INVALID")
-        projection = verified_synthetic_regimes(receipt["projection"], generated=generated, observed_at=generated)
-        if (projection != receipt["projection"] or not projection["markets"][market]["history"]
-                or any(projection["markets"][other]["history"] for other in markets if other != market)):
-            raise ValueError("REGIME_RECEIPT_PROJECTION_MISMATCH")
-        evidence[market] = {"sha256": hashlib.sha256(raw).hexdigest(), "receipt": raw.decode("utf-8")}
-    _verify_exact_directory(directory, names, "REGIME_RECEIPT_SET_MISMATCH")
+    with _pinned_exact_directory(
+        directory, names, "REGIME_RECEIPT_SET_MISMATCH",
+    ) as directory_fd:
+        for market in markets:
+            raw = _read_pinned_receipt(
+                directory_fd, f"SYNTHETIC_REGIME_{market}.json", 16384,
+                "REGIME_RECEIPT_TOO_LARGE",
+            )
+            receipt = strict_json(raw)
+            if (not isinstance(receipt, dict) or set(receipt) != fields
+                    or receipt["schema"] != "hope.synthetic-regime-receipt.v1"
+                    or receipt["market"] != market or receipt["source_commit"] != source
+                    or receipt["tested_commit"] != tested or type(receipt["postgres_major"]) is not int
+                    or receipt["postgres_major"] != postgres_major):
+                raise ValueError("REGIME_RECEIPT_IDENTITY_MISMATCH")
+            generated = datetime.fromisoformat(receipt["generated_at"])
+            if generated.utcoffset() is None:
+                raise ValueError("REGIME_RECEIPT_TIME_INVALID")
+            projection = verified_synthetic_regimes(receipt["projection"], generated=generated, observed_at=generated)
+            if (projection != receipt["projection"] or not projection["markets"][market]["history"]
+                    or any(projection["markets"][other]["history"] for other in markets if other != market)):
+                raise ValueError("REGIME_RECEIPT_PROJECTION_MISMATCH")
+            evidence[market] = {"sha256": hashlib.sha256(raw).hexdigest(), "receipt": raw.decode("utf-8")}
+        _verify_exact_directory(directory_fd, names, "REGIME_RECEIPT_SET_MISMATCH")
     return evidence
 
 
@@ -70,36 +112,37 @@ def _holdout_evidence(directory: Path, *, source: str, tested: str) -> dict:
         for market in markets for item in ResearchHypothesis
     }
     names = set(filenames.values())
-    _verify_exact_directory(directory, names, "HOLDOUT_RECEIPT_SET_MISMATCH")
     studies: dict[str, dict] = {market: {} for market in markets}
     study_fields = {
         "schema", "market", "hypothesis", "regime", "strategy_family",
         "study_sha256", "minimum_completed_trades", "sample_sufficient", "folds",
     }
-    for (market, hypothesis), name in filenames.items():
-        with (directory / name).open("rb") as stream:
-            raw = stream.read(65537)
-        if len(raw) > 65536:
-            raise ValueError("HOLDOUT_RECEIPT_TOO_LARGE")
-        receipt = strict_json(raw)
-        if (not isinstance(receipt, dict)
-                or set(receipt) != {"source_commit", "tested_commit", "evidence", "sha256"}
-                or receipt["source_commit"] != source or receipt["tested_commit"] != tested
-                or not isinstance(receipt["evidence"], str)
-                or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
-            raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
-        study = strict_json(receipt["evidence"].encode())
-        expected_regime, expected_family = HYPOTHESES[ResearchHypothesis(hypothesis)]
-        if (not isinstance(study, dict) or set(study) != study_fields
-                or study.get("market") != market
-                or study.get("hypothesis") != hypothesis
-                or study.get("regime") != expected_regime.value
-                or study.get("strategy_family") != expected_family
-                or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
-            raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
-        _verify_missing_regime_windows(study.get("folds"))
-        studies[market][hypothesis] = receipt
-    _verify_exact_directory(directory, names, "HOLDOUT_RECEIPT_SET_MISMATCH")
+    with _pinned_exact_directory(
+        directory, names, "HOLDOUT_RECEIPT_SET_MISMATCH",
+    ) as directory_fd:
+        for (market, hypothesis), name in filenames.items():
+            raw = _read_pinned_receipt(
+                directory_fd, name, 65536, "HOLDOUT_RECEIPT_TOO_LARGE",
+            )
+            receipt = strict_json(raw)
+            if (not isinstance(receipt, dict)
+                    or set(receipt) != {"source_commit", "tested_commit", "evidence", "sha256"}
+                    or receipt["source_commit"] != source or receipt["tested_commit"] != tested
+                    or not isinstance(receipt["evidence"], str)
+                    or hashlib.sha256(receipt["evidence"].encode()).hexdigest() != receipt["sha256"]):
+                raise ValueError("HOLDOUT_RECEIPT_IDENTITY_MISMATCH")
+            study = strict_json(receipt["evidence"].encode())
+            expected_regime, expected_family = HYPOTHESES[ResearchHypothesis(hypothesis)]
+            if (not isinstance(study, dict) or set(study) != study_fields
+                    or study.get("market") != market
+                    or study.get("hypothesis") != hypothesis
+                    or study.get("regime") != expected_regime.value
+                    or study.get("strategy_family") != expected_family
+                    or study.get("schema") != "hope.research.synthetic-hypothesis-evidence.v1"):
+                raise ValueError("HOLDOUT_RECEIPT_SCOPE_MISMATCH")
+            _verify_missing_regime_windows(study.get("folds"))
+            studies[market][hypothesis] = receipt
+        _verify_exact_directory(directory_fd, names, "HOLDOUT_RECEIPT_SET_MISMATCH")
     return studies
 
 
@@ -134,28 +177,29 @@ def _ranking_evidence(directory: Path, *, source: str, tested: str) -> dict:
         for market in markets for regime in regimes
     }
     names = set(filenames.values())
-    _verify_exact_directory(directory, names, "RANKING_RECEIPT_SET_MISMATCH")
     evidence: dict[str, dict] = {market: {} for market in markets}
-    for (market, regime), name in filenames.items():
-        with (directory / name).open("rb") as stream:
-            raw = stream.read(32769)
-        if len(raw) > 32768:
-            raise ValueError("RANKING_RECEIPT_TOO_LARGE")
-        try:
-            receipt = raw.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise ValueError("RANKING_RECEIPT_ENCODING_INVALID") from error
-        result = verify_ranking_publication_receipt(
-            receipt, source_commit=source, tested_commit=tested,
-        )
-        if (result.get("market"), result.get("regime"), result.get("research_only")) != (
-            market, regime, True,
-        ):
-            raise ValueError("RANKING_RECEIPT_SCOPE_MISMATCH")
-        evidence[market][regime] = {
-            "sha256": hashlib.sha256(raw).hexdigest(), "receipt": receipt,
-        }
-    _verify_exact_directory(directory, names, "RANKING_RECEIPT_SET_MISMATCH")
+    with _pinned_exact_directory(
+        directory, names, "RANKING_RECEIPT_SET_MISMATCH",
+    ) as directory_fd:
+        for (market, regime), name in filenames.items():
+            raw = _read_pinned_receipt(
+                directory_fd, name, 32768, "RANKING_RECEIPT_TOO_LARGE",
+            )
+            try:
+                receipt = raw.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError("RANKING_RECEIPT_ENCODING_INVALID") from error
+            result = verify_ranking_publication_receipt(
+                receipt, source_commit=source, tested_commit=tested,
+            )
+            if (result.get("market"), result.get("regime"), result.get("research_only")) != (
+                market, regime, True,
+            ):
+                raise ValueError("RANKING_RECEIPT_SCOPE_MISMATCH")
+            evidence[market][regime] = {
+                "sha256": hashlib.sha256(raw).hexdigest(), "receipt": receipt,
+            }
+        _verify_exact_directory(directory_fd, names, "RANKING_RECEIPT_SET_MISMATCH")
     return evidence
 
 
@@ -167,24 +211,29 @@ def build_preview(directory: Path, output: Path, *, source: str, tested: str,
     verifier = runpy.run_path(str(root / "tests/synthetic_receipt_bundle.py"))
     names = verifier["EXPECTED_RECEIPTS"]
     expected_names = set(names) | {"SYNTHETIC_LAB_MANIFEST.json"}
-    _verify_exact_directory(directory, expected_names, "RECEIPT_SET_MISMATCH")
     # Verify a copy: original CI evidence and its manifest must remain unchanged.
-    raw_manifest = (directory / "SYNTHETIC_LAB_MANIFEST.json").read_bytes()
-    raw_receipts = {}
-    with tempfile.TemporaryDirectory() as temporary:
-        scratch = Path(temporary)
-        for name in names:
-            raw = (directory / name).read_bytes()
-            if len(raw) > 100_000:
-                raise ValueError("RECEIPT_TOO_LARGE")
-            raw_receipts[name] = raw
-            (scratch / name).write_bytes(raw)
-        verifier["verify_and_manifest"](
-            scratch, source_commit=source, tested_commit=tested
+    with _pinned_exact_directory(
+        directory, expected_names, "RECEIPT_SET_MISMATCH",
+    ) as directory_fd:
+        raw_manifest = _read_pinned_receipt(
+            directory_fd, "SYNTHETIC_LAB_MANIFEST.json", 100_000,
+            "RECEIPT_TOO_LARGE",
         )
-        if raw_manifest != (scratch / "SYNTHETIC_LAB_MANIFEST.json").read_bytes():
-            raise ValueError("CI_MANIFEST_MISMATCH")
-    _verify_exact_directory(directory, expected_names, "RECEIPT_SET_MISMATCH")
+        raw_receipts = {}
+        with tempfile.TemporaryDirectory() as temporary:
+            scratch = Path(temporary)
+            for name in names:
+                raw = _read_pinned_receipt(
+                    directory_fd, name, 100_000, "RECEIPT_TOO_LARGE",
+                )
+                raw_receipts[name] = raw
+                (scratch / name).write_bytes(raw)
+            verifier["verify_and_manifest"](
+                scratch, source_commit=source, tested_commit=tested
+            )
+            if raw_manifest != (scratch / "SYNTHETIC_LAB_MANIFEST.json").read_bytes():
+                raise ValueError("CI_MANIFEST_MISMATCH")
+        _verify_exact_directory(directory_fd, expected_names, "RECEIPT_SET_MISMATCH")
     evidence = {
         "schema": "hope.synthetic-preview.v1",
         "manifest": raw_manifest.decode(),
