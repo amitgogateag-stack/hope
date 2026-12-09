@@ -13,6 +13,7 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import islice
 from pathlib import Path
 
 # The deployed unit uses Python isolated mode. The verified overlay is an
@@ -29,6 +30,11 @@ QUALIFICATION_METRICS_LIMIT = 3_100_000
 LIMIT = 850_000
 SLOT_SECONDS = 300
 RUNTIME_EVENT = "HOPE_SYNTHETIC_RUNTIME_V1"
+EXPECTED_METRIC_CASES = frozenset(
+    f"SYNTHETIC_LAB_{market}_{scenario}.json"
+    for market in ("INDIA", "USA")
+    for scenario in ("FILLED", "NO_TRADE", "RISK_BLOCKED")
+)
 
 
 def timestamp():
@@ -55,6 +61,32 @@ def trusted_file(path, limit):
         if not 0 < len(data) <= limit or len(data) != metadata.st_size:
             raise ValueError("file length changed")
         return data
+
+
+def _verify_metric_inventory(directory):
+    with os.scandir(directory) as entries:
+        names = [
+            entry.name
+            for entry in islice(entries, len(EXPECTED_METRIC_CASES) + 1)
+        ]
+    if len(names) != len(EXPECTED_METRIC_CASES) or set(names) != EXPECTED_METRIC_CASES:
+        raise ValueError("stored metrics set mismatch")
+
+
+def _verified_metric_cases(directory, *, qualification):
+    _verify_metric_inventory(directory)
+    snapshots = {
+        name: trusted_file(directory / name, METRIC_CASE_LIMIT)
+        for name in sorted(EXPECTED_METRIC_CASES)
+    }
+    _verify_metric_inventory(directory)
+    cases = {}
+    for name, raw in snapshots.items():
+        case = json.loads(raw)
+        if not qualification:
+            case.pop("canonical_result", None)
+        cases[name] = case
+    return cases
 
 
 def atomic_publish(path, value):
@@ -175,15 +207,10 @@ def run_research(
     evidence = trusted_file(scratch / "preview/evidence.json", EVIDENCE_LIMIT)
     names = set(json.loads(evidence)["receipts"])
     metrics_dir = scratch / "metrics"
-    if {path.name for path in metrics_dir.iterdir()} != names:
+    if names != EXPECTED_METRIC_CASES:
         raise ValueError("stored metrics set mismatch")
     evidence_sha = hashlib.sha256(evidence).hexdigest()
-    cases = {}
-    for name in sorted(names):
-        case = json.loads(trusted_file(metrics_dir / name, METRIC_CASE_LIMIT))
-        if not qualification:
-            case.pop("canonical_result", None)
-        cases[name] = case
+    cases = _verified_metric_cases(metrics_dir, qualification=qualification)
     metrics_bytes = encode({
         "evidence_sha256": evidence_sha,
         "cases": cases,
