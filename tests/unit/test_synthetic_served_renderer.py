@@ -163,7 +163,7 @@ def test_runtime_bounds_oversized_metric_inventory(tmp_path, monkeypatch) -> Non
 
     monkeypatch.setattr(os, "scandir", lambda _path: nullcontext(entries()))
     with pytest.raises(ValueError, match="stored metrics set mismatch"):
-        runtime._verify_metric_inventory(tmp_path)
+        runtime._verify_metric_inventory(42)
     assert inspected == len(runtime.EXPECTED_METRIC_CASES) + 1
 
 
@@ -173,21 +173,53 @@ def test_runtime_rechecks_metric_inventory_after_snapshot(
     runtime = _load_runtime()
     for name in runtime.EXPECTED_METRIC_CASES:
         (tmp_path / name).write_text('{"kept":1}\n', encoding="utf-8")
-    trusted_file = runtime.trusted_file
+    trusted_file_at = runtime._trusted_file_at
     changed = False
 
-    def mutate_after_read(path, limit):
+    def mutate_after_read(directory_fd, name, limit):
         nonlocal changed
-        raw = trusted_file(path, limit)
+        raw = trusted_file_at(directory_fd, name, limit)
         if not changed:
             changed = True
             (tmp_path / "unexpected.json").write_text("{}\n", encoding="utf-8")
         return raw
 
-    monkeypatch.setattr(runtime, "trusted_file", mutate_after_read)
+    monkeypatch.setattr(runtime, "_trusted_file_at", mutate_after_read)
     with pytest.raises(ValueError, match="stored metrics set mismatch"):
         runtime._verified_metric_cases(tmp_path, qualification=False)
     assert changed is True
+
+
+def test_runtime_pins_metric_directory_during_snapshot(tmp_path, monkeypatch) -> None:
+    runtime = _load_runtime()
+    metrics = tmp_path / "metrics"
+    replacement = tmp_path / "replacement"
+    metrics.mkdir()
+    replacement.mkdir()
+    for name in runtime.EXPECTED_METRIC_CASES:
+        (metrics / name).write_text('{"kept":"original"}\n', encoding="utf-8")
+        (replacement / name).write_text(
+            '{"kept":"replacement"}\n', encoding="utf-8"
+        )
+
+    trusted_file_at = runtime._trusted_file_at
+    replaced = False
+
+    def replace_path_before_read(directory_fd, name, limit):
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            metrics.rename(tmp_path / "displaced")
+            replacement.rename(metrics)
+        return trusted_file_at(directory_fd, name, limit)
+
+    monkeypatch.setattr(runtime, "_trusted_file_at", replace_path_before_read)
+    cases = runtime._verified_metric_cases(metrics, qualification=False)
+
+    assert replaced is True
+    assert cases == {
+        name: {"kept": "original"} for name in runtime.EXPECTED_METRIC_CASES
+    }
 
 
 def test_runtime_metrics_plugin_ignores_other_producer_modules() -> None:
