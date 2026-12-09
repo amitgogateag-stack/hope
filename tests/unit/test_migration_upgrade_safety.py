@@ -93,6 +93,19 @@ def test_inventory_fails_closed_without_required_descriptor_flags(chain,monkeypa
         migration_inventory(chain)
 
 
+@pytest.mark.skipif(os.name!='posix',reason='POSIX migration source permissions')
+@pytest.mark.parametrize('fault',['writable_directory','writable_file','hard_link'])
+def test_inventory_refuses_mutable_or_aliased_sources(chain,fault):
+    if fault=='writable_directory':
+        chain.chmod(0o770)
+    elif fault=='writable_file':
+        (chain/'002_step.sql').chmod(0o664)
+    else:
+        os.link(chain/'002_step.sql',chain.parent/'migration-alias.sql')
+    with pytest.raises(MigrationError,match='source permissions unsafe'):
+        migration_inventory(chain)
+
+
 @pytest.mark.skipif(os.name!='posix',reason='Native POSIX directory descriptor')
 def test_inventory_rejects_path_replacement_after_pinned_scan(chain,monkeypatch):
     original=module._migration_names
