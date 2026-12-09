@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 import hashlib
+import os
 import re
+import stat
 from sqlalchemy import Connection, text
+
+PINNED_DIRECTORY_SUPPORTED = (
+    os.open in os.supports_dir_fd
+    and os.stat in os.supports_dir_fd
+    and os.scandir in os.supports_fd
+)
 
 
 class MigrationError(RuntimeError):
@@ -18,33 +27,102 @@ class Migration:
     checksum: str
 
 
+def _identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_nlink, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _migration_names(directory_fd):
+    """Inspect only the accepted chain plus one lookahead entry."""
+    with os.scandir(directory_fd) as entries:
+        names = [entry.name for entry in islice(entries, 1000)]
+    if not 0 < len(names) <= 999:
+        raise MigrationError(
+            'no migrations found; applied migrations may be missing from the '
+            'migration directory, or inventory limit exceeded'
+        )
+    return sorted(names)
+
+
+def _read_pinned_migration(directory_fd, name):
+    """Read one stable regular file relative to a pinned migration directory."""
+    before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    if not stat.S_ISREG(before.st_mode) or before.st_size > 1024 * 1024:
+        raise MigrationError('migration inventory byte limit exceeded')
+    descriptor = os.open(
+        name,
+        os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0)
+        | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
+        dir_fd=directory_fd,
+    )
+    try:
+        identity = _identity(before)
+        if _identity(os.fstat(descriptor)) != identity:
+            raise MigrationError('migration source changed during inventory')
+        payload = bytearray()
+        while len(payload) <= 1024 * 1024:
+            block = os.read(
+                descriptor, min(65536, 1024 * 1024 + 1 - len(payload)),
+            )
+            if not block:
+                break
+            payload.extend(block)
+        if (len(payload) != before.st_size or len(payload) > 1024 * 1024
+                or _identity(os.fstat(descriptor)) != identity
+                or _identity(os.stat(
+                    name, dir_fd=directory_fd, follow_symlinks=False,
+                )) != identity):
+            raise MigrationError('migration source changed during inventory')
+        return bytes(payload)
+    finally:
+        os.close(descriptor)
+
+
 def migration_inventory(directory: str | Path) -> tuple[Migration, ...]:
     """Bounded canonical complete chain; normalize newlines like the old runner."""
     directory = Path(directory)
     if not directory.is_dir() or directory.is_symlink():
         raise MigrationError('migration directory unavailable')
-    files = sorted(directory.glob('*.sql'))
-    if not 0 < len(files) <= 999:
-        raise MigrationError('no migrations found; applied migrations may be missing from the migration directory, or inventory limit exceeded')
-    result = []
-    total = 0
-    for number, path in enumerate(files, 1):
-        if (not re.fullmatch(r'[0-9]{3}_[a-z0-9_]+\.sql', path.name)
-                or int(path.name[:3]) != number or path.is_symlink() or not path.is_file()):
-            raise MigrationError('migration inventory is missing, out-of-order or noncanonical')
-        with path.open('rb') as stream:
-            payload = stream.read(1024 * 1024 + 1)
-        total += len(payload)
-        if len(payload) > 1024 * 1024 or total > 16 * 1024 * 1024:
-            raise MigrationError('migration inventory byte limit exceeded')
-        try:
-            sql = payload.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
-        except UnicodeError:
-            raise MigrationError('migration encoding invalid') from None
-        if not sql.strip():
-            raise MigrationError('empty migration refused')
-        result.append(Migration(path.name, sql, hashlib.sha256(sql.encode('utf-8')).hexdigest()))
-    return tuple(result)
+    if not PINNED_DIRECTORY_SUPPORTED:
+        raise MigrationError('pinned migration directory unsupported')
+    directory_identity = _identity(directory.lstat())
+    descriptor = os.open(
+        directory,
+        os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0)
+        | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0),
+    )
+    try:
+        if _identity(os.fstat(descriptor)) != directory_identity:
+            raise MigrationError('migration source changed during inventory')
+        names = _migration_names(descriptor)
+        result = []
+        total = 0
+        for number, name in enumerate(names, 1):
+            if (not re.fullmatch(r'[0-9]{3}_[a-z0-9_]+\.sql', name)
+                    or int(name[:3]) != number):
+                raise MigrationError(
+                    'migration inventory is missing, out-of-order or noncanonical'
+                )
+            payload = _read_pinned_migration(descriptor, name)
+            total += len(payload)
+            if total > 16 * 1024 * 1024:
+                raise MigrationError('migration inventory byte limit exceeded')
+            try:
+                sql = payload.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+            except UnicodeError:
+                raise MigrationError('migration encoding invalid') from None
+            if not sql.strip():
+                raise MigrationError('empty migration refused')
+            result.append(Migration(
+                name, sql, hashlib.sha256(sql.encode('utf-8')).hexdigest(),
+            ))
+        if (_migration_names(descriptor) != names
+                or _identity(os.fstat(descriptor)) != directory_identity
+                or _identity(directory.lstat()) != directory_identity):
+            raise MigrationError('migration source changed during inventory')
+        return tuple(result)
+    finally:
+        os.close(descriptor)
 
 
 def validate_history(inventory, rows) -> int:
@@ -82,7 +160,9 @@ def apply_migrations(connection: Connection, migrations_dir: str | Path, *, sche
     with connection.begin_nested():
         if dialect == 'postgresql':
             major = int(connection.execute(text('SHOW server_version_num')).scalar_one()) // 10000
-            isolation = connection.execute(text('SHOW transaction_isolation')).scalar_one()
+            isolation: str = connection.execute(
+                text('SHOW transaction_isolation')
+            ).scalar_one()
             if major not in {16, 17} or isolation != 'read committed':
                 raise MigrationError('PostgreSQL 16/17 READ COMMITTED required')
             if not connection.execute(text("SELECT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('hope:schema-migrations')::bigint)")).scalar_one():

@@ -1,8 +1,10 @@
 from pathlib import Path
+from contextlib import nullcontext
 import os
 from unittest.mock import Mock
 import pytest
 from sqlalchemy import create_engine,text,event
+from hope.infrastructure.postgres import migrations as module
 from hope.infrastructure.postgres.migrations import apply_migrations,migration_inventory,validate_history,MigrationError
 
 
@@ -69,6 +71,39 @@ def test_source_replacement_after_sql_rolls_back_the_whole_batch(chain):
         with pytest.raises(MigrationError,match='source changed'):apply_migrations(connection,chain)
         assert connection.execute(text("SELECT name FROM sqlite_master WHERE name='step1'")).first() is None
     assert changed;engine.dispose()
+
+
+def test_inventory_stops_after_bounded_lookahead(chain,monkeypatch):
+    pulled=[]
+    class Entry:
+        def __init__(self,name):self.name=name
+    def entries():
+        for index in range(1050):
+            pulled.append(index)
+            yield Entry(f'{index:03d}_migration.sql')
+    monkeypatch.setattr(os,'scandir',lambda _fd:nullcontext(entries()))
+    with pytest.raises(MigrationError,match='inventory limit exceeded'):
+        migration_inventory(chain)
+    assert len(pulled)==1000
+
+
+@pytest.mark.skipif(os.name!='posix',reason='Native POSIX directory descriptor')
+def test_inventory_rejects_path_replacement_after_pinned_scan(chain,monkeypatch):
+    original=module._migration_names
+    calls=[]
+    def replacing(directory_fd):
+        names=original(directory_fd)
+        calls.append(True)
+        if len(calls)==1:
+            chain.rename(chain.parent/'original')
+            chain.mkdir()
+            for number in range(1,4):
+                (chain/f'{number:03d}_step.sql').write_text('SELECT 77;')
+        return names
+    monkeypatch.setattr(module,'_migration_names',replacing)
+    with pytest.raises(MigrationError,match='source changed'):
+        migration_inventory(chain)
+    assert calls==[True,True]
 
 
 def test_newline_normalization_preserves_existing_checksums(chain):
