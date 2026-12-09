@@ -203,3 +203,39 @@ def test_native_migration_storage_cannot_borrow_unsafe_or_substituted_files(tmp_
     elif fault=='directory_link':directory.rename(tmp_path/'peer');directory.symlink_to(tmp_path/'peer',target_is_directory=True)
     else:path.rename(directory/'002_gap.sql')
     with pytest.raises(RuntimeError):p.inventory(directory)
+
+
+def test_migration_inventory_stops_after_bounded_lookahead(tmp_path,monkeypatch):
+    directory=tmp_path/'migrations';directory.mkdir()
+    pulled=[]
+    class Entry:
+        def __init__(self,name):self.name=name
+    def entries():
+        for index in range(p.LIMIT+50):
+            pulled.append(index)
+            yield Entry(f'{index:03d}_migration.sql')
+    monkeypatch.setattr(p.os,'scandir',lambda _fd:nullcontext(entries()))
+    monkeypatch.setattr(p.runtime,'_trusted',
+                        lambda path,**kw:p.runtime._identity(Path(path).stat()))
+    with pytest.raises(RuntimeError):p.inventory(directory)
+    assert len(pulled)==p.LIMIT+1
+
+
+@pytest.mark.skipif(os.name!='posix',reason='Native POSIX directory descriptor')
+def test_migration_inventory_rejects_path_replacement_after_pinned_scan(tmp_path,monkeypatch):
+    monkeypatch.setattr(p.runtime,'OWNER',os.geteuid())
+    directory=tmp_path/'migrations';directory.mkdir()
+    (directory/'001_first.sql').write_text('SELECT 1;')
+    original=p._migration_names
+    calls=[]
+    def replacing(directory_fd,deadline):
+        names=original(directory_fd,deadline)
+        calls.append(True)
+        if len(calls)==1:
+            directory.rename(tmp_path/'original')
+            directory.mkdir()
+            (directory/'001_first.sql').write_text('SELECT 2;')
+        return names
+    monkeypatch.setattr(p,'_migration_names',replacing)
+    with pytest.raises(RuntimeError):p.inventory(directory)
+    assert calls==[True]
