@@ -9,6 +9,7 @@ import os
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ EXPECTED_RECEIPTS = {
     for market in MARKETS
     for scenario in SCENARIOS
 }
+MANIFEST_NAME = "SYNTHETIC_LAB_MANIFEST.json"
+MAX_RECEIPT_BYTES = 100_000
 COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 RECEIPT_FIELDS = {
@@ -685,19 +688,37 @@ def _verify_receipt(
     )
 
 
+def _verify_receipt_inventory(directory: Path) -> None:
+    allowed = EXPECTED_RECEIPTS | {MANIFEST_NAME}
+    with os.scandir(directory) as entries:
+        names = [entry.name for entry in islice(entries, len(allowed) + 1)]
+    observed = set(names)
+    _require(
+        len(names) in {len(EXPECTED_RECEIPTS), len(allowed)}
+        and (observed == EXPECTED_RECEIPTS or observed == allowed),
+        "RECEIPT_SET_MISMATCH",
+    )
+
+
+def _read_receipt(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_RECEIPT_BYTES + 1)
+    _require(len(raw) <= MAX_RECEIPT_BYTES, f"{path.name}:RECEIPT_TOO_LARGE")
+    return raw
+
+
 def verify_and_manifest(
     directory: Path, *, source_commit: str, tested_commit: str
 ) -> dict[str, Any]:
     """Verify the exact six-receipt set and atomically publish its digest manifest."""
     source_commit = _commit(source_commit, "SOURCE_COMMIT")
     tested_commit = _commit(tested_commit, "TESTED_COMMIT")
-    observed = {path.name for path in directory.glob("*.json")}
-    observed.discard("SYNTHETIC_LAB_MANIFEST.json")
-    _require(observed == EXPECTED_RECEIPTS, "RECEIPT_SET_MISMATCH")
+    _verify_receipt_inventory(directory)
+    snapshots: dict[str, bytes] = {}
     digests: dict[str, str] = {}
     for name in sorted(EXPECTED_RECEIPTS):
-        path = directory / name
-        raw = path.read_bytes()
+        raw = _read_receipt(directory / name)
+        snapshots[name] = raw
         try:
             decoded = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -709,6 +730,13 @@ def verify_and_manifest(
             tested_commit=tested_commit,
         )
         digests[name] = hashlib.sha256(raw).hexdigest()
+
+    _verify_receipt_inventory(directory)
+    for name, snapshot in snapshots.items():
+        _require(
+            _read_receipt(directory / name) == snapshot,
+            f"{name}:RECEIPT_CHANGED_DURING_VALIDATION",
+        )
 
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -724,7 +752,7 @@ def verify_and_manifest(
         json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     )
     temporary = directory / ".SYNTHETIC_LAB_MANIFEST.json.tmp"
-    target = directory / "SYNTHETIC_LAB_MANIFEST.json"
+    target = directory / MANIFEST_NAME
     temporary.write_bytes(payload)
     os.replace(temporary, target)
     return manifest

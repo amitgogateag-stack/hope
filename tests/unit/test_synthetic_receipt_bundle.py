@@ -1,8 +1,12 @@
 import copy
 import json
+import os
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import synthetic_receipt_bundle as receipt_bundle
 from synthetic_receipt_bundle import (
     EXPECTED_RECEIPTS,
     ReceiptBundleError,
@@ -275,6 +279,54 @@ def test_verifier_binds_complete_bundle_and_is_deterministic(tmp_path):
     assert first_bytes == (tmp_path / "SYNTHETIC_LAB_MANIFEST.json").read_bytes()
     assert set(first["receipts"]) == EXPECTED_RECEIPTS
     assert all(len(value) == 64 for value in first["receipts"].values())
+
+
+def test_verifier_bounds_oversized_receipt_inventory(tmp_path, monkeypatch):
+    inspected = 0
+
+    def entries():
+        nonlocal inspected
+        for index in range(1_000):
+            inspected += 1
+            yield SimpleNamespace(name=f"unexpected-{index}.json")
+
+    monkeypatch.setattr(os, "scandir", lambda _path: nullcontext(entries()))
+    with pytest.raises(ReceiptBundleError, match="RECEIPT_SET_MISMATCH"):
+        receipt_bundle._verify_receipt_inventory(tmp_path)
+    assert inspected == len(EXPECTED_RECEIPTS) + 2
+
+
+def test_verifier_rejects_receipt_changed_during_validation(
+    tmp_path, monkeypatch,
+):
+    _bundle(tmp_path)
+    verify_payload = receipt_bundle.verify_receipt_payload
+    changed = None
+
+    def mutate_after_verification(name, decoded, **kwargs):
+        nonlocal changed
+        verify_payload(name, decoded, **kwargs)
+        if changed is None:
+            changed = name
+            path = tmp_path / name
+            path.write_bytes(path.read_bytes() + b" ")
+
+    monkeypatch.setattr(
+        receipt_bundle, "verify_receipt_payload", mutate_after_verification,
+    )
+    with pytest.raises(
+        ReceiptBundleError, match="RECEIPT_CHANGED_DURING_VALIDATION",
+    ):
+        verify_and_manifest(tmp_path, source_commit=SOURCE, tested_commit=TESTED)
+    assert changed is not None
+
+
+def test_verifier_rejects_oversized_receipt(tmp_path):
+    _bundle(tmp_path)
+    target = tmp_path / "SYNTHETIC_LAB_INDIA_FILLED.json"
+    target.write_bytes(b"x" * (receipt_bundle.MAX_RECEIPT_BYTES + 1))
+    with pytest.raises(ReceiptBundleError, match="RECEIPT_TOO_LARGE"):
+        verify_and_manifest(tmp_path, source_commit=SOURCE, tested_commit=TESTED)
 
 
 @pytest.mark.parametrize(
