@@ -95,7 +95,7 @@ def test_preview_rechecks_base_receipt_inventory_after_snapshot(
         if mismatch == "RECEIPT_SET_MISMATCH":
             calls += 1
             if calls == 2:
-                (directory / "unexpected.json").write_text("{}")
+                (original / "unexpected.json").write_text("{}")
         return verify_inventory(directory, expected, mismatch)
 
     monkeypatch.setattr(
@@ -107,6 +107,37 @@ def test_preview_rechecks_base_receipt_inventory_after_snapshot(
         )
     assert calls == 2
     assert not (tmp_path / "preview").exists()
+
+
+def test_preview_pins_base_receipt_directory_during_snapshot(
+    tmp_path, monkeypatch,
+):
+    original = tmp_path / "receipts"
+    original.mkdir()
+    _bundle(original)
+    verify_and_manifest(original, source_commit=SOURCE, tested_commit=TESTED)
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    read_receipt = synthetic_preview._read_pinned_receipt
+    replaced = False
+
+    def replace_path_before_read(directory_fd, name, limit, too_large):
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            original.rename(tmp_path / "displaced")
+            replacement.rename(original)
+        return read_receipt(directory_fd, name, limit, too_large)
+
+    monkeypatch.setattr(
+        synthetic_preview, "_read_pinned_receipt", replace_path_before_read,
+    )
+    hashes = build_preview(
+        original, tmp_path / "preview", source=SOURCE, tested=TESTED,
+    )
+
+    assert replaced is True
+    assert set(hashes) == {"index.html", "synthetic.js", "evidence.json"}
 
 
 def test_preview_publishes_only_complete_verified_research_ranking_matrix(tmp_path):
