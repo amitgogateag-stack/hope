@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import hope.api.served_runtime_qualification as qualification
 from hope.application.experiments.ranking_publication import ranking_publication_receipt
 from hope.application.experiments.regime_hypotheses import (
     HYPOTHESES as REGIME_HYPOTHESES,
@@ -337,6 +341,88 @@ def test_verifies_complete_digest_bound_bundle(tmp_path: Path) -> None:
     expected = _bundle(tmp_path / "bundle")
     assert verify(
         tmp_path / "bundle",
+        source_commit=SOURCE,
+        tested_commit=TESTED,
+        postgres_major=16,
+    ) == expected
+
+
+def test_bounds_oversized_qualification_directory_enumeration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inspected = 0
+
+    def entries():
+        nonlocal inspected
+        for index in range(1_000):
+            inspected += 1
+            yield SimpleNamespace(name=f"unexpected-{index}.json")
+
+    monkeypatch.setattr(os, "scandir", lambda _fd: nullcontext(entries()))
+    with pytest.raises(ValueError, match="qualification file set mismatch"):
+        verify(
+            tmp_path,
+            source_commit=SOURCE,
+            tested_commit=TESTED,
+            postgres_major=16,
+        )
+    assert inspected == len(qualification.FILES) + 1
+
+
+def test_rejects_qualification_directory_inventory_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = tmp_path / "bundle"
+    _bundle(directory)
+    original = qualification._bounded_directory_names
+    calls = 0
+
+    def changing_inventory(directory_fd: int) -> list[str]:
+        nonlocal calls
+        calls += 1
+        names = original(directory_fd)
+        return names if calls != 2 else [*names, "unexpected.json"]
+
+    monkeypatch.setattr(
+        qualification, "_bounded_directory_names", changing_inventory,
+    )
+    with pytest.raises(
+        ValueError, match="qualification directory changed during validation",
+    ):
+        verify(
+            directory,
+            source_commit=SOURCE,
+            tested_commit=TESTED,
+            postgres_major=16,
+        )
+
+
+def test_pins_qualification_directory_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = tmp_path / "bundle"
+    expected = _bundle(directory)
+    replacement = tmp_path / "replacement"
+    _bundle(replacement)
+    (replacement / "evidence.json").write_bytes(b"{}\n")
+    pinned = tmp_path / "pinned"
+    original = qualification._bounded_directory_names
+    calls = 0
+
+    def replace_path_after_inventory(directory_fd: int) -> list[str]:
+        nonlocal calls
+        calls += 1
+        names = original(directory_fd)
+        if calls == 1:
+            directory.rename(pinned)
+            replacement.rename(directory)
+        return names
+
+    monkeypatch.setattr(
+        qualification, "_bounded_directory_names", replace_path_after_inventory,
+    )
+    assert verify(
+        directory,
         source_commit=SOURCE,
         tested_commit=TESTED,
         postgres_major=16,
