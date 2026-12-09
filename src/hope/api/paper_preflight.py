@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -25,28 +26,78 @@ def require(condition):
         raise RuntimeError('PAPER_PREFLIGHT_UNVERIFIED')
 
 
+def _migration_names(directory_fd, deadline):
+    """Read at most the accepted migration inventory plus one lookahead."""
+    with os.scandir(directory_fd) as entries:
+        names = []
+        for entry in islice(entries, LIMIT + 1):
+            require(time.monotonic() <= deadline)
+            names.append(entry.name)
+    require(0 < len(names) <= LIMIT)
+    return sorted(names)
+
+
+def _read_pinned_migration(directory, directory_fd, name, deadline):
+    """Read one trusted migration relative to the already pinned directory."""
+    path = directory / name
+    before = runtime._trusted(path)
+    require(before[6] <= 1024 * 1024)
+    descriptor = os.open(
+        name,
+        os.O_RDONLY | os.O_CLOEXEC | getattr(os, 'O_NOFOLLOW', 0)
+        | getattr(os, 'O_NONBLOCK', 0),
+        dir_fd=directory_fd,
+    )
+    try:
+        require(runtime._identity(os.fstat(descriptor)) == before)
+        payload = bytearray()
+        while len(payload) <= 1024 * 1024:
+            require(time.monotonic() <= deadline)
+            block = os.read(descriptor, min(65536, 1024 * 1024 + 1 - len(payload)))
+            if not block:
+                break
+            payload.extend(block)
+        require(len(payload) == before[6] and len(payload) <= 1024 * 1024
+                and runtime._identity(os.fstat(descriptor)) == before
+                and runtime._trusted(path) == before)
+        return bytes(payload), before
+    finally:
+        os.close(descriptor)
+
+
 def inventory(directory):
     """Match migration runner UTF-8/universal-newline checksum semantics."""
     directory = Path(directory)
     before = runtime._trusted(directory, directory=True)
-    files = sorted(directory.glob('*.sql'))
-    require(0 < len(files) <= LIMIT)
-    result = {}
-    identities = []
     deadline = time.monotonic() + runtime.MAX_SECONDS
-    total = 0
-    for number, path in enumerate(files, 1):
-        require(re.fullmatch(r'[0-9]{3}_[a-z0-9_]+\.sql', path.name)
-                and int(path.name[:3]) == number)
-        identity = runtime._trusted(path)
-        payload = runtime._read(path, 1024*1024, deadline=deadline)
-        total += len(payload)
-        require(total <= 16*1024*1024)
-        normalized = payload.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
-        result[path.name] = hashlib.sha256(normalized.encode('utf-8')).hexdigest()
-        identities.append((path.name, identity))
-    require(runtime._trusted(directory, directory=True) == before)
-    return result, (before, identities)
+    descriptor = os.open(
+        directory,
+        os.O_RDONLY | os.O_CLOEXEC | getattr(os, 'O_DIRECTORY', 0)
+        | getattr(os, 'O_NOFOLLOW', 0),
+    )
+    try:
+        require(runtime._identity(os.fstat(descriptor)) == before)
+        names = _migration_names(descriptor, deadline)
+        result = {}
+        identities = []
+        total = 0
+        for number, name in enumerate(names, 1):
+            require(re.fullmatch(r'[0-9]{3}_[a-z0-9_]+\.sql', name)
+                    and int(name[:3]) == number)
+            payload, identity = _read_pinned_migration(
+                directory, descriptor, name, deadline,
+            )
+            total += len(payload)
+            require(total <= 16*1024*1024)
+            normalized = payload.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+            result[name] = hashlib.sha256(normalized.encode('utf-8')).hexdigest()
+            identities.append((name, identity))
+        require(_migration_names(descriptor, deadline) == names
+                and runtime._identity(os.fstat(descriptor)) == before
+                and runtime._trusted(directory, directory=True) == before)
+        return result, (before, identities)
+    finally:
+        os.close(descriptor)
 
 
 def _milliseconds(value):
