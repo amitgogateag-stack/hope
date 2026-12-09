@@ -49,8 +49,7 @@ def emit_event(**body):
     print(json.dumps({**body, "runtime_event": RUNTIME_EVENT}))
 
 
-def trusted_file(path, limit):
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def _trusted_descriptor(descriptor, limit):
     with os.fdopen(descriptor, "rb") as stream:
         metadata = os.fstat(stream.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o022:
@@ -63,8 +62,22 @@ def trusted_file(path, limit):
         return data
 
 
-def _verify_metric_inventory(directory):
-    with os.scandir(directory) as entries:
+def trusted_file(path, limit):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    return _trusted_descriptor(descriptor, limit)
+
+
+def _trusted_file_at(directory_fd, name, limit):
+    descriptor = os.open(
+        name,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+        dir_fd=directory_fd,
+    )
+    return _trusted_descriptor(descriptor, limit)
+
+
+def _verify_metric_inventory(directory_fd):
+    with os.scandir(directory_fd) as entries:
         names = [
             entry.name
             for entry in islice(entries, len(EXPECTED_METRIC_CASES) + 1)
@@ -74,12 +87,22 @@ def _verify_metric_inventory(directory):
 
 
 def _verified_metric_cases(directory, *, qualification):
-    _verify_metric_inventory(directory)
-    snapshots = {
-        name: trusted_file(directory / name, METRIC_CASE_LIMIT)
-        for name in sorted(EXPECTED_METRIC_CASES)
-    }
-    _verify_metric_inventory(directory)
+    directory_fd = os.open(
+        directory,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    try:
+        metadata = os.fstat(directory_fd)
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_mode & 0o022:
+            raise ValueError("untrusted metrics directory")
+        _verify_metric_inventory(directory_fd)
+        snapshots = {
+            name: _trusted_file_at(directory_fd, name, METRIC_CASE_LIMIT)
+            for name in sorted(EXPECTED_METRIC_CASES)
+        }
+        _verify_metric_inventory(directory_fd)
+    finally:
+        os.close(directory_fd)
     cases = {}
     for name, raw in snapshots.items():
         case = json.loads(raw)
