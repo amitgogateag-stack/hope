@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import os
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +10,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCUMENT_CONTROLLER = "if(typeof document!=='undefined') {"
+
+
+def _load_runtime():
+    runtime_path = ROOT / "deploy/synthetic_research/runtime.py"
+    specification = importlib.util.spec_from_file_location(
+        "synthetic_research_runtime_under_test", runtime_path
+    )
+    assert specification and specification.loader
+    runtime = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(runtime)
+    return runtime
 
 
 def test_served_renderer_is_the_verified_preview_core() -> None:
@@ -60,13 +73,7 @@ def test_runtime_publishes_all_verified_research_evidence() -> None:
 def test_runtime_binds_every_producer_to_the_atomic_preview(
     tmp_path: Path, monkeypatch, qualification: bool,
 ) -> None:
-    runtime_path = ROOT / "deploy/synthetic_research/runtime.py"
-    specification = importlib.util.spec_from_file_location(
-        "synthetic_research_runtime_under_test", runtime_path
-    )
-    assert specification and specification.loader
-    runtime = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(runtime)
+    runtime = _load_runtime()
 
     calls = []
 
@@ -75,15 +82,20 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
         if "pytest" in command:
             metrics = tmp_path / "metrics"
             metrics.mkdir()
-            (metrics / "case.json").write_text(
-                '{"canonical_result":{"large":"qualification-only"},"kept":1}\n',
-                encoding="utf-8",
-            )
+            for name in runtime.EXPECTED_METRIC_CASES:
+                (metrics / name).write_text(
+                    '{"canonical_result":{"large":"qualification-only"},"kept":1}\n',
+                    encoding="utf-8",
+                )
         if "hope.api.synthetic_preview" in command:
             preview = tmp_path / "preview"
             preview.mkdir()
             (preview / "evidence.json").write_text(
-                json.dumps({"receipts": {"case.json": "{}"}}) + "\n",
+                json.dumps({
+                    "receipts": {
+                        name: "{}" for name in runtime.EXPECTED_METRIC_CASES
+                    }
+                }) + "\n",
                 encoding="utf-8",
             )
         return SimpleNamespace(returncode=0)
@@ -129,12 +141,53 @@ def test_runtime_binds_every_producer_to_the_atomic_preview(
         "17",
     ]
     evidence, postgres, metrics = result
-    assert json.loads(evidence)["receipts"] == {"case.json": "{}"}
+    assert set(json.loads(evidence)["receipts"]) == runtime.EXPECTED_METRIC_CASES
     assert postgres == "17"
     expected = {"kept": 1}
     if qualification:
         expected["canonical_result"] = {"large": "qualification-only"}
-    assert json.loads(metrics)["cases"] == {"case.json": expected}
+    assert json.loads(metrics)["cases"] == {
+        name: expected for name in runtime.EXPECTED_METRIC_CASES
+    }
+
+
+def test_runtime_bounds_oversized_metric_inventory(tmp_path, monkeypatch) -> None:
+    runtime = _load_runtime()
+    inspected = 0
+
+    def entries():
+        nonlocal inspected
+        for index in range(1_000):
+            inspected += 1
+            yield SimpleNamespace(name=f"unexpected-{index}.json")
+
+    monkeypatch.setattr(os, "scandir", lambda _path: nullcontext(entries()))
+    with pytest.raises(ValueError, match="stored metrics set mismatch"):
+        runtime._verify_metric_inventory(tmp_path)
+    assert inspected == len(runtime.EXPECTED_METRIC_CASES) + 1
+
+
+def test_runtime_rechecks_metric_inventory_after_snapshot(
+    tmp_path, monkeypatch,
+) -> None:
+    runtime = _load_runtime()
+    for name in runtime.EXPECTED_METRIC_CASES:
+        (tmp_path / name).write_text('{"kept":1}\n', encoding="utf-8")
+    trusted_file = runtime.trusted_file
+    changed = False
+
+    def mutate_after_read(path, limit):
+        nonlocal changed
+        raw = trusted_file(path, limit)
+        if not changed:
+            changed = True
+            (tmp_path / "unexpected.json").write_text("{}\n", encoding="utf-8")
+        return raw
+
+    monkeypatch.setattr(runtime, "trusted_file", mutate_after_read)
+    with pytest.raises(ValueError, match="stored metrics set mismatch"):
+        runtime._verified_metric_cases(tmp_path, qualification=False)
+    assert changed is True
 
 
 def test_runtime_metrics_plugin_ignores_other_producer_modules() -> None:
