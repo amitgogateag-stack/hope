@@ -11,6 +11,7 @@ import runpy
 import stat
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -104,18 +105,28 @@ SIMULATED_REASONS = {
 }
 
 
-def _read(path: Path, limit: int = 700_000) -> bytes:
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def _read(directory_fd: int, name: str, limit: int = 700_000) -> bytes:
+    descriptor = os.open(
+        name,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+        dir_fd=directory_fd,
+    )
     with os.fdopen(descriptor, "rb") as stream:
         metadata = os.fstat(stream.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o022:
-            raise ValueError(f"untrusted qualification file: {path.name}")
+            raise ValueError(f"untrusted qualification file: {name}")
         if not 0 < metadata.st_size <= limit:
-            raise ValueError(f"invalid qualification file size: {path.name}")
+            raise ValueError(f"invalid qualification file size: {name}")
         value = stream.read(limit + 1)
         if len(value) != metadata.st_size:
-            raise ValueError(f"qualification file changed while reading: {path.name}")
+            raise ValueError(f"qualification file changed while reading: {name}")
         return value
+
+
+def _bounded_directory_names(directory_fd: int) -> list[str]:
+    """Inspect at most one entry beyond the exact qualification inventory."""
+    with os.scandir(directory_fd) as entries:
+        return [entry.name for entry in islice(entries, len(FILES) + 1)]
 
 
 def _object(raw: bytes, name: str) -> dict[str, Any]:
@@ -618,20 +629,33 @@ def verify(
         raise ValueError("invalid expected commit")
     if postgres_major not in {16, 17}:
         raise ValueError("unsupported PostgreSQL major")
-    directory_mode = directory.lstat()
-    if not stat.S_ISDIR(directory_mode.st_mode) or directory_mode.st_mode & 0o022:
-        raise ValueError("untrusted qualification directory")
-    names = {entry.name for entry in directory.iterdir()}
-    if names != FILES:
-        raise ValueError("qualification file set mismatch")
+    directory_fd = os.open(
+        directory,
+        os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    try:
+        directory_mode = os.fstat(directory_fd)
+        if (
+            not stat.S_ISDIR(directory_mode.st_mode)
+            or directory_mode.st_mode & 0o022
+        ):
+            raise ValueError("untrusted qualification directory")
+        names = _bounded_directory_names(directory_fd)
+        if len(names) != len(FILES) or set(names) != FILES:
+            raise ValueError("qualification file set mismatch")
 
-    raw = {
-        name: _read(
-            directory / name,
-            METRICS_LIMIT if name == "metrics.json" else 700_000,
-        )
-        for name in FILES
-    }
+        raw = {
+            name: _read(
+                directory_fd,
+                name,
+                METRICS_LIMIT if name == "metrics.json" else 700_000,
+            )
+            for name in FILES
+        }
+        if sorted(_bounded_directory_names(directory_fd)) != sorted(names):
+            raise ValueError("qualification directory changed during validation")
+    finally:
+        os.close(directory_fd)
     evidence = _object(raw["evidence.json"], "evidence.json")
     metrics = _object(raw["metrics.json"], "metrics.json")
     summary = _object(raw["qualification.json"], "qualification.json")
@@ -742,11 +766,11 @@ def verify(
         ):
             raise ValueError("invalid database inventory row")
         normalized.append((row[0], row[1], row[2]))
-    names = {row[0] for row in normalized}
+    inventory_names = {row[0] for row in normalized}
     oids = {row[1] for row in normalized}
     if (
         normalized != sorted(normalized)
-        or len(names) != len(normalized)
+        or len(inventory_names) != len(normalized)
         or len(oids) != len(normalized)
     ):
         raise ValueError("invalid database inventory ordering")
