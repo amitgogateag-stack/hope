@@ -4,7 +4,7 @@ The read-only compatibility probe distinguishes canonical schema readiness from
 permission to ingest. An exact migration history and all canonical columns set
 `schema_ready=true`; they do not set `ingestion_ready=true` by themselves.
 
-The `hope.market-lab-compatibility.v6` report keeps ingestion fail closed unless
+The `hope.market-lab-compatibility.v7` report keeps ingestion fail closed unless
 the caller supplies all four permission inputs:
 
 - the complete market-specific `ProviderRightsReview`;
@@ -19,6 +19,13 @@ payload. Missing metadata reports `NOT_EVALUATED`. A denied, revoked, expired,
 future, source-mismatched, contract-mismatched, or rights-review-mismatched
 receipt reports `DENIED` and keeps ingestion unavailable. Partial permission
 inputs are rejected rather than silently treated as a schema-only success.
+
+Every evaluated verdict also carries a `provider_permission_binding` containing
+the market and canonical SHA-256 identities of the complete rights review,
+compiled storage authorization and file-evidence receipt. This binds a saved
+readiness report to the exact non-payload evidence that produced it; the report
+does not expose or read provider payload bytes. When permission is not evaluated,
+the binding is null.
 
 `ingestion_ready=true` therefore means only that the inspected isolated database
 has the canonical schema and that the supplied storage permission is current

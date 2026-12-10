@@ -7,12 +7,20 @@ import pytest
 
 from hope.application.market_data.lab_compatibility import (
     _evaluate_provider_permission,
+    _provider_permission_binding,
     inspect_market_lab_compatibility,
 )
-from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
-from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
+from hope.infrastructure.market_data.file_provider import (
+    MarketDataFileEvidence,
+    market_data_file_evidence_sha256,
+)
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_sha256,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
+    market_data_storage_authorization_sha256,
 )
 
 T0 = datetime(2026, 12, 1, 12, tzinfo=UTC)
@@ -90,6 +98,35 @@ def test_absent_provider_permission_is_explicitly_not_evaluated():
         "NOT_EVALUATED",
         None,
     )
+    assert _provider_permission_binding(None, None, None) is None
+
+
+@pytest.mark.parametrize("source", ["SYNTHETIC_INDIA_TEST", "SYNTHETIC_US_TEST"])
+def test_permission_binding_identifies_exact_market_review_and_receipts(source):
+    review = _review(source)
+    authorization = review.storage_authorization()
+    evidence = _evidence(source)
+
+    assert _provider_permission_binding(authorization, evidence, review) == {
+        "market": review.market,
+        "provider_rights_review_sha256": provider_rights_review_sha256(review),
+        "storage_authorization_sha256": (
+            market_data_storage_authorization_sha256(authorization)
+        ),
+        "file_evidence_sha256": market_data_file_evidence_sha256(evidence),
+    }
+
+
+def test_permission_binding_rejects_partial_receipts():
+    with pytest.raises(
+        ValueError,
+        match="MARKET_LAB_PROVIDER_PERMISSION_EVIDENCE_INCOMPLETE",
+    ):
+        _provider_permission_binding(
+            _authorization("SYNTHETIC_INDIA_TEST"),
+            _evidence("SYNTHETIC_INDIA_TEST"),
+            None,
+        )
 
 
 @pytest.mark.parametrize("source", ["SYNTHETIC_INDIA_TEST", "SYNTHETIC_US_TEST"])

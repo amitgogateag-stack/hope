@@ -10,6 +10,7 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -111,6 +112,13 @@ def market_data_file_evidence_payload(evidence: MarketDataFileEvidence) -> dict[
         "provider_contract_sha256": evidence.provider_contract_sha256,
         "observed_at": evidence.observed_at.isoformat(),
     }
+
+
+def market_data_file_evidence_sha256(evidence: MarketDataFileEvidence) -> str:
+    """Canonical digest of the evidence receipt, never the provider payload."""
+    payload = market_data_file_evidence_payload(evidence)
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def parse_market_data_file_evidence(payload: object) -> MarketDataFileEvidence:
@@ -235,8 +243,8 @@ class VerifiedCsvMarketDataProvider:
             raise ValueError("FILE_PROVIDER_REQUEST_NOT_IN_PLAN")
 
         payload = bounded_regular_read(self._path, self._evidence.max_bytes)
-        actual = hashlib.sha256(payload).hexdigest()
-        if not hmac.compare_digest(actual, self._evidence.payload_sha256):
+        actual_sha256 = hashlib.sha256(payload).hexdigest()
+        if not hmac.compare_digest(actual_sha256, self._evidence.payload_sha256):
             raise ValueError("FILE_PROVIDER_PAYLOAD_DIGEST_MISMATCH")
         try:
             text = payload.decode("utf-8", errors="strict")
@@ -288,13 +296,13 @@ class VerifiedCsvMarketDataProvider:
             for planned in self._request_plan
             for symbol, event_time in planned.expected_keys
         }
-        actual = {
+        actual_keys = {
             (bar.source, bar.source_symbol, bar.event_time.astimezone(UTC))
             for bar in bars
         }
-        if len(actual) != len(bars):
+        if len(actual_keys) != len(bars):
             raise ValueError("FILE_PROVIDER_RETURNED_DUPLICATE_BAR_KEY")
-        if actual != expected:
+        if actual_keys != expected:
             raise ValueError("FILE_PROVIDER_PLANNED_COVERAGE_MISMATCH")
 
         selected: ProviderMarketDataBatch | None = None
