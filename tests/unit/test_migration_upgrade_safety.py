@@ -1,6 +1,7 @@
 from pathlib import Path
 from contextlib import nullcontext
 import os
+from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 from sqlalchemy import create_engine,text,event
@@ -102,6 +103,25 @@ def test_inventory_refuses_mutable_or_aliased_sources(chain,fault):
         (chain/'002_step.sql').chmod(0o664)
     else:
         os.link(chain/'002_step.sql',chain.parent/'migration-alias.sql')
+    with pytest.raises(MigrationError,match='source permissions unsafe'):
+        migration_inventory(chain)
+
+
+def test_migration_source_owner_policy_accepts_only_root_or_runner(monkeypatch):
+    monkeypatch.setattr(module.os,'geteuid',lambda:1234)
+    assert module._owned_by_trusted_principal(SimpleNamespace(st_uid=0))
+    assert module._owned_by_trusted_principal(SimpleNamespace(st_uid=1234))
+    assert not module._owned_by_trusted_principal(SimpleNamespace(st_uid=1235))
+
+
+@pytest.mark.parametrize('fault',['directory','file'])
+def test_inventory_refuses_foreign_owned_sources(chain,monkeypatch,fault):
+    foreign_inode=(chain if fault=='directory' else chain/'002_step.sql').stat().st_ino
+    trusted=module._owned_by_trusted_principal
+    monkeypatch.setattr(
+        module,'_owned_by_trusted_principal',
+        lambda info: info.st_ino!=foreign_inode and trusted(info),
+    )
     with pytest.raises(MigrationError,match='source permissions unsafe'):
         migration_inventory(chain)
 

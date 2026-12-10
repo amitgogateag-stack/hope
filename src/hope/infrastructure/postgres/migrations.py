@@ -42,6 +42,11 @@ def _writable_by_untrusted_principal(info):
     return bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
 
 
+def _owned_by_trusted_principal(info):
+    """Accept immutable release files owned by root or the current runner."""
+    return info.st_uid in {0, os.geteuid()}
+
+
 def _migration_names(directory_fd):
     """Inspect only the accepted chain plus one lookahead entry."""
     with os.scandir(directory_fd) as entries:
@@ -58,6 +63,7 @@ def _read_pinned_migration(directory_fd, name):
     """Read one stable regular file relative to a pinned migration directory."""
     before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
     if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+            or not _owned_by_trusted_principal(before)
             or _writable_by_untrusted_principal(before)):
         raise MigrationError('migration source permissions unsafe')
     if before.st_size > 1024 * 1024:
@@ -98,7 +104,8 @@ def migration_inventory(directory: str | Path) -> tuple[Migration, ...]:
     if not PINNED_DIRECTORY_SUPPORTED:
         raise MigrationError('pinned migration directory unsupported')
     directory_info = directory.lstat()
-    if _writable_by_untrusted_principal(directory_info):
+    if (not _owned_by_trusted_principal(directory_info)
+            or _writable_by_untrusted_principal(directory_info)):
         raise MigrationError('migration source permissions unsafe')
     directory_identity = _identity(directory_info)
     descriptor = os.open(
