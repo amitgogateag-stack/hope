@@ -155,7 +155,15 @@ function New-ResearchEvidence {
             foreach ($marker in @('a', 'b')) {
                 $studyIdentity = $marker * 64
                 $study = Json-Text ([ordered]@{
-                    folds = @()
+                    folds = @([ordered]@{
+                        bars_sha256 = 'c' * 64
+                        decisions = @()
+                        end = '2026-12-01T01:00:00+00:00'
+                        fills = @()
+                        measurements = [ordered]@{}
+                        start = '2026-12-01T00:00:00+00:00'
+                        trace = @()
+                    })
                     hypothesis = $expectedHypothesis
                     market = $market
                     minimum_completed_trades = 1
@@ -436,6 +444,21 @@ $missingStudyBound.sha256 = Get-Sha256Hex (
 )
 Set-PublicationEvidence $missingStudy $missingStudyEvidence
 Assert-Rejected 'missing embedded ranking study' $missingStudy `
+    'Dashboard ranking evidence mismatch.'
+
+$emptyFolds = New-Publication
+$emptyFoldsEvidence = $emptyFolds.evidence | ConvertFrom-Json
+$emptyFoldsBound = $emptyFoldsEvidence.ranking_evidence.USA.BULL_TREND
+$emptyFoldsReceipt = $emptyFoldsBound.receipt | ConvertFrom-Json
+$emptyFoldsStudy = $emptyFoldsReceipt.studies[0] | ConvertFrom-Json
+$emptyFoldsStudy.folds = @()
+$emptyFoldsReceipt.studies[0] = Json-Text $emptyFoldsStudy
+$emptyFoldsBound.receipt = Json-Text $emptyFoldsReceipt
+$emptyFoldsBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($emptyFoldsBound.receipt)
+)
+Set-PublicationEvidence $emptyFolds $emptyFoldsEvidence
+Assert-Rejected 'insufficient ranking folds' $emptyFolds `
     'Dashboard ranking evidence mismatch.'
 
 $detachedCandidate = New-Publication
