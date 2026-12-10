@@ -11,9 +11,7 @@ from hope.application.market_data.lab_compatibility import (
     inspect_market_lab_compatibility,
 )
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
-from hope.infrastructure.market_data.storage_authorization import (
-    MarketDataStorageAuthorization,
-)
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.postgres.migrations import apply_migrations
 
 
@@ -98,17 +96,41 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
             provider_contract_sha256="b" * 64,
             observed_at=evaluated_at - timedelta(minutes=1),
         )
-        authorization = MarketDataStorageAuthorization(
+        rights = (
+            "MARKET_DATA_ACCESS",
+            "RESEARCH_STORAGE",
+            "PRIVATE_DASHBOARD_DISPLAY",
+            "DERIVED_ANALYTICS",
+            "BACKTESTING",
+            "PAPER_SIMULATION",
+            "BACKUP_RETENTION",
+            "EXCHANGE_LICENSING",
+        )
+        review = ProviderRightsReview(
             source=source,
+            market="USA",
+            provider_account_sha256="c" * 64,
             provider_contract_sha256="b" * 64,
-            decision_receipt_sha256="c" * 64,
-            permission_state="GRANTED",
-            usage_scope="RESEARCH_STORAGE",
+            decision_receipt_sha256="d" * 64,
+            rights=tuple(
+                (
+                    right,
+                    "GRANTED"
+                    if right
+                    in {
+                        "MARKET_DATA_ACCESS",
+                        "RESEARCH_STORAGE",
+                        "EXCHANGE_LICENSING",
+                    }
+                    else "DENIED",
+                )
+                for right in rights
+            ),
             valid_from=evaluated_at - timedelta(days=1),
             valid_until=evaluated_at + timedelta(days=2),
             retain_until=evaluated_at + timedelta(days=1),
-            display_permitted=False,
         )
+        authorization = review.storage_authorization()
         with connection.begin():
             authorized = inspect_market_lab_compatibility(
                 connection,
@@ -116,6 +138,7 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 migrations_dir=migrations_dir,
                 storage_authorization=authorization,
                 provider_evidence=evidence,
+                provider_rights_review=review,
             )
         assert authorized["schema_ready"] is True
         assert authorized["provider_permission_evaluated"] is True
@@ -124,17 +147,18 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
         assert authorized["ingestion_ready"] is True
         assert authorized["provider_payload_read"] is False
 
-        expired = MarketDataStorageAuthorization(
+        expired_review = ProviderRightsReview(
             source=source,
+            market="USA",
+            provider_account_sha256="c" * 64,
             provider_contract_sha256="b" * 64,
             decision_receipt_sha256="d" * 64,
-            permission_state="GRANTED",
-            usage_scope="RESEARCH_STORAGE",
+            rights=review.rights,
             valid_from=evaluated_at - timedelta(days=2),
             valid_until=evaluated_at - timedelta(microseconds=1),
             retain_until=evaluated_at - timedelta(microseconds=1),
-            display_permitted=False,
         )
+        expired = expired_review.storage_authorization()
         with connection.begin():
             expired_report = inspect_market_lab_compatibility(
                 connection,
@@ -142,6 +166,7 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
                 migrations_dir=migrations_dir,
                 storage_authorization=expired,
                 provider_evidence=evidence,
+                provider_rights_review=expired_review,
             )
         assert expired_report["schema_ready"] is True
         assert expired_report["provider_permission_state"] == "DENIED"

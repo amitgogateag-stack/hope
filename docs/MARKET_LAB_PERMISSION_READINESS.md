@@ -4,26 +4,29 @@ The read-only compatibility probe distinguishes canonical schema readiness from
 permission to ingest. An exact migration history and all canonical columns set
 `schema_ready=true`; they do not set `ingestion_ready=true` by themselves.
 
-The `hope.market-lab-compatibility.v2` report keeps ingestion fail closed unless
-the caller supplies all three metadata inputs:
+The `hope.market-lab-compatibility.v6` report keeps ingestion fail closed unless
+the caller supplies all four permission inputs:
 
-- the reviewed `MarketDataStorageAuthorization` receipt;
+- the complete market-specific `ProviderRightsReview`;
+- the exact `MarketDataStorageAuthorization` compiled from that review;
 - matching `MarketDataFileEvidence` containing the provider contract and payload
   digests, source and acquisition time; and
-- an aware evaluation time inside both the authorization and retention windows.
+- the trusted database evaluation time inside both the authorization and
+  retention windows.
 
 The probe evaluates those objects without opening or reading the provider
 payload. Missing metadata reports `NOT_EVALUATED`. A denied, revoked, expired,
-future, source-mismatched or contract-mismatched receipt reports `DENIED` and
-keeps ingestion unavailable. Partial permission inputs are rejected rather than
-silently treated as a schema-only success.
+future, source-mismatched, contract-mismatched, or rights-review-mismatched
+receipt reports `DENIED` and keeps ingestion unavailable. Partial permission
+inputs are rejected rather than silently treated as a schema-only success.
 
 `ingestion_ready=true` therefore means only that the inspected isolated database
-has the canonical schema and that the supplied storage permission metadata is
-current for the supplied evidence. It does not establish display permission,
-provider authenticity, strategy qualification, independent release admission,
-PAPER authority or LIVE authority. The later manifest, transactional ingestion,
-PIT-read and dashboard-display gates remain independently mandatory.
+has the canonical schema and that the supplied storage permission is current
+for the supplied evidence and exactly bound to the supplied rights review. It
+does not establish display permission, provider authenticity, strategy
+qualification, independent release admission, PAPER authority or LIVE
+authority. The later manifest, transactional ingestion, PIT-read and
+dashboard-display gates remain independently mandatory.
 
 The transactional importer carries the complete market-specific
 `ProviderRightsReview` into the immutable coverage manifest alongside the

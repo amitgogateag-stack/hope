@@ -10,6 +10,10 @@ from sqlalchemy import Connection, text
 
 from hope.application.market_data.lab_import import validate_lab_database_name
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    validate_provider_rights_storage_authorization,
+)
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
@@ -208,13 +212,15 @@ _EXPLORATORY_TABLES = frozenset({"source_batches", "daily_bars"})
 def _evaluate_provider_permission(
     storage_authorization: MarketDataStorageAuthorization | None,
     provider_evidence: MarketDataFileEvidence | None,
+    provider_rights_review: ProviderRightsReview | None,
     *,
     evaluated_at: datetime | None,
 ) -> tuple[bool, bool, str, str | None]:
-    """Evaluate permission metadata without opening or reading provider payloads."""
+    """Evaluate exact reviewed permission without reading provider payloads."""
     supplied = (
         storage_authorization is not None,
         provider_evidence is not None,
+        provider_rights_review is not None,
         evaluated_at is not None,
     )
     if not any(supplied):
@@ -223,8 +229,13 @@ def _evaluate_provider_permission(
         raise ValueError("MARKET_LAB_PROVIDER_PERMISSION_EVIDENCE_INCOMPLETE")
     assert storage_authorization is not None
     assert provider_evidence is not None
+    assert provider_rights_review is not None
     assert evaluated_at is not None
     try:
+        validate_provider_rights_storage_authorization(
+            provider_rights_review,
+            storage_authorization,
+        )
         storage_authorization.authorize(
             provider_evidence,
             evaluated_at=evaluated_at,
@@ -316,6 +327,7 @@ def inspect_market_lab_compatibility(
     migrations_dir: str | Path,
     storage_authorization: MarketDataStorageAuthorization | None = None,
     provider_evidence: MarketDataFileEvidence | None = None,
+    provider_rights_review: ProviderRightsReview | None = None,
 ) -> dict[str, object]:
     """Inspect canonical ingestion prerequisites without reading payload rows.
 
@@ -323,7 +335,8 @@ def inspect_market_lab_compatibility(
     required columns, complete migration filenames and every migration checksum
     must match. Exploratory tables are reported but never treated as canonical.
     Schema compatibility is not ingestion readiness; current provider permission
-    metadata is independently required without reading provider payload bytes.
+    metadata and its exact market-specific rights review are independently
+    required without reading provider payload bytes.
     Permission is evaluated at the PostgreSQL time observed by this read-only
     transaction; callers cannot inject an older authorization instant.
     """
@@ -447,9 +460,14 @@ def inspect_market_lab_compatibility(
     ) = _evaluate_provider_permission(
         storage_authorization,
         provider_evidence,
+        provider_rights_review,
         evaluated_at=(
             generated_at.astimezone(UTC)
-            if storage_authorization is not None or provider_evidence is not None
+            if (
+                storage_authorization is not None
+                or provider_evidence is not None
+                or provider_rights_review is not None
+            )
             else None
         ),
     )
@@ -475,7 +493,7 @@ def inspect_market_lab_compatibility(
         reasons.append("PROVIDER_PERMISSION_NOT_GRANTED")
 
     return {
-        "schema": "hope.market-lab-compatibility.v5",
+        "schema": "hope.market-lab-compatibility.v6",
         "generated_at": generated_at.astimezone(UTC).isoformat(),
         "database_name": actual_database_name,
         "database_principal": database_principal,
