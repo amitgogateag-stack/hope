@@ -160,7 +160,24 @@ function New-ResearchEvidence {
                         decisions = @()
                         end = '2026-12-01T01:00:00+00:00'
                         fills = @()
-                        measurements = [ordered]@{}
+                        measurements = [ordered]@{
+                            commissions = '0'
+                            completed_trades = '2'
+                            decisions = '2'
+                            drawdown = '0.10'
+                            executed_slippage = '0'
+                            fills = '2'
+                            gross_pnl = '0'
+                            gross_profit_factor = $null
+                            matched_trade_lots = '2'
+                            missing_regime_decisions = '0'
+                            net_pnl = '0'
+                            net_profit_factor = $null
+                            open_quantity = '0'
+                            peak_gross_exposure = '0'
+                            pending_orders = '0'
+                            return_over_cash = $(if ($marker -eq 'a') { '0.08' } else { '0.04' })
+                        }
                         start = '2026-12-01T00:00:00+00:00'
                         trace = @()
                     })
@@ -183,7 +200,7 @@ function New-ResearchEvidence {
                     rank = $candidates.Count + 1
                     strategy_family = $expectedFamily
                     study_sha256 = $studyIdentity
-                    total_return = $(if ($marker -eq 'a') { '0.20' } else { '0.10' })
+                    total_return = $(if ($marker -eq 'a') { '0.08' } else { '0.04' })
                     worst_fold_return = $(if ($marker -eq 'a') { '0.08' } else { '0.04' })
                 }
             }
@@ -459,6 +476,29 @@ $emptyFoldsBound.sha256 = Get-Sha256Hex (
 )
 Set-PublicationEvidence $emptyFolds $emptyFoldsEvidence
 Assert-Rejected 'insufficient ranking folds' $emptyFolds `
+    'Dashboard ranking evidence mismatch.'
+
+$detachedMetrics = New-Publication
+$detachedMetricsEvidence = $detachedMetrics.evidence | ConvertFrom-Json
+$detachedMetricsBound = $detachedMetricsEvidence.ranking_evidence.USA.RECOVERY
+$detachedMetricsReceipt = $detachedMetricsBound.receipt | ConvertFrom-Json
+$detachedMetricsStudy = $detachedMetricsReceipt.studies[0] | ConvertFrom-Json
+$detachedMetricsStudy.folds[0].measurements.return_over_cash = '99'
+$detachedMetricsReceipt.studies[0] = Json-Text $detachedMetricsStudy
+$detachedMetricsResult = $detachedMetricsReceipt.result | ConvertFrom-Json
+$detachedMetricsResult.candidates[0].evidence_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedMetricsReceipt.studies[0])
+)
+$detachedMetricsReceipt.result = Json-Text $detachedMetricsResult
+$detachedMetricsReceipt.result_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedMetricsReceipt.result)
+)
+$detachedMetricsBound.receipt = Json-Text $detachedMetricsReceipt
+$detachedMetricsBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedMetricsBound.receipt)
+)
+Set-PublicationEvidence $detachedMetrics $detachedMetricsEvidence
+Assert-Rejected 'detached ranking metrics' $detachedMetrics `
     'Dashboard ranking evidence mismatch.'
 
 $detachedCandidate = New-Publication

@@ -144,6 +144,36 @@ function Convert-JsonObject([string] $Raw, [string] $Message) {
     return $value
 }
 
+function Convert-RankingDecimal($Value, [string] $Message) {
+    if ($Value -isnot [string] -or $Value.Length -gt 256) {
+        throw $Message
+    }
+    $parsed = [decimal]::Zero
+    if (-not [decimal]::TryParse(
+            $Value,
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$parsed
+        )) {
+        throw $Message
+    }
+    return $parsed
+}
+
+function Compare-RankingOrder($Left, $Right) {
+    foreach ($comparison in @(
+            [decimal]::Compare($Right.Worst, $Left.Worst),
+            [decimal]::Compare($Right.Total, $Left.Total),
+            [decimal]::Compare($Left.Drawdown, $Right.Drawdown),
+            [decimal]::Compare($Right.Completed, $Left.Completed)
+        )) {
+        if ($comparison -ne 0) {
+            return $comparison
+        }
+    }
+    return [string]::CompareOrdinal($Left.Identity, $Right.Identity)
+}
+
 function Confirm-BoundJson(
     $Bound,
     [string] $ContentField,
@@ -338,6 +368,8 @@ function Confirm-DashboardResearchEvidence(
                 RECOVERY = 'CROSS_SECTIONAL_MOMENTUM'
             }[$regimeName]
             $publishedStudies = @{}
+            $studyFacts = @{}
+            $commonWindows = $null
             foreach ($studyText in $publishedStudyTexts) {
                 if ($studyText -isnot [string] -or
                     $utf8.GetByteCount($studyText) -gt 65536) {
@@ -371,6 +403,11 @@ function Confirm-DashboardResearchEvidence(
                     throw 'Dashboard ranking evidence mismatch.'
                 }
                 $priorFoldEnd = [DateTimeOffset]::MinValue
+                $completedTrades = [decimal]::Zero
+                $totalReturn = [decimal]::Zero
+                $worstFoldReturn = $null
+                $maximumDrawdown = $null
+                $studyWindows = @()
                 foreach ($fold in $folds) {
                     Confirm-ExactFields $fold @(
                         'bars_sha256', 'decisions', 'end', 'fills',
@@ -390,10 +427,66 @@ function Confirm-DashboardResearchEvidence(
                         throw 'Dashboard ranking evidence mismatch.'
                     }
                     $priorFoldEnd = $foldEnd
+                    $studyWindows += "$($foldStart.UtcTicks):$($foldEnd.UtcTicks)"
+                    Confirm-ExactFields $fold.measurements @(
+                        'commissions', 'completed_trades', 'decisions', 'drawdown',
+                        'executed_slippage', 'fills', 'gross_pnl',
+                        'gross_profit_factor', 'matched_trade_lots',
+                        'missing_regime_decisions', 'net_pnl', 'net_profit_factor',
+                        'open_quantity', 'peak_gross_exposure', 'pending_orders',
+                        'return_over_cash'
+                    ) 'Dashboard ranking evidence mismatch.'
+                    $tradeCount = Convert-RankingDecimal $fold.measurements.completed_trades `
+                        'Dashboard ranking evidence mismatch.'
+                    $pendingOrders = Convert-RankingDecimal $fold.measurements.pending_orders `
+                        'Dashboard ranking evidence mismatch.'
+                    $openQuantity = Convert-RankingDecimal $fold.measurements.open_quantity `
+                        'Dashboard ranking evidence mismatch.'
+                    $missingDecisions = Convert-RankingDecimal `
+                        $fold.measurements.missing_regime_decisions `
+                        'Dashboard ranking evidence mismatch.'
+                    $matchedLots = Convert-RankingDecimal $fold.measurements.matched_trade_lots `
+                        'Dashboard ranking evidence mismatch.'
+                    $foldReturn = Convert-RankingDecimal $fold.measurements.return_over_cash `
+                        'Dashboard ranking evidence mismatch.'
+                    $drawdown = Convert-RankingDecimal $fold.measurements.drawdown `
+                        'Dashboard ranking evidence mismatch.'
+                    if ([decimal]::Truncate($tradeCount) -ne $tradeCount -or
+                        $tradeCount -lt 0 -or $pendingOrders -ne 0 -or
+                        $openQuantity -ne 0 -or $missingDecisions -ne 0 -or
+                        $matchedLots -ne $tradeCount -or
+                        $drawdown -lt 0 -or $drawdown -gt 1) {
+                        throw 'Dashboard ranking evidence mismatch.'
+                    }
+                    $completedTrades += $tradeCount
+                    $totalReturn += $foldReturn
+                    if ($null -eq $worstFoldReturn -or $foldReturn -lt $worstFoldReturn) {
+                        $worstFoldReturn = $foldReturn
+                    }
+                    if ($null -eq $maximumDrawdown -or $drawdown -gt $maximumDrawdown) {
+                        $maximumDrawdown = $drawdown
+                    }
+                }
+                $windowIdentity = $studyWindows -join "`n"
+                if ($null -eq $commonWindows) {
+                    $commonWindows = $windowIdentity
+                }
+                elseif ($commonWindows -cne $windowIdentity) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                if ($completedTrades -lt $study.minimum_completed_trades -or
+                    $completedTrades -lt $policy.minimum_completed_trades) {
+                    throw 'Dashboard ranking evidence mismatch.'
                 }
                 $publishedStudies[$study.study_sha256] = Get-Sha256Hex (
                     $utf8.GetBytes($studyText)
                 )
+                $studyFacts[$study.study_sha256] = [pscustomobject]@{
+                    Completed = $completedTrades
+                    Drawdown = $maximumDrawdown
+                    Total = $totalReturn
+                    Worst = $worstFoldReturn
+                }
             }
             $publishedIdentities = @($publishedStudies.Keys | Sort-Object)
             if (($publishedIdentities -join "`n") -cne ($sortedExpected -join "`n")) {
@@ -401,6 +494,8 @@ function Confirm-DashboardResearchEvidence(
             }
 
             $candidateIdentities = @()
+            $candidateEvidenceDigests = @()
+            $priorCandidate = $null
             for ($index = 0; $index -lt $candidates.Count; $index++) {
                 $candidate = $candidates[$index]
                 Confirm-ExactFields $candidate @(
@@ -423,10 +518,37 @@ function Confirm-DashboardResearchEvidence(
                     -not $publishedStudies.ContainsKey($candidate.study_sha256) -or
                     $publishedStudies[$candidate.study_sha256] -cne `
                         $candidate.evidence_sha256 -or
-                    $candidateIdentities -ccontains $candidate.study_sha256) {
+                    $candidateIdentities -ccontains $candidate.study_sha256 -or
+                    $candidateEvidenceDigests -ccontains $candidate.evidence_sha256) {
                     throw 'Dashboard ranking evidence mismatch.'
                 }
+                $candidateWorst = Convert-RankingDecimal $candidate.worst_fold_return `
+                    'Dashboard ranking evidence mismatch.'
+                $candidateTotal = Convert-RankingDecimal $candidate.total_return `
+                    'Dashboard ranking evidence mismatch.'
+                $candidateDrawdown = Convert-RankingDecimal $candidate.maximum_drawdown `
+                    'Dashboard ranking evidence mismatch.'
+                $facts = $studyFacts[$candidate.study_sha256]
+                if ($candidate.completed_trades -ne $facts.Completed -or
+                    $candidateWorst -ne $facts.Worst -or
+                    $candidateTotal -ne $facts.Total -or
+                    $candidateDrawdown -ne $facts.Drawdown) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                $ordering = [pscustomobject]@{
+                    Completed = [decimal]$candidate.completed_trades
+                    Drawdown = $candidateDrawdown
+                    Identity = $candidate.study_sha256
+                    Total = $candidateTotal
+                    Worst = $candidateWorst
+                }
+                if ($null -ne $priorCandidate -and
+                    (Compare-RankingOrder $priorCandidate $ordering) -gt 0) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                $priorCandidate = $ordering
                 $candidateIdentities += $candidate.study_sha256
+                $candidateEvidenceDigests += $candidate.evidence_sha256
             }
             $sortedCandidates = @($candidateIdentities | Sort-Object)
             if (($sortedCandidates -join "`n") -cne ($sortedExpected -join "`n")) {

@@ -7,6 +7,26 @@ const SyntheticPreview = (() => {
   const stamp = s => {require(typeof s==='string' && /(?:Z|[+-]\d\d:\d\d)$/.test(s) && Number.isFinite(Date.parse(s)), 'INVALID_TIMESTAMP');return Date.parse(s);};
   const digest = (s,reason) => {require(typeof s==='string' && /^[0-9a-f]{64}$/.test(s),reason);return s;};
   const number = (s,reason) => {require(typeof s==='string' && /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(s) && Number.isFinite(Number(s)),reason);return Number(s);};
+  const decimal = (s,reason) => {
+    const match=typeof s==='string'&&/^(-?)(\d+)(?:\.(\d*))?(?:[Ee]([+-]?\d+))?$/.exec(s);
+    require(match!==null,reason);
+    const exponent=Number(match[4]||0),fraction=match[3]||'',digits=match[2]+fraction;
+    require(Number.isSafeInteger(exponent)&&Math.abs(exponent)<=128&&digits.length<=256,reason);
+    let coefficient=BigInt((match[1]||'')+digits),scale=fraction.length-exponent;
+    if(scale<0){coefficient*=10n**BigInt(-scale);scale=0;}
+    while(scale>0&&coefficient%10n===0n){coefficient/=10n;scale--;}
+    return {coefficient,scale};
+  };
+  const decimalCompare = (left,right) => {
+    const scale=Math.max(left.scale,right.scale);
+    const l=left.coefficient*10n**BigInt(scale-left.scale),r=right.coefficient*10n**BigInt(scale-right.scale);
+    return l<r?-1:(l>r?1:0);
+  };
+  const decimalAdd = (left,right) => {
+    const scale=Math.max(left.scale,right.scale);
+    return decimalNormal({coefficient:left.coefficient*10n**BigInt(scale-left.scale)+right.coefficient*10n**BigInt(scale-right.scale),scale});
+  };
+  const decimalNormal = value => {while(value.scale>0&&value.coefficient%10n===0n){value.coefficient/=10n;value.scale--;}return value;};
   const stable = value => Array.isArray(value)?value.map(stable):(value && typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value);
   const equal = (left,right) => JSON.stringify(stable(left))===JSON.stringify(stable(right));
   const keys = (value,expected,reason) => require(value && typeof value==='object' && !Array.isArray(value) && equal(Object.keys(value).sort(),expected),reason);
@@ -137,6 +157,7 @@ const SyntheticPreview = (() => {
     const markets=['INDIA','USA'],regimes=['BULL_TREND','BEAR_TREND','SIDEWAYS','RECOVERY'];
     const hypotheses={BULL_TREND:['BREAKOUT','TIME_SERIES_TREND'],BEAR_TREND:['DEFENSIVE_RELATIVE_STRENGTH','LOW_VOLATILITY_DEFENSIVE'],
       SIDEWAYS:['RSI2_REVERSAL','SHORT_TERM_REVERSAL'],RECOVERY:['RELATIVE_STRENGTH_RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
+    const measurementFields=['commissions','completed_trades','decisions','drawdown','executed_slippage','fills','gross_pnl','gross_profit_factor','matched_trade_lots','missing_regime_decisions','net_pnl','net_profit_factor','open_quantity','peak_gross_exposure','pending_orders','return_over_cash'];
     keys(evidence,markets,'RANKING_MARKETS_INVALID');
     const results=[];
     for(const market of markets){
@@ -163,10 +184,14 @@ const SyntheticPreview = (() => {
           policy.currency===currency&&result.currency===currency&&result.research_only===true&&
           result.policy_sha256===receipt.policy_sha256&&Number.isSafeInteger(policy.minimum_folds)&&policy.minimum_folds>0&&
           Number.isSafeInteger(policy.minimum_completed_trades)&&policy.minimum_completed_trades>0,'RANKING_SCOPE_INVALID');
-        require(Array.isArray(policy.expected_study_sha256s)&&Array.isArray(result.candidates)&&
+        require(Array.isArray(policy.expected_study_sha256s)&&policy.expected_study_sha256s.length>=2&&
+          equal(policy.expected_study_sha256s,[...policy.expected_study_sha256s].sort())&&
+          new Set(policy.expected_study_sha256s).size===policy.expected_study_sha256s.length&&
+          policy.expected_study_sha256s.every(value=>digest(value,'RANKING_POLICY_INVALID'))&&Array.isArray(result.candidates)&&
           receipt.studies.length===result.candidates.length&&result.candidates.length===policy.expected_study_sha256s.length&&
           result.candidates.length>0,'RANKING_INVENTORY_INVALID');
         const publishedStudies=new Map();
+        let commonWindows;
         for(const text of receipt.studies){
           require(typeof text==='string'&&JSON.stringify(stable(JSON.parse(text)))===text,'RANKING_STUDY_INVALID');
           const study=JSON.parse(text);
@@ -177,7 +202,8 @@ const SyntheticPreview = (() => {
             Number.isSafeInteger(study.minimum_completed_trades)&&study.minimum_completed_trades>0&&Array.isArray(study.folds)&&
             study.folds.length>=policy.minimum_folds&&digest(study.study_sha256,'RANKING_STUDY_DIGEST_INVALID')&&
             !publishedStudies.has(study.study_sha256),'RANKING_STUDY_INVALID');
-          let priorEnd=-Infinity;
+          let priorEnd=-Infinity,completed=0n,total={coefficient:0n,scale:0},worst,maximumDrawdown;
+          const windows=[];
           for(const fold of study.folds){
             keys(fold,['bars_sha256','decisions','end','fills','measurements','start','trace'],'RANKING_FOLD_INVALID');
             const start=stamp(fold.start),end=stamp(fold.end);
@@ -185,21 +211,41 @@ const SyntheticPreview = (() => {
               Array.isArray(fold.trace)&&Array.isArray(fold.fills)&&Array.isArray(fold.decisions)&&
               fold.measurements&&typeof fold.measurements==='object'&&!Array.isArray(fold.measurements),'RANKING_FOLD_INVALID');
             priorEnd=end;
+            windows.push([start,end]);
+            keys(fold.measurements,measurementFields,'RANKING_FOLD_INVALID');
+            const trades=decimal(fold.measurements.completed_trades,'RANKING_METRIC_INVALID'),pending=decimal(fold.measurements.pending_orders,'RANKING_METRIC_INVALID'),
+              open=decimal(fold.measurements.open_quantity,'RANKING_METRIC_INVALID'),missing=decimal(fold.measurements.missing_regime_decisions,'RANKING_METRIC_INVALID'),
+              matched=decimal(fold.measurements.matched_trade_lots,'RANKING_METRIC_INVALID'),returns=decimal(fold.measurements.return_over_cash,'RANKING_METRIC_INVALID'),
+              drawdown=decimal(fold.measurements.drawdown,'RANKING_METRIC_INVALID');
+            require(trades.scale===0&&trades.coefficient>=0n&&decimalCompare(pending,{coefficient:0n,scale:0})===0&&
+              decimalCompare(open,{coefficient:0n,scale:0})===0&&decimalCompare(missing,{coefficient:0n,scale:0})===0&&
+              decimalCompare(matched,trades)===0&&decimalCompare(drawdown,{coefficient:0n,scale:0})>=0&&
+              decimalCompare(drawdown,{coefficient:1n,scale:0})<=0,'RANKING_STUDY_UNSETTLED');
+            completed+=trades.coefficient;total=decimalAdd(total,returns);
+            if(worst===undefined||decimalCompare(returns,worst)<0)worst=returns;
+            if(maximumDrawdown===undefined||decimalCompare(drawdown,maximumDrawdown)>0)maximumDrawdown=drawdown;
           }
-          publishedStudies.set(study.study_sha256,await hash(bytes(text)));
+          require(commonWindows===undefined||equal(commonWindows,windows),'RANKING_WINDOW_INVALID');
+          commonWindows??=windows;
+          require(completed<=BigInt(Number.MAX_SAFE_INTEGER)&&completed>=BigInt(study.minimum_completed_trades)&&
+            completed>=BigInt(policy.minimum_completed_trades),'RANKING_SAMPLE_INVALID');
+          publishedStudies.set(study.study_sha256,{evidence:await hash(bytes(text)),completed:Number(completed),worst,total,maximumDrawdown});
         }
         const order=[];
+        const evidenceDigests=new Set();
         result.candidates.forEach((row,index)=>{
           keys(row,['completed_trades','evidence_sha256','hypothesis','maximum_drawdown','rank','strategy_family','study_sha256','total_return','worst_fold_return'],'RANKING_CANDIDATE_INVALID');
-          const expected=hypotheses[regime],worst=number(row.worst_fold_return,'RANKING_METRIC_INVALID'),total=number(row.total_return,'RANKING_METRIC_INVALID'),drawdown=number(row.maximum_drawdown,'RANKING_METRIC_INVALID');
+          const expected=hypotheses[regime],worst=decimal(row.worst_fold_return,'RANKING_METRIC_INVALID'),total=decimal(row.total_return,'RANKING_METRIC_INVALID'),drawdown=decimal(row.maximum_drawdown,'RANKING_METRIC_INVALID'),study=publishedStudies.get(row.study_sha256);
           require(row.rank===index+1&&row.hypothesis===expected[0]&&row.strategy_family===expected[1]&&
             digest(row.study_sha256,'RANKING_CANDIDATE_DIGEST_INVALID')&&digest(row.evidence_sha256,'RANKING_CANDIDATE_DIGEST_INVALID')&&
-            publishedStudies.get(row.study_sha256)===row.evidence_sha256&&Number.isSafeInteger(row.completed_trades)&&
-            row.completed_trades>=policy.minimum_completed_trades&&drawdown>=0&&drawdown<=1,'RANKING_CANDIDATE_INVALID');
-          order.push([worst,total,drawdown,row.completed_trades,row.study_sha256]);
+            study?.evidence===row.evidence_sha256&&!evidenceDigests.has(row.evidence_sha256)&&Number.isSafeInteger(row.completed_trades)&&
+            row.completed_trades>=policy.minimum_completed_trades&&study.completed===row.completed_trades&&decimalCompare(study.worst,worst)===0&&
+            decimalCompare(study.total,total)===0&&decimalCompare(study.maximumDrawdown,drawdown)===0,'RANKING_STUDY_BINDING_INVALID');
+          evidenceDigests.add(row.evidence_sha256);order.push({worst,total,drawdown,completed:row.completed_trades,identity:row.study_sha256});
         });
-        require(equal([...publishedStudies.keys()].sort(),[...policy.expected_study_sha256s].sort())&&
-          equal(order,[...order].sort((a,b)=>(b[0]-a[0])||(b[1]-a[1])||(a[2]-b[2])||(b[3]-a[3])||a[4].localeCompare(b[4]))),'RANKING_ORDER_INVALID');
+        const compare=(a,b)=>-decimalCompare(a.worst,b.worst)||-decimalCompare(a.total,b.total)||decimalCompare(a.drawdown,b.drawdown)||
+          (b.completed-a.completed)||a.identity.localeCompare(b.identity);
+        require(equal([...publishedStudies.keys()],policy.expected_study_sha256s)&&order.every((row,index)=>compare(row,[...order].sort(compare)[index])===0),'RANKING_ORDER_INVALID');
         results.push(result);
       }
     }
