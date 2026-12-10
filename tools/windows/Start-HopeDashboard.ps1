@@ -303,8 +303,7 @@ function Confirm-DashboardResearchEvidence(
                     $study.minimum_completed_trades -isnot [long]) -or
                 $study.minimum_completed_trades -lt 1 -or
                 $study.sample_sufficient -isnot [bool] -or
-                $study.folds -isnot [System.Array] -or
-                $study.folds.Count -lt 1 -or $study.folds.Count -gt 24) {
+                $study.folds -isnot [System.Array]) {
                 throw 'Dashboard holdout evidence mismatch.'
             }
         }

@@ -97,6 +97,16 @@ function New-ResearchEvidence {
         'BREAKOUT', 'DEFENSIVE_RELATIVE_STRENGTH',
         'RELATIVE_STRENGTH_RECOVERY', 'RSI2_REVERSAL'
     )
+    $holdoutScopes = @{
+        BREAKOUT = @('BULL_TREND', 'TIME_SERIES_TREND')
+        DEFENSIVE_RELATIVE_STRENGTH = @(
+            'BEAR_TREND', 'LOW_VOLATILITY_DEFENSIVE'
+        )
+        RELATIVE_STRENGTH_RECOVERY = @(
+            'RECOVERY', 'CROSS_SECTIONAL_MOMENTUM'
+        )
+        RSI2_REVERSAL = @('SIDEWAYS', 'SHORT_TERM_REVERSAL')
+    }
     $regimes = @('BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS')
     foreach ($market in @('INDIA', 'USA')) {
         $regimeReceipt = Json-Text ([ordered]@{
@@ -115,15 +125,16 @@ function New-ResearchEvidence {
 
         $marketHoldouts = [ordered]@{}
         foreach ($hypothesis in $hypotheses) {
+            $holdoutScope = $holdoutScopes[$hypothesis]
             $study = Json-Text ([ordered]@{
                 folds = @()
                 hypothesis = $hypothesis
                 market = $market
                 minimum_completed_trades = 2
-                regime = 'SIDEWAYS'
+                regime = $holdoutScope[0]
                 sample_sufficient = $false
                 schema = 'hope.research.synthetic-hypothesis-evidence.v1'
-                strategy_family = 'SYNTHETIC_TEST'
+                strategy_family = $holdoutScope[1]
                 study_sha256 = 'c' * 64
             })
             $marketHoldouts[$hypothesis] = [ordered]@{
