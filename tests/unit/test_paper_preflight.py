@@ -218,7 +218,23 @@ def test_migration_inventory_stops_after_bounded_lookahead(tmp_path,monkeypatch)
     monkeypatch.setattr(p.runtime,'_trusted',
                         lambda path,**kw:p.runtime._identity(Path(path).stat()))
     with pytest.raises(RuntimeError):p.inventory(directory)
-    assert len(pulled)==p.LIMIT+1
+    assert len(pulled)==p.LIMIT
+
+
+@pytest.mark.parametrize('payload',[b'',b' \r\n\t'])
+def test_migration_inventory_rejects_empty_sql_like_transactional_runner(tmp_path,monkeypatch,payload):
+    monkeypatch.setattr(p.runtime,'OWNER',os.geteuid())
+    directory=tmp_path/'migrations';directory.mkdir()
+    (directory/'001_first.sql').write_bytes(payload)
+    with pytest.raises(RuntimeError):p.inventory(directory)
+
+
+def test_migration_record_limit_matches_transactional_runner(records):
+    directory,rows,settings,connection,queries=records
+    rows[:]=[(f'{index:03d}_step.sql','a'*64) for index in range(1,p.LIMIT+1)]
+    result=p.migration_compatibility(connection,directory)
+    assert result['state']=='BLOCKED'
+    assert any(query.endswith('LIMIT 1000') for query in queries)
 
 
 @pytest.mark.skipif(os.name!='posix',reason='Native POSIX directory descriptor')

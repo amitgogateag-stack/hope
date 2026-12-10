@@ -17,6 +17,9 @@ from hope.api import paper_controller as controller
 from hope.api import runtime_integrity as runtime
 from hope.api.operations_deployment import _activation_guard, inspect_release
 
+# The transactional runner accepts at most 999 migrations.  The next entry is
+# observed only as a bounded lookahead proving that the reviewed chain is not
+# truncated.
 LIMIT = 1000
 STAGES = ('source', 'host', 'migrations', 'image', 'deployment', 'controller')
 
@@ -30,10 +33,10 @@ def _migration_names(directory_fd, deadline):
     """Read at most the accepted migration inventory plus one lookahead."""
     with os.scandir(directory_fd) as entries:
         names = []
-        for entry in islice(entries, LIMIT + 1):
+        for entry in islice(entries, LIMIT):
             require(time.monotonic() <= deadline)
             names.append(entry.name)
-    require(0 < len(names) <= LIMIT)
+    require(0 < len(names) < LIMIT)
     return sorted(names)
 
 
@@ -90,6 +93,7 @@ def inventory(directory):
             total += len(payload)
             require(total <= 16*1024*1024)
             normalized = payload.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+            require(normalized.strip())
             result[name] = hashlib.sha256(normalized.encode('utf-8')).hexdigest()
             identities.append((name, identity))
         require(_migration_names(descriptor, deadline) == names
@@ -132,9 +136,9 @@ def migration_compatibility(connection, directory, *, schema='public'):
         qualified = schema+'.hope_schema_migrations'
         require(connection.execute(text('SELECT to_regclass(:table)'), {'table':qualified}).scalar_one() is not None)
         # schema passed the strict identifier grammar; no user SQL is accepted.
-        query = text(f'SELECT version, checksum FROM "{schema}".hope_schema_migrations ORDER BY version LIMIT 1001')
+        query = text(f'SELECT version, checksum FROM "{schema}".hope_schema_migrations ORDER BY version LIMIT 1000')
         rows = [tuple(row) for row in connection.execute(query)]
-        require(len(rows) <= LIMIT)
+        require(len(rows) < LIMIT)
         applied = {}
         for version, checksum in rows:
             require(isinstance(version, str) and len(version) <= 200 and version not in applied
