@@ -463,6 +463,22 @@ Set-PublicationEvidence $missingStudy $missingStudyEvidence
 Assert-Rejected 'missing embedded ranking study' $missingStudy `
     'Dashboard ranking evidence mismatch.'
 
+$reorderedStudies = New-Publication
+$reorderedStudiesEvidence = $reorderedStudies.evidence | ConvertFrom-Json
+$reorderedStudiesBound = $reorderedStudiesEvidence.ranking_evidence.INDIA.RECOVERY
+$reorderedStudiesReceipt = $reorderedStudiesBound.receipt | ConvertFrom-Json
+$reorderedStudiesReceipt.studies = @(
+    $reorderedStudiesReceipt.studies[1],
+    $reorderedStudiesReceipt.studies[0]
+)
+$reorderedStudiesBound.receipt = Json-Text $reorderedStudiesReceipt
+$reorderedStudiesBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($reorderedStudiesBound.receipt)
+)
+Set-PublicationEvidence $reorderedStudies $reorderedStudiesEvidence
+Assert-Rejected 'reordered embedded ranking studies' $reorderedStudies `
+    'Dashboard ranking evidence mismatch.'
+
 $emptyFolds = New-Publication
 $emptyFoldsEvidence = $emptyFolds.evidence | ConvertFrom-Json
 $emptyFoldsBound = $emptyFoldsEvidence.ranking_evidence.USA.BULL_TREND
