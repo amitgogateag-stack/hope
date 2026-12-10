@@ -95,6 +95,9 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Dashboard receipt set mismatch" in value
     assert "Confirm-DashboardResearchEvidence" in value
     assert "Dashboard evidence authority mismatch" in value
+    assert "$hypothesisScopes[$hypothesis]" in value
+    assert "$study.regime -cne $expectedScope[0]" in value
+    assert "$study.strategy_family -cne $expectedScope[1]" in value
     assert "Dashboard ranking regime set mismatch" in value
     assert "$result.policy_sha256 -cne $ranking.policy_sha256" in value
     assert "$expectedStudySha256s.Count -lt 2" in value
@@ -159,6 +162,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "unbound metrics",
         "incomplete receipt set",
         "missing bull ranking",
+        "crossed holdout scope",
         "tampered sideways ranking",
         "detached ranking policy",
         "empty ranking inventory",

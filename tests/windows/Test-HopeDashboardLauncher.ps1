@@ -402,6 +402,20 @@ $missingBullEvidence.ranking_evidence.INDIA.PSObject.Properties.Remove('BULL_TRE
 Set-PublicationEvidence $missingBull $missingBullEvidence
 Assert-Rejected 'missing bull ranking' $missingBull 'Dashboard ranking regime set mismatch.'
 
+$crossedHoldout = New-Publication
+$crossedHoldoutEvidence = $crossedHoldout.evidence | ConvertFrom-Json
+$crossedHoldoutBound = $crossedHoldoutEvidence.holdout_evidence.INDIA.BREAKOUT
+$crossedHoldoutStudy = $crossedHoldoutBound.evidence | ConvertFrom-Json
+$crossedHoldoutStudy.regime = 'SIDEWAYS'
+$crossedHoldoutStudy.strategy_family = 'SHORT_TERM_REVERSAL'
+$crossedHoldoutBound.evidence = Json-Text $crossedHoldoutStudy
+$crossedHoldoutBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($crossedHoldoutBound.evidence)
+)
+Set-PublicationEvidence $crossedHoldout $crossedHoldoutEvidence
+Assert-Rejected 'crossed holdout scope' $crossedHoldout `
+    'Dashboard holdout evidence mismatch.'
+
 $tamperedRanking = New-Publication
 $tamperedRankingEvidence = $tamperedRanking.evidence | ConvertFrom-Json
 $tamperedRankingEvidence.ranking_evidence.USA.SIDEWAYS.receipt += ' '
