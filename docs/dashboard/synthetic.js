@@ -174,7 +174,18 @@ const SyntheticPreview = (() => {
           const expected=hypotheses[regime];
           require(study.schema==='hope.research.synthetic-hypothesis-evidence.v1'&&study.market===market&&study.regime===regime&&
             study.hypothesis===expected[0]&&study.strategy_family===expected[1]&&study.sample_sufficient===true&&
-            digest(study.study_sha256,'RANKING_STUDY_DIGEST_INVALID')&&!publishedStudies.has(study.study_sha256),'RANKING_STUDY_INVALID');
+            Number.isSafeInteger(study.minimum_completed_trades)&&study.minimum_completed_trades>0&&Array.isArray(study.folds)&&
+            study.folds.length>=policy.minimum_folds&&digest(study.study_sha256,'RANKING_STUDY_DIGEST_INVALID')&&
+            !publishedStudies.has(study.study_sha256),'RANKING_STUDY_INVALID');
+          let priorEnd=-Infinity;
+          for(const fold of study.folds){
+            keys(fold,['bars_sha256','decisions','end','fills','measurements','start','trace'],'RANKING_FOLD_INVALID');
+            const start=stamp(fold.start),end=stamp(fold.end);
+            require(start>=priorEnd&&end>start&&digest(fold.bars_sha256,'RANKING_FOLD_DIGEST_INVALID')&&
+              Array.isArray(fold.trace)&&Array.isArray(fold.fills)&&Array.isArray(fold.decisions)&&
+              fold.measurements&&typeof fold.measurements==='object'&&!Array.isArray(fold.measurements),'RANKING_FOLD_INVALID');
+            priorEnd=end;
+          }
           publishedStudies.set(study.study_sha256,await hash(bytes(text)));
         }
         const order=[];

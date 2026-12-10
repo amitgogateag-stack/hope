@@ -98,6 +98,7 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Dashboard ranking regime set mismatch" in value
     assert "$result.policy_sha256 -cne $ranking.policy_sha256" in value
     assert "$expectedStudySha256s.Count -lt 2" in value
+    assert "$folds.Count -lt $policy.minimum_folds" in value
     assert "$publishedStudies.ContainsKey($study.study_sha256)" in value
     assert "$publishedStudies[$candidate.study_sha256]" in value
     for regime in ("BULL_TREND", "BEAR_TREND", "SIDEWAYS", "RECOVERY"):
@@ -158,6 +159,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "detached ranking policy",
         "empty ranking inventory",
         "missing embedded ranking study",
+        "insufficient ranking folds",
         "operational PAPER evidence",
         "unknown publication field",
         "exact-size bounded response",

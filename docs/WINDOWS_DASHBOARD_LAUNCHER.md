@@ -58,8 +58,10 @@ cross-labelled, policy-detached, mutated, PAPER-authorizing, or LIVE-authorizing
 research evidence fails before the browser opens. Ranking preflight also
 requires a non-empty, sorted, unique study inventory for every market/regime;
 each ranked candidate must match an embedded study identity and evidence digest.
-Empty rankings, missing embedded studies and detached candidates therefore fail
-closed before the browser opens. The maximum age can be reduced with
+Every embedded study must also carry at least the policy's minimum fold count,
+with ordered, non-overlapping timestamped fold envelopes. Empty/short fold
+inventories, empty rankings, missing embedded studies and detached candidates
+therefore fail closed before the browser opens. The maximum age can be reduced with
 `-MaximumPublicationAgeSeconds`; it cannot be raised above 900 seconds.
 
 The launcher never treats a reachable page as release qualification. Snapshot
