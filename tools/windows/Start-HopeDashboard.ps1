@@ -250,6 +250,16 @@ function Confirm-DashboardResearchEvidence(
         'BREAKOUT', 'DEFENSIVE_RELATIVE_STRENGTH',
         'RELATIVE_STRENGTH_RECOVERY', 'RSI2_REVERSAL'
     )
+    $hypothesisScopes = @{
+        BREAKOUT = @('BULL_TREND', 'TIME_SERIES_TREND')
+        DEFENSIVE_RELATIVE_STRENGTH = @(
+            'BEAR_TREND', 'LOW_VOLATILITY_DEFENSIVE'
+        )
+        RELATIVE_STRENGTH_RECOVERY = @(
+            'RECOVERY', 'CROSS_SECTIONAL_MOMENTUM'
+        )
+        RSI2_REVERSAL = @('SIDEWAYS', 'SHORT_TERM_REVERSAL')
+    }
     $regimes = @('BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS')
 
     foreach ($market in $markets) {
@@ -271,6 +281,7 @@ function Confirm-DashboardResearchEvidence(
             'Dashboard holdout evidence mismatch.'
         foreach ($hypothesis in $hypotheses) {
             $bound = $evidence.holdout_evidence.$market.$hypothesis
+            $expectedScope = $hypothesisScopes[$hypothesis]
             $study = Confirm-BoundJson $bound 'evidence' `
                 @('evidence', 'sha256', 'source_commit', 'tested_commit') `
                 'Dashboard holdout evidence mismatch.'
@@ -282,7 +293,17 @@ function Confirm-DashboardResearchEvidence(
             if ($bound.source_commit -cne $ExpectedSource -or
                 $bound.tested_commit -cne $ExpectedTested -or
                 $study.schema -cne 'hope.research.synthetic-hypothesis-evidence.v1' -or
-                $study.market -cne $market -or $study.hypothesis -cne $hypothesis) {
+                $study.market -cne $market -or
+                $study.hypothesis -cne $hypothesis -or
+                $study.regime -cne $expectedScope[0] -or
+                $study.strategy_family -cne $expectedScope[1] -or
+                $study.study_sha256 -isnot [string] -or
+                $study.study_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                ($study.minimum_completed_trades -isnot [int] -and
+                    $study.minimum_completed_trades -isnot [long]) -or
+                $study.minimum_completed_trades -lt 1 -or
+                $study.sample_sufficient -isnot [bool] -or
+                $study.folds -isnot [System.Array]) {
                 throw 'Dashboard holdout evidence mismatch.'
             }
         }
