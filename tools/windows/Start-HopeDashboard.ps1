@@ -290,8 +290,120 @@ function Confirm-DashboardResearchEvidence(
                 $result.schema -cne 'hope.research.regime-ranking-result.v1' -or
                 $policy.market -cne $market -or $result.market -cne $market -or
                 $policy.regime -cne $regimeName -or $result.regime -cne $regimeName -or
+                $policy.currency -cne $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' }) -or
+                $result.currency -cne $policy.currency -or
                 $result.policy_sha256 -cne $ranking.policy_sha256 -or
-                $result.research_only -isnot [bool] -or -not $result.research_only) {
+                $result.research_only -isnot [bool] -or -not $result.research_only -or
+                ($policy.minimum_folds -isnot [int] -and
+                    $policy.minimum_folds -isnot [long]) -or
+                $policy.minimum_folds -lt 1 -or
+                ($policy.minimum_completed_trades -isnot [int] -and
+                    $policy.minimum_completed_trades -isnot [long]) -or
+                $policy.minimum_completed_trades -lt 1 -or
+                $policy.expected_study_sha256s -isnot [System.Array] -or
+                $result.candidates -isnot [System.Array] -or
+                $ranking.studies -isnot [System.Array]) {
+                throw 'Dashboard ranking evidence mismatch.'
+            }
+
+            $expectedStudySha256s = @($policy.expected_study_sha256s)
+            $candidates = @($result.candidates)
+            $publishedStudyTexts = @($ranking.studies)
+            $sortedExpected = @($expectedStudySha256s | Sort-Object)
+            $uniqueExpected = @($expectedStudySha256s | Sort-Object -Unique)
+            if ($expectedStudySha256s.Count -lt 2 -or
+                $candidates.Count -ne $expectedStudySha256s.Count -or
+                $publishedStudyTexts.Count -ne $expectedStudySha256s.Count -or
+                $uniqueExpected.Count -ne $expectedStudySha256s.Count -or
+                ($expectedStudySha256s -join "`n") -cne ($sortedExpected -join "`n")) {
+                throw 'Dashboard ranking evidence mismatch.'
+            }
+            foreach ($identity in $expectedStudySha256s) {
+                if ($identity -isnot [string] -or
+                    $identity -cnotmatch '^[0-9a-f]{64}$') {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+            }
+
+            $expectedHypothesis = @{
+                BULL_TREND = 'BREAKOUT'
+                BEAR_TREND = 'DEFENSIVE_RELATIVE_STRENGTH'
+                SIDEWAYS = 'RSI2_REVERSAL'
+                RECOVERY = 'RELATIVE_STRENGTH_RECOVERY'
+            }[$regimeName]
+            $expectedFamily = @{
+                BULL_TREND = 'TIME_SERIES_TREND'
+                BEAR_TREND = 'LOW_VOLATILITY_DEFENSIVE'
+                SIDEWAYS = 'SHORT_TERM_REVERSAL'
+                RECOVERY = 'CROSS_SECTIONAL_MOMENTUM'
+            }[$regimeName]
+            $publishedStudies = @{}
+            foreach ($studyText in $publishedStudyTexts) {
+                if ($studyText -isnot [string] -or
+                    $utf8.GetByteCount($studyText) -gt 65536) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                $study = Convert-JsonObject $studyText `
+                    'Dashboard ranking evidence mismatch.'
+                Confirm-ExactFields $study @(
+                    'folds', 'hypothesis', 'market', 'minimum_completed_trades',
+                    'regime', 'sample_sufficient', 'schema', 'strategy_family',
+                    'study_sha256'
+                ) 'Dashboard ranking evidence mismatch.'
+                if ($study.schema -cne 'hope.research.synthetic-hypothesis-evidence.v1' -or
+                    $study.market -cne $market -or
+                    $study.regime -cne $regimeName -or
+                    $study.hypothesis -cne $expectedHypothesis -or
+                    $study.strategy_family -cne $expectedFamily -or
+                    $study.sample_sufficient -isnot [bool] -or
+                    -not $study.sample_sufficient -or
+                    $study.study_sha256 -isnot [string] -or
+                    $study.study_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                    ($study.minimum_completed_trades -isnot [int] -and
+                        $study.minimum_completed_trades -isnot [long]) -or
+                    $study.minimum_completed_trades -lt 1 -or
+                    $publishedStudies.ContainsKey($study.study_sha256)) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                $publishedStudies[$study.study_sha256] = Get-Sha256Hex (
+                    $utf8.GetBytes($studyText)
+                )
+            }
+            $publishedIdentities = @($publishedStudies.Keys | Sort-Object)
+            if (($publishedIdentities -join "`n") -cne ($sortedExpected -join "`n")) {
+                throw 'Dashboard ranking evidence mismatch.'
+            }
+
+            $candidateIdentities = @()
+            for ($index = 0; $index -lt $candidates.Count; $index++) {
+                $candidate = $candidates[$index]
+                Confirm-ExactFields $candidate @(
+                    'completed_trades', 'evidence_sha256', 'hypothesis',
+                    'maximum_drawdown', 'rank', 'strategy_family',
+                    'study_sha256', 'total_return', 'worst_fold_return'
+                ) 'Dashboard ranking evidence mismatch.'
+                if (($candidate.rank -isnot [int] -and
+                        $candidate.rank -isnot [long]) -or
+                    $candidate.rank -ne ($index + 1) -or
+                    $candidate.hypothesis -cne $expectedHypothesis -or
+                    $candidate.strategy_family -cne $expectedFamily -or
+                    $candidate.study_sha256 -isnot [string] -or
+                    $candidate.study_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                    $candidate.evidence_sha256 -isnot [string] -or
+                    $candidate.evidence_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                    ($candidate.completed_trades -isnot [int] -and
+                        $candidate.completed_trades -isnot [long]) -or
+                    $candidate.completed_trades -lt $policy.minimum_completed_trades -or
+                    -not $publishedStudies.ContainsKey($candidate.study_sha256) -or
+                    $publishedStudies[$candidate.study_sha256] -cne `
+                        $candidate.evidence_sha256 -or
+                    $candidateIdentities -ccontains $candidate.study_sha256) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                $candidateIdentities += $candidate.study_sha256
+            }
+            $sortedCandidates = @($candidateIdentities | Sort-Object)
+            if (($sortedCandidates -join "`n") -cne ($sortedExpected -join "`n")) {
                 throw 'Dashboard ranking evidence mismatch.'
             }
         }

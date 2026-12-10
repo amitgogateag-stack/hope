@@ -54,8 +54,12 @@ an evidence-bound metrics document, and the exact six India/USA synthetic LAB
 receipt names. It independently checks the digest-bound India and USA regime
 receipts, all four holdout hypotheses, and the research-only ranking receipts
 for `BULL_TREND`, `BEAR_TREND`, `SIDEWAYS`, and `RECOVERY`. Missing,
-cross-labelled, policy-detached, mutated, PAPER-authorizing, or LIVE-authorizing research
-evidence fails before the browser opens. The maximum age can be reduced with
+cross-labelled, policy-detached, mutated, PAPER-authorizing, or LIVE-authorizing
+research evidence fails before the browser opens. Ranking preflight also
+requires a non-empty, sorted, unique study inventory for every market/regime;
+each ranked candidate must match an embedded study identity and evidence digest.
+Empty rankings, missing embedded studies and detached candidates therefore fail
+closed before the browser opens. The maximum age can be reduced with
 `-MaximumPublicationAgeSeconds`; it cannot be raised above 900 seconds.
 
 The launcher never treats a reachable page as release qualification. Snapshot
