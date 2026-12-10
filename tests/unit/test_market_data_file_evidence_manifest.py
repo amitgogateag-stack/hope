@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ from hope.infrastructure.market_data.file_provider import (
     MarketDataFileEvidence,
     VerifiedCsvMarketDataProvider,
     market_data_file_evidence_payload,
+    market_data_file_evidence_sha256,
 )
 from hope.infrastructure.market_data.lifecycle import (
     ingest_and_seal_market_data_windows,
@@ -99,6 +101,23 @@ def test_manifest_canonically_binds_file_and_provider_contract_identity():
     assert restored.max_bytes == 32 * 1024 * 1024  # runtime read bound is not provenance
     assert manifest_evidence(manifest)[0] == {(instrument, request().start)}
     validate_manifest_file_evidence(manifest, pinned)
+
+
+def test_file_evidence_digest_is_canonical_and_excludes_runtime_read_bound():
+    first = evidence(max_bytes=7)
+    second = evidence(max_bytes=31)
+    canonical = json.dumps(
+        market_data_file_evidence_payload(first),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    assert market_data_file_evidence_sha256(first) == hashlib.sha256(
+        canonical
+    ).hexdigest()
+    assert market_data_file_evidence_sha256(second) == (
+        market_data_file_evidence_sha256(first)
+    )
 
 
 def test_manifest_canonically_binds_storage_permission_and_retention():

@@ -10,8 +10,17 @@ from sqlalchemy import create_engine, text
 from hope.application.market_data.lab_compatibility import (
     inspect_market_lab_compatibility,
 )
-from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
-from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
+from hope.infrastructure.market_data.file_provider import (
+    MarketDataFileEvidence,
+    market_data_file_evidence_sha256,
+)
+from hope.infrastructure.market_data.provider_rights import (
+    ProviderRightsReview,
+    provider_rights_review_sha256,
+)
+from hope.infrastructure.market_data.storage_authorization import (
+    market_data_storage_authorization_sha256,
+)
 from hope.infrastructure.postgres.migrations import apply_migrations
 
 
@@ -146,6 +155,17 @@ def test_market_lab_probe_rejects_exploratory_schema_then_accepts_exact_chain(
         assert authorized["provider_permission_reason"] is None
         assert authorized["ingestion_ready"] is True
         assert authorized["provider_payload_read"] is False
+        assert authorized["schema"] == "hope.market-lab-compatibility.v7"
+        assert authorized["provider_permission_binding"] == {
+            "market": "USA",
+            "provider_rights_review_sha256": provider_rights_review_sha256(
+                review
+            ),
+            "storage_authorization_sha256": (
+                market_data_storage_authorization_sha256(authorization)
+            ),
+            "file_evidence_sha256": market_data_file_evidence_sha256(evidence),
+        }
 
         expired_review = ProviderRightsReview(
             source=source,

@@ -9,13 +9,18 @@ from typing import Iterable
 from sqlalchemy import Connection, text
 
 from hope.application.market_data.lab_import import validate_lab_database_name
-from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.file_provider import (
+    MarketDataFileEvidence,
+    market_data_file_evidence_sha256,
+)
 from hope.infrastructure.market_data.provider_rights import (
     ProviderRightsReview,
+    provider_rights_review_sha256,
     validate_provider_rights_storage_authorization,
 )
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
+    market_data_storage_authorization_sha256,
 )
 from hope.infrastructure.postgres.migrations import migration_inventory, validate_history
 
@@ -243,6 +248,38 @@ def _evaluate_provider_permission(
     except (TypeError, ValueError) as error:
         return True, False, "DENIED", str(error)
     return True, True, "GRANTED", None
+
+
+def _provider_permission_binding(
+    storage_authorization: MarketDataStorageAuthorization | None,
+    provider_evidence: MarketDataFileEvidence | None,
+    provider_rights_review: ProviderRightsReview | None,
+) -> dict[str, str] | None:
+    """Bind a permission verdict to exact non-payload evidence identities."""
+    supplied = (
+        storage_authorization is not None,
+        provider_evidence is not None,
+        provider_rights_review is not None,
+    )
+    if not any(supplied):
+        return None
+    if not all(supplied):
+        raise ValueError("MARKET_LAB_PROVIDER_PERMISSION_EVIDENCE_INCOMPLETE")
+    assert storage_authorization is not None
+    assert provider_evidence is not None
+    assert provider_rights_review is not None
+    return {
+        "market": provider_rights_review.market,
+        "provider_rights_review_sha256": provider_rights_review_sha256(
+            provider_rights_review
+        ),
+        "storage_authorization_sha256": (
+            market_data_storage_authorization_sha256(storage_authorization)
+        ),
+        "file_evidence_sha256": market_data_file_evidence_sha256(
+            provider_evidence
+        ),
+    }
 
 
 def _missing_columns(rows: Iterable[tuple[object, object]]) -> dict[str, list[str]]:
@@ -492,8 +529,14 @@ def inspect_market_lab_compatibility(
     elif not permission_granted:
         reasons.append("PROVIDER_PERMISSION_NOT_GRANTED")
 
+    permission_binding = _provider_permission_binding(
+        storage_authorization,
+        provider_evidence,
+        provider_rights_review,
+    )
+
     return {
-        "schema": "hope.market-lab-compatibility.v6",
+        "schema": "hope.market-lab-compatibility.v7",
         "generated_at": generated_at.astimezone(UTC).isoformat(),
         "database_name": actual_database_name,
         "database_principal": database_principal,
@@ -517,6 +560,7 @@ def inspect_market_lab_compatibility(
         "provider_permission_evaluated": permission_evaluated,
         "provider_permission_state": permission_state,
         "provider_permission_reason": permission_reason,
+        "provider_permission_binding": permission_binding,
         "provider_payload_read": False,
         "writes_performed": False,
         "paper_authority": False,
