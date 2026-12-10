@@ -10,6 +10,7 @@ from hope.application.market_data.lab_compatibility import (
     inspect_market_lab_compatibility,
 )
 from hope.infrastructure.market_data.file_provider import MarketDataFileEvidence
+from hope.infrastructure.market_data.provider_rights import ProviderRightsReview
 from hope.infrastructure.market_data.storage_authorization import (
     MarketDataStorageAuthorization,
 )
@@ -37,21 +38,53 @@ def _authorization(
     *,
     permission_state: str = "GRANTED",
 ) -> MarketDataStorageAuthorization:
-    return MarketDataStorageAuthorization(
+    review = _review(source, permission_state=permission_state)
+    return review.storage_authorization()
+
+
+def _review(
+    source: str,
+    *,
+    permission_state: str = "GRANTED",
+) -> ProviderRightsReview:
+    rights = (
+        "MARKET_DATA_ACCESS",
+        "RESEARCH_STORAGE",
+        "PRIVATE_DASHBOARD_DISPLAY",
+        "DERIVED_ANALYTICS",
+        "BACKTESTING",
+        "PAPER_SIMULATION",
+        "BACKUP_RETENTION",
+        "EXCHANGE_LICENSING",
+    )
+    return ProviderRightsReview(
         source=source,
+        market="INDIA" if "INDIA" in source else "USA",
+        provider_account_sha256="d" * 64,
         provider_contract_sha256="b" * 64,
         decision_receipt_sha256="c" * 64,
-        permission_state=permission_state,
-        usage_scope="RESEARCH_STORAGE",
+        rights=tuple(
+            (
+                right,
+                permission_state
+                if right
+                in {
+                    "MARKET_DATA_ACCESS",
+                    "RESEARCH_STORAGE",
+                    "EXCHANGE_LICENSING",
+                }
+                else "DENIED",
+            )
+            for right in rights
+        ),
         valid_from=T0 - timedelta(days=1),
         valid_until=T0 + timedelta(days=2),
         retain_until=T0 + timedelta(days=1),
-        display_permitted=False,
     )
 
 
 def test_absent_provider_permission_is_explicitly_not_evaluated():
-    assert _evaluate_provider_permission(None, None, evaluated_at=None) == (
+    assert _evaluate_provider_permission(None, None, None, evaluated_at=None) == (
         False,
         False,
         "NOT_EVALUATED",
@@ -64,20 +97,42 @@ def test_current_digest_bound_permission_is_granted_without_payload_read(source)
     assert _evaluate_provider_permission(
         _authorization(source),
         _evidence(source),
+        _review(source),
         evaluated_at=T0 + timedelta(minutes=1),
     ) == (True, True, "GRANTED", None)
 
 
 @pytest.mark.parametrize(
-    ("authorization", "evidence", "evaluated_at"),
+    ("authorization", "evidence", "review", "evaluated_at"),
     [
-        (_authorization("SYNTHETIC_INDIA_TEST"), None, T0),
-        (None, _evidence("SYNTHETIC_INDIA_TEST"), T0),
-        (_authorization("SYNTHETIC_INDIA_TEST"), _evidence("SYNTHETIC_INDIA_TEST"), None),
+        (
+            _authorization("SYNTHETIC_INDIA_TEST"),
+            None,
+            _review("SYNTHETIC_INDIA_TEST"),
+            T0,
+        ),
+        (
+            None,
+            _evidence("SYNTHETIC_INDIA_TEST"),
+            _review("SYNTHETIC_INDIA_TEST"),
+            T0,
+        ),
+        (
+            _authorization("SYNTHETIC_INDIA_TEST"),
+            _evidence("SYNTHETIC_INDIA_TEST"),
+            None,
+            T0,
+        ),
+        (
+            _authorization("SYNTHETIC_INDIA_TEST"),
+            _evidence("SYNTHETIC_INDIA_TEST"),
+            _review("SYNTHETIC_INDIA_TEST"),
+            None,
+        ),
     ],
 )
 def test_partial_provider_permission_evidence_is_rejected(
-    authorization, evidence, evaluated_at
+    authorization, evidence, review, evaluated_at
 ):
     with pytest.raises(
         ValueError,
@@ -86,6 +141,7 @@ def test_partial_provider_permission_evidence_is_rejected(
         _evaluate_provider_permission(
             authorization,
             evidence,
+            review,
             evaluated_at=evaluated_at,
         )
 
@@ -94,6 +150,7 @@ def test_denied_or_mismatched_permission_is_fail_closed():
     evaluated, granted, state, reason = _evaluate_provider_permission(
         _authorization("SYNTHETIC_INDIA_TEST", permission_state="DENIED"),
         _evidence("SYNTHETIC_INDIA_TEST"),
+        _review("SYNTHETIC_INDIA_TEST", permission_state="DENIED"),
         evaluated_at=T0,
     )
     assert (evaluated, granted, state) == (True, False, "DENIED")
@@ -102,6 +159,7 @@ def test_denied_or_mismatched_permission_is_fail_closed():
     evaluated, granted, state, reason = _evaluate_provider_permission(
         _authorization("SYNTHETIC_INDIA_TEST"),
         _evidence("SYNTHETIC_US_TEST"),
+        _review("SYNTHETIC_INDIA_TEST"),
         evaluated_at=T0,
     )
     assert (evaluated, granted, state) == (True, False, "DENIED")
@@ -113,6 +171,7 @@ def test_expired_retention_is_not_ingestion_permission():
     assert _evaluate_provider_permission(
         authorization,
         _evidence("SYNTHETIC_US_TEST"),
+        _review("SYNTHETIC_US_TEST"),
         evaluated_at=authorization.retain_until,
     ) == (
         True,
@@ -120,3 +179,14 @@ def test_expired_retention_is_not_ingestion_permission():
         "DENIED",
         "MARKET_DATA_STORAGE_RETENTION_EXPIRED",
     )
+
+
+def test_storage_receipt_must_match_exact_market_rights_review():
+    evaluated, granted, state, reason = _evaluate_provider_permission(
+        _authorization("SYNTHETIC_INDIA_TEST"),
+        _evidence("SYNTHETIC_INDIA_TEST"),
+        _review("OTHER_INDIA_TEST"),
+        evaluated_at=T0,
+    )
+    assert (evaluated, granted, state) == (True, False, "DENIED")
+    assert reason == "PROVIDER_RIGHTS_STORAGE_AUTHORIZATION_MISMATCH"
