@@ -362,8 +362,34 @@ function Confirm-DashboardResearchEvidence(
                     ($study.minimum_completed_trades -isnot [int] -and
                         $study.minimum_completed_trades -isnot [long]) -or
                     $study.minimum_completed_trades -lt 1 -or
+                    $study.folds -isnot [System.Array] -or
                     $publishedStudies.ContainsKey($study.study_sha256)) {
                     throw 'Dashboard ranking evidence mismatch.'
+                }
+                $folds = @($study.folds)
+                if ($folds.Count -lt $policy.minimum_folds) {
+                    throw 'Dashboard ranking evidence mismatch.'
+                }
+                $priorFoldEnd = [DateTimeOffset]::MinValue
+                foreach ($fold in $folds) {
+                    Confirm-ExactFields $fold @(
+                        'bars_sha256', 'decisions', 'end', 'fills',
+                        'measurements', 'start', 'trace'
+                    ) 'Dashboard ranking evidence mismatch.'
+                    $foldStart = [DateTimeOffset]::MinValue
+                    $foldEnd = [DateTimeOffset]::MinValue
+                    if ($fold.bars_sha256 -isnot [string] -or
+                        $fold.bars_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                        $fold.trace -isnot [System.Array] -or
+                        $fold.fills -isnot [System.Array] -or
+                        $fold.decisions -isnot [System.Array] -or
+                        $null -eq $fold.measurements -or
+                        -not [DateTimeOffset]::TryParse($fold.start, [ref]$foldStart) -or
+                        -not [DateTimeOffset]::TryParse($fold.end, [ref]$foldEnd) -or
+                        $foldStart -lt $priorFoldEnd -or $foldEnd -le $foldStart) {
+                        throw 'Dashboard ranking evidence mismatch.'
+                    }
+                    $priorFoldEnd = $foldEnd
                 }
                 $publishedStudies[$study.study_sha256] = Get-Sha256Hex (
                     $utf8.GetBytes($studyText)
