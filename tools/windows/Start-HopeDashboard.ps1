@@ -368,6 +368,7 @@ function Confirm-DashboardResearchEvidence(
                 RECOVERY = 'CROSS_SECTIONAL_MOMENTUM'
             }[$regimeName]
             $publishedStudies = @{}
+            $publishedStudyOrder = @()
             $studyFacts = @{}
             $commonWindows = $null
             foreach ($studyText in $publishedStudyTexts) {
@@ -481,6 +482,7 @@ function Confirm-DashboardResearchEvidence(
                 $publishedStudies[$study.study_sha256] = Get-Sha256Hex (
                     $utf8.GetBytes($studyText)
                 )
+                $publishedStudyOrder += $study.study_sha256
                 $studyFacts[$study.study_sha256] = [pscustomobject]@{
                     Completed = $completedTrades
                     Drawdown = $maximumDrawdown
@@ -489,7 +491,8 @@ function Confirm-DashboardResearchEvidence(
                 }
             }
             $publishedIdentities = @($publishedStudies.Keys | Sort-Object)
-            if (($publishedIdentities -join "`n") -cne ($sortedExpected -join "`n")) {
+            if (($publishedIdentities -join "`n") -cne ($sortedExpected -join "`n") -or
+                ($publishedStudyOrder -join "`n") -cne ($expectedStudySha256s -join "`n")) {
                 throw 'Dashboard ranking evidence mismatch.'
             }
 
