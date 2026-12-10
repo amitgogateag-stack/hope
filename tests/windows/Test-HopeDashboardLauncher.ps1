@@ -438,6 +438,24 @@ Set-PublicationEvidence $missingStudy $missingStudyEvidence
 Assert-Rejected 'missing embedded ranking study' $missingStudy `
     'Dashboard ranking evidence mismatch.'
 
+$detachedCandidate = New-Publication
+$detachedCandidateEvidence = $detachedCandidate.evidence | ConvertFrom-Json
+$detachedCandidateBound = $detachedCandidateEvidence.ranking_evidence.INDIA.SIDEWAYS
+$detachedCandidateReceipt = $detachedCandidateBound.receipt | ConvertFrom-Json
+$detachedCandidateResult = $detachedCandidateReceipt.result | ConvertFrom-Json
+$detachedCandidateResult.candidates[0].evidence_sha256 = 'd' * 64
+$detachedCandidateReceipt.result = Json-Text $detachedCandidateResult
+$detachedCandidateReceipt.result_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedCandidateReceipt.result)
+)
+$detachedCandidateBound.receipt = Json-Text $detachedCandidateReceipt
+$detachedCandidateBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedCandidateBound.receipt)
+)
+Set-PublicationEvidence $detachedCandidate $detachedCandidateEvidence
+Assert-Rejected 'detached candidate evidence' $detachedCandidate `
+    'Dashboard ranking evidence mismatch.'
+
 $paperAuthority = New-Publication
 $paperAuthorityEvidence = $paperAuthority.evidence | ConvertFrom-Json
 $paperAuthorityManifest = $paperAuthorityEvidence.manifest | ConvertFrom-Json
