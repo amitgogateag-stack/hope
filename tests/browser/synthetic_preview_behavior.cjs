@@ -54,10 +54,16 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
   const regimes={BULL_TREND:['BREAKOUT','TIME_SERIES_TREND'],BEAR_TREND:['DEFENSIVE_RELATIVE_STRENGTH','LOW_VOLATILITY_DEFENSIVE'],
    SIDEWAYS:['RSI2_REVERSAL','SHORT_TERM_REVERSAL'],RECOVERY:['RELATIVE_STRENGTH_RECOVERY','CROSS_SECTIONAL_MOMENTUM']};
   return Object.fromEntries(['INDIA','USA'].map(market=>[market,Object.fromEntries(Object.entries(regimes).map(([regime,[hypothesis,strategy_family]])=>{
-   const folds=['00','02'].map((hour,index)=>({start:`2026-12-01T${hour}:00:00Z`,end:`2026-12-01T0${index*2+1}:00:00Z`,
-    bars_sha256:'c'.repeat(64),trace:[],fills:[],decisions:[],measurements:{}}));
-   const studies=['a','b'].map(marker=>canonical({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis,regime,strategy_family,
-    study_sha256:marker.repeat(64),minimum_completed_trades:1,sample_sufficient:true,folds}));
+   const studies=['a','b'].map(marker=>{
+    const returns=marker==='a'?['0.01','0.01']:['0.02','0.03'];
+    const folds=['00','02'].map((hour,index)=>({start:`2026-12-01T${hour}:00:00Z`,end:`2026-12-01T0${index*2+1}:00:00Z`,
+     bars_sha256:'c'.repeat(64),trace:[],fills:[],decisions:[],measurements:{commissions:'0',completed_trades:'2',decisions:'2',
+      drawdown:'0.02',executed_slippage:'0',fills:'2',gross_pnl:'0',gross_profit_factor:null,matched_trade_lots:'2',
+      missing_regime_decisions:'0',net_pnl:'0',net_profit_factor:null,open_quantity:'0',peak_gross_exposure:'0',
+      pending_orders:'0',return_over_cash:returns[index]}}));
+    return canonical({schema:'hope.research.synthetic-hypothesis-evidence.v1',market,hypothesis,regime,strategy_family,
+     study_sha256:marker.repeat(64),minimum_completed_trades:1,sample_sufficient:true,folds});
+   });
    const policy=canonical({schema:'hope.research.regime-ranking-policy.v1',market,regime,currency:market==='INDIA'?'INR':'USD',
     expected_study_sha256s:['a'.repeat(64),'b'.repeat(64)],minimum_folds:2,minimum_completed_trades:2});
    const candidates=['b','a'].map((marker,index)=>({rank:index+1,study_sha256:marker.repeat(64),evidence_sha256:digest(studies[marker==='a'?0:1]),
@@ -145,6 +151,16 @@ function mutate(change){const x=fixture(),name='SYNTHETIC_LAB_INDIA_FILLED.json'
  emptyFoldStudy.folds=[];emptyFoldReceipt.studies[0]=canonical(emptyFoldStudy);
  emptyFoldBound.receipt=canonical(emptyFoldReceipt);emptyFoldBound.sha256=digest(emptyFoldBound.receipt);
  await assert.rejects(validate(emptyRankingFolds),/RANKING_STUDY_INVALID/);
+ const detachedRankingMetrics=fixture();detachedRankingMetrics.ranking_evidence=rankingMatrix();
+ const detachedMetricBound=detachedRankingMetrics.ranking_evidence.USA.RECOVERY;
+ const detachedMetricReceipt=JSON.parse(detachedMetricBound.receipt),detachedMetricStudy=JSON.parse(detachedMetricReceipt.studies[0]);
+ detachedMetricStudy.folds[0].measurements.return_over_cash='99';
+ detachedMetricReceipt.studies[0]=canonical(detachedMetricStudy);
+ const detachedMetricResult=JSON.parse(detachedMetricReceipt.result);
+ detachedMetricResult.candidates.find(row=>row.study_sha256===detachedMetricStudy.study_sha256).evidence_sha256=digest(detachedMetricReceipt.studies[0]);
+ detachedMetricReceipt.result=canonical(detachedMetricResult);detachedMetricReceipt.result_sha256=digest(detachedMetricReceipt.result);
+ detachedMetricBound.receipt=canonical(detachedMetricReceipt);detachedMetricBound.sha256=digest(detachedMetricBound.receipt);
+ await assert.rejects(validate(detachedRankingMetrics),/RANKING_STUDY_BINDING_INVALID/);
  const invalidPending=measured('INDIA',...hypotheses[0]);
  invalidPending.folds[0].measurements.pending_orders='1.5';
  withHoldouts.holdout_evidence.INDIA.BREAKOUT=bound(invalidPending);
