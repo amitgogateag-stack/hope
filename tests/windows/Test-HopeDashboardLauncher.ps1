@@ -137,18 +137,60 @@ function New-ResearchEvidence {
 
         $marketRankings = [ordered]@{}
         foreach ($regime in $regimes) {
+            $expectedHypothesis = @{
+                BULL_TREND = 'BREAKOUT'
+                BEAR_TREND = 'DEFENSIVE_RELATIVE_STRENGTH'
+                SIDEWAYS = 'RSI2_REVERSAL'
+                RECOVERY = 'RELATIVE_STRENGTH_RECOVERY'
+            }[$regime]
+            $expectedFamily = @{
+                BULL_TREND = 'TIME_SERIES_TREND'
+                BEAR_TREND = 'LOW_VOLATILITY_DEFENSIVE'
+                SIDEWAYS = 'SHORT_TERM_REVERSAL'
+                RECOVERY = 'CROSS_SECTIONAL_MOMENTUM'
+            }[$regime]
+            $studyTexts = @()
+            $studyIdentities = @()
+            $candidates = @()
+            foreach ($marker in @('a', 'b')) {
+                $studyIdentity = $marker * 64
+                $study = Json-Text ([ordered]@{
+                    folds = @()
+                    hypothesis = $expectedHypothesis
+                    market = $market
+                    minimum_completed_trades = 1
+                    regime = $regime
+                    sample_sufficient = $true
+                    schema = 'hope.research.synthetic-hypothesis-evidence.v1'
+                    strategy_family = $expectedFamily
+                    study_sha256 = $studyIdentity
+                })
+                $studyTexts += $study
+                $studyIdentities += $studyIdentity
+                $candidates += [ordered]@{
+                    completed_trades = 2
+                    evidence_sha256 = Get-Sha256Hex ($utf8.GetBytes($study))
+                    hypothesis = $expectedHypothesis
+                    maximum_drawdown = '0.10'
+                    rank = $candidates.Count + 1
+                    strategy_family = $expectedFamily
+                    study_sha256 = $studyIdentity
+                    total_return = $(if ($marker -eq 'a') { '0.20' } else { '0.10' })
+                    worst_fold_return = $(if ($marker -eq 'a') { '0.08' } else { '0.04' })
+                }
+            }
             $policy = Json-Text ([ordered]@{
                 currency = $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' })
-                expected_study_sha256s = @()
+                expected_study_sha256s = $studyIdentities
                 market = $market
-                minimum_completed_trades = 2
-                minimum_folds = 2
+                minimum_completed_trades = 1
+                minimum_folds = 1
                 regime = $regime
                 schema = 'hope.research.regime-ranking-policy.v1'
             })
             $policySha = Get-Sha256Hex ($utf8.GetBytes($policy))
             $result = Json-Text ([ordered]@{
-                candidates = @()
+                candidates = $candidates
                 currency = $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' })
                 market = $market
                 policy_sha256 = $policySha
@@ -164,7 +206,7 @@ function New-ResearchEvidence {
                 result_sha256 = Get-Sha256Hex ($utf8.GetBytes($result))
                 schema = 'hope.research.regime-ranking-receipt.v1'
                 source_commit = $sourceCommit
-                studies = @()
+                studies = $studyTexts
                 tested_commit = $testedCommit
             })
             $marketRankings[$regime] = [ordered]@{
@@ -357,6 +399,62 @@ $detachedPolicyBound.sha256 = Get-Sha256Hex (
 )
 Set-PublicationEvidence $detachedPolicy $detachedPolicyEvidence
 Assert-Rejected 'detached ranking policy' $detachedPolicy 'Dashboard ranking evidence mismatch.'
+
+$emptyRanking = New-Publication
+$emptyRankingEvidence = $emptyRanking.evidence | ConvertFrom-Json
+$emptyRankingBound = $emptyRankingEvidence.ranking_evidence.INDIA.BULL_TREND
+$emptyRankingReceipt = $emptyRankingBound.receipt | ConvertFrom-Json
+$emptyRankingPolicy = $emptyRankingReceipt.policy | ConvertFrom-Json
+$emptyRankingResult = $emptyRankingReceipt.result | ConvertFrom-Json
+$emptyRankingPolicy.expected_study_sha256s = @()
+$emptyRankingResult.candidates = @()
+$emptyRankingReceipt.policy = Json-Text $emptyRankingPolicy
+$emptyRankingReceipt.policy_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($emptyRankingReceipt.policy)
+)
+$emptyRankingResult.policy_sha256 = $emptyRankingReceipt.policy_sha256
+$emptyRankingReceipt.result = Json-Text $emptyRankingResult
+$emptyRankingReceipt.result_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($emptyRankingReceipt.result)
+)
+$emptyRankingReceipt.studies = @()
+$emptyRankingBound.receipt = Json-Text $emptyRankingReceipt
+$emptyRankingBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($emptyRankingBound.receipt)
+)
+Set-PublicationEvidence $emptyRanking $emptyRankingEvidence
+Assert-Rejected 'empty ranking inventory' $emptyRanking 'Dashboard ranking evidence mismatch.'
+
+$missingStudy = New-Publication
+$missingStudyEvidence = $missingStudy.evidence | ConvertFrom-Json
+$missingStudyBound = $missingStudyEvidence.ranking_evidence.USA.RECOVERY
+$missingStudyReceipt = $missingStudyBound.receipt | ConvertFrom-Json
+$missingStudyReceipt.studies = @($missingStudyReceipt.studies[0])
+$missingStudyBound.receipt = Json-Text $missingStudyReceipt
+$missingStudyBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($missingStudyBound.receipt)
+)
+Set-PublicationEvidence $missingStudy $missingStudyEvidence
+Assert-Rejected 'missing embedded ranking study' $missingStudy `
+    'Dashboard ranking evidence mismatch.'
+
+$detachedCandidate = New-Publication
+$detachedCandidateEvidence = $detachedCandidate.evidence | ConvertFrom-Json
+$detachedCandidateBound = $detachedCandidateEvidence.ranking_evidence.INDIA.SIDEWAYS
+$detachedCandidateReceipt = $detachedCandidateBound.receipt | ConvertFrom-Json
+$detachedCandidateResult = $detachedCandidateReceipt.result | ConvertFrom-Json
+$detachedCandidateResult.candidates[0].evidence_sha256 = 'd' * 64
+$detachedCandidateReceipt.result = Json-Text $detachedCandidateResult
+$detachedCandidateReceipt.result_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedCandidateReceipt.result)
+)
+$detachedCandidateBound.receipt = Json-Text $detachedCandidateReceipt
+$detachedCandidateBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($detachedCandidateBound.receipt)
+)
+Set-PublicationEvidence $detachedCandidate $detachedCandidateEvidence
+Assert-Rejected 'detached candidate evidence' $detachedCandidate `
+    'Dashboard ranking evidence mismatch.'
 
 $paperAuthority = New-Publication
 $paperAuthorityEvidence = $paperAuthority.evidence | ConvertFrom-Json
