@@ -266,6 +266,35 @@ function Confirm-RegimeEligibility(
     }
 }
 
+function Convert-RegimePortfolioNumber(
+    $Value,
+    [bool] $Optional,
+    [string] $Message
+) {
+    if ($Optional -and $null -eq $Value) {
+        return $null
+    }
+    if ($Value -isnot [string] -or $Value.Length -lt 1 -or
+        $Value.Length -gt 64 -or
+        $Value -cnotmatch '^-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?$') {
+        throw $Message
+    }
+    $number = [double]::Zero
+    if (-not [double]::TryParse(
+            $Value,
+            [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$number
+        ) -or [double]::IsNaN($number) -or [double]::IsInfinity($number)) {
+        throw $Message
+    }
+    $magnitude = [Math]::Abs($number)
+    if ($number -ne 0 -and ($magnitude -lt 1e-100 -or $magnitude -ge 1e101)) {
+        throw $Message
+    }
+    return $number
+}
+
 function Confirm-RegimePortfolioIdentity(
     $Value,
     [string] $Market,
@@ -291,6 +320,47 @@ function Confirm-RegimePortfolioIdentity(
         $Value.regime_input_sha256 -cne $Decision.input_sha256 -or
         $asOf -ne $decisionAt) {
         throw $Message
+    }
+    $numbers = @{}
+    foreach ($field in @(
+            'long_gross_exposure', 'short_gross_exposure', 'net_exposure',
+            'drawdown', 'cash', 'equity', 'total_pnl', 'commissions',
+            'realized_pnl', 'unrealized_pnl', 'gross_pnl'
+        )) {
+        $numbers[$field] = Convert-RegimePortfolioNumber $Value.$field $false $Message
+    }
+    foreach ($field in @(
+            'gross_to_equity', 'cash_to_equity',
+            'max_exit_bars_at_observed_volume'
+        )) {
+        $numbers[$field] = Convert-RegimePortfolioNumber $Value.$field $true $Message
+    }
+    if ($numbers.long_gross_exposure -lt 0 -or
+        $numbers.short_gross_exposure -lt 0 -or
+        $numbers.commissions -lt 0 -or $numbers.drawdown -lt 0 -or
+        ($null -ne $numbers.max_exit_bars_at_observed_volume -and
+            $numbers.max_exit_bars_at_observed_volume -lt 0) -or
+        $Value.sectors -isnot [System.Array] -or
+        @($Value.sectors).Count -gt 24) {
+        throw $Message
+    }
+    $priorSector = $null
+    foreach ($sector in @($Value.sectors)) {
+        Confirm-ExactFields $sector @(
+            'sector', 'long_exposure', 'short_exposure'
+        ) $Message
+        if ($sector.sector -isnot [string] -or
+            $sector.sector -cnotmatch '^[A-Z][A-Z_]{0,31}$' -or
+            ($null -ne $priorSector -and
+                [string]::CompareOrdinal($priorSector, $sector.sector) -ge 0)) {
+            throw $Message
+        }
+        $long = Convert-RegimePortfolioNumber $sector.long_exposure $false $Message
+        $short = Convert-RegimePortfolioNumber $sector.short_exposure $false $Message
+        if ($long -lt 0 -or $short -lt 0 -or $long + $short -le 0) {
+            throw $Message
+        }
+        $priorSector = $sector.sector
     }
 }
 
