@@ -191,25 +191,30 @@ function Confirm-BoundJson(
     return Convert-JsonObject $raw $Message
 }
 
-function Confirm-RegimeProjection($Receipt, [string] $Market) {
-    $message = 'Dashboard regime projection mismatch.'
-    $generated = [DateTimeOffset]::MinValue
-    if ($Receipt.generated_at -is [string]) {
-        if ($Receipt.generated_at -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
-            -not [DateTimeOffset]::TryParse($Receipt.generated_at, [ref]$generated)) {
-            throw $message
+function Convert-RegimeTimestamp($Value, [string] $Message) {
+    $stamp = [DateTimeOffset]::MinValue
+    if ($Value -is [string]) {
+        if ($Value -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+            -not [DateTimeOffset]::TryParse($Value, [ref]$stamp)) {
+            throw $Message
         }
     }
-    elseif ($Receipt.generated_at -is [DateTimeOffset]) {
-        $generated = $Receipt.generated_at
+    elseif ($Value -is [DateTimeOffset]) {
+        $stamp = $Value
     }
-    elseif ($Receipt.generated_at -is [DateTime] -and
-        $Receipt.generated_at.Kind -ne [DateTimeKind]::Unspecified) {
-        $generated = [DateTimeOffset]$Receipt.generated_at
+    elseif ($Value -is [DateTime] -and
+        $Value.Kind -ne [DateTimeKind]::Unspecified) {
+        $stamp = [DateTimeOffset]$Value
     }
     else {
-        throw $message
+        throw $Message
     }
+    return $stamp
+}
+
+function Confirm-RegimeProjection($Receipt, [string] $Market) {
+    $message = 'Dashboard regime projection mismatch.'
+    $generated = Convert-RegimeTimestamp $Receipt.generated_at $message
     $projection = $Receipt.projection
     Confirm-ExactFields $projection @('markets', 'schema') $message
     if ($projection.schema -cne 'hope.dashboard.synthetic-regimes.v1') {
@@ -238,6 +243,62 @@ function Confirm-RegimeProjection($Receipt, [string] $Market) {
         if (($name -ceq $Market -and @($payload.history).Count -eq 0) -or
             ($name -cne $Market -and @($payload.history).Count -ne 0)) {
             throw $message
+        }
+        $priorDecision = [DateTimeOffset]::MinValue
+        foreach ($row in @($payload.history)) {
+            Confirm-ExactFields $row @(
+                'config_sha256', 'decision_at', 'disposition', 'fresh_until',
+                'input_sha256', 'label', 'reason', 'session_end'
+            ) $message
+            $labels = @(
+                'BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS', 'UNKNOWN'
+            )
+            $reasons = @(
+                'AMBIGUOUS_FEATURES', 'BENCHMARK_OR_BREADTH_UNAVAILABLE',
+                'CALENDAR_UNAVAILABLE_AT_DECISION', 'CERTIFIED_DATA_REFUSED',
+                'CERTIFIED_DATA_UNAVAILABLE', 'CERTIFIED_UNIVERSE_UNAVAILABLE',
+                'INCOMPLETE_PANEL_COVERAGE', 'INCONSISTENT_PANEL_COVERAGE',
+                'INSUFFICIENT_SESSIONS', 'INSTRUMENT_MARKET_MISMATCH',
+                'INVALID_COMPLETED_SESSIONS', 'INVALID_PANEL_IDENTITY',
+                'INVALID_SESSION_TIME', 'INVALID_SESSION_WINDOW',
+                'OBSERVATION_UNAVAILABLE_AT_DECISION',
+                'PERSISTENT_CLASSIFICATION', 'SCOPE_PREDECLARATION_MISMATCH',
+                'STALE_SESSION', 'TRANSITION_PENDING',
+                'UNIVERSE_MEMBERSHIP_CHANGED'
+            )
+            $classified = $row.label -cne 'UNKNOWN'
+            $decision = Convert-RegimeTimestamp $row.decision_at $message
+            if ($row.label -cnotin $labels -or $row.reason -cnotin $reasons -or
+                $row.config_sha256 -isnot [string] -or
+                $row.config_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                $decision -gt $generated -or $decision -le $priorDecision -or
+                $classified -ne ($row.reason -ceq 'PERSISTENT_CLASSIFICATION') -or
+                $row.disposition -cne $(if ($classified) {
+                    'RESEARCH_ONLY'
+                } else {
+                    'NO_TRADE'
+                })) {
+                throw $message
+            }
+            $priorDecision = $decision
+            if ($null -eq $row.input_sha256) {
+                if ($classified -or $null -ne $row.session_end -or
+                    $null -ne $row.fresh_until) {
+                    throw $message
+                }
+            }
+            else {
+                if ($row.input_sha256 -isnot [string] -or
+                    $row.input_sha256 -cnotmatch '^[0-9a-f]{64}$') {
+                    throw $message
+                }
+                $session = Convert-RegimeTimestamp $row.session_end $message
+                $fresh = Convert-RegimeTimestamp $row.fresh_until $message
+                if ($session -gt $decision -or $decision -gt $fresh -or
+                    $session -ge $fresh) {
+                    throw $message
+                }
+            }
         }
     }
 }

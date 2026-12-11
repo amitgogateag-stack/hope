@@ -449,6 +449,19 @@ Set-PublicationEvidence $missingRegimeMarkets $missingRegimeEvidence
 Assert-Rejected 'missing regime markets' $missingRegimeMarkets `
     'Dashboard regime projection mismatch.'
 
+$invalidRegimeHistory = New-Publication
+$invalidRegimeEvidence = $invalidRegimeHistory.evidence | ConvertFrom-Json
+$invalidRegimeBound = $invalidRegimeEvidence.regime_evidence.USA
+$invalidRegimeReceipt = $invalidRegimeBound.receipt | ConvertFrom-Json
+$invalidRegimeReceipt.projection.markets.USA.history[0].config_sha256 = 'invalid'
+$invalidRegimeBound.receipt = Json-Text $invalidRegimeReceipt
+$invalidRegimeBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($invalidRegimeBound.receipt)
+)
+Set-PublicationEvidence $invalidRegimeHistory $invalidRegimeEvidence
+Assert-Rejected 'invalid regime history digest' $invalidRegimeHistory `
+    'Dashboard regime projection mismatch.'
+
 $crossedHoldout = New-Publication
 $crossedHoldoutEvidence = $crossedHoldout.evidence | ConvertFrom-Json
 $crossedHoldoutBound = $crossedHoldoutEvidence.holdout_evidence.INDIA.BREAKOUT
