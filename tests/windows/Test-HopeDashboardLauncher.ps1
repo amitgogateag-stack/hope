@@ -511,6 +511,19 @@ Set-PublicationEvidence $nonIsoRegimeTimestamp $nonIsoTimestampEvidence
 Assert-Rejected 'non-ISO regime timestamp' $nonIsoRegimeTimestamp `
     'Dashboard regime projection mismatch.'
 
+$nonCanonicalRawTimestamp = New-Publication
+$nonCanonicalRawEvidence = $nonCanonicalRawTimestamp.evidence | ConvertFrom-Json
+$nonCanonicalRawBound = $nonCanonicalRawEvidence.regime_evidence.INDIA
+$nonCanonicalRawReceipt = $nonCanonicalRawBound.receipt | ConvertFrom-Json
+$nonCanonicalRawReceipt.generated_at = '2026-12-03T16:00:00.0000000+00:00'
+$nonCanonicalRawBound.receipt = Json-Text $nonCanonicalRawReceipt
+$nonCanonicalRawBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($nonCanonicalRawBound.receipt)
+)
+Set-PublicationEvidence $nonCanonicalRawTimestamp $nonCanonicalRawEvidence
+Assert-Rejected 'non-canonical raw regime timestamp' $nonCanonicalRawTimestamp `
+    'Dashboard regime projection mismatch.'
+
 $tamperedRegimeEligibility = New-Publication
 $tamperedEligibilityEvidence = $tamperedRegimeEligibility.evidence | ConvertFrom-Json
 $tamperedEligibilityBound = $tamperedEligibilityEvidence.regime_evidence.INDIA
