@@ -434,7 +434,7 @@ function Divide-RegimePortfolioDecimals($Numerator, $Denominator, [string] $Mess
     if ($twiceRemainder -gt $denominatorCoefficient -or
         ($twiceRemainder -eq $denominatorCoefficient -and
             $coefficient % 2 -ne 0)) {
-        $coefficient++
+        $coefficient = $coefficient + [System.Numerics.BigInteger]1
     }
     if ($negative) {
         $coefficient = -$coefficient
