@@ -1303,27 +1303,17 @@ function Confirm-DashboardPublicationBytes(
     try {
         $utf8 = [System.Text.UTF8Encoding]::new($false, $true)
         $rawDocument = $utf8.GetString($Bytes)
-        $document = $rawDocument | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
         throw "Dashboard publication is not valid UTF-8 JSON."
     }
+    $document = Convert-JsonObject $rawDocument 'Dashboard publication schema mismatch.'
     $expectedFields = @(
         'evidence', 'metrics', 'metrics_sha256', 'postgres_major',
         'research_finished_at', 'research_started_at', 'sha256', 'slot',
         'source', 'state', 'tested'
-    ) | Sort-Object
-    $actualFields = @($document.PSObject.Properties.Name) | Sort-Object
-    $fieldCountsValid = $true
-    foreach ($field in $expectedFields) {
-        if ([regex]::Matches($rawDocument, '"' + [regex]::Escape($field) + '"\s*:').Count -ne 1) {
-            $fieldCountsValid = $false
-        }
-    }
-    if (-not $fieldCountsValid -or
-        ($actualFields -join "`n") -cne ($expectedFields -join "`n")) {
-        throw "Dashboard publication schema mismatch."
-    }
+    )
+    Confirm-ExactFields $document $expectedFields 'Dashboard publication schema mismatch.'
     if ($document.state -cne 'CURRENT') {
         throw "Dashboard publication is not CURRENT."
     }
@@ -1375,15 +1365,10 @@ function Confirm-DashboardPublicationBytes(
         (Get-Sha256Hex ($utf8.GetBytes($document.metrics))) -cne $document.metrics_sha256) {
         throw "Dashboard metrics digest mismatch."
     }
-    try {
-        $metrics = $document.metrics | ConvertFrom-Json -ErrorAction Stop
-    }
-    catch {
-        throw "Dashboard metrics are not valid JSON."
-    }
-    $metricFields = @($metrics.PSObject.Properties.Name) | Sort-Object
-    if (($metricFields -join "`n") -cne ((@('cases', 'evidence_sha256') | Sort-Object) -join "`n") -or
-        $metrics.evidence_sha256 -cne $document.sha256) {
+    $metrics = Convert-JsonObject $document.metrics 'Dashboard metrics are not valid JSON.'
+    Confirm-ExactFields $metrics @('cases', 'evidence_sha256') `
+        'Dashboard metrics are not bound to evidence.'
+    if ($metrics.evidence_sha256 -cne $document.sha256) {
         throw "Dashboard metrics are not bound to evidence."
     }
     $expectedCases = @(

@@ -101,6 +101,9 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "JsonCommentHandling]::Disallow" in value
     assert "$options.AllowTrailingCommas = $false" in value
     assert "JsonDocument]::Parse($Raw, $options)" in value
+    assert "Convert-JsonObject $rawDocument 'Dashboard publication schema mismatch.'" in value
+    assert "Convert-JsonObject $document.metrics 'Dashboard metrics are not valid JSON.'" in value
+    assert "$fieldCountsValid" not in value
     assert "Confirm-DashboardResearchEvidence" in value
     assert "Dashboard evidence authority mismatch" in value
     assert "$hypothesisScopes[$hypothesis]" in value
@@ -205,6 +208,8 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "duplicate regime receipt field",
         "case-colliding regime receipt field",
         "over-depth authenticated JSON",
+        "escaped duplicate publication field",
+        "escaped duplicate metrics field",
         "invalid regime portfolio scope",
         "invalid regime portfolio cash",
         "unreconciled regime portfolio",
