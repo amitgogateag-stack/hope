@@ -564,6 +564,20 @@ Set-PublicationEvidence $duplicateRegimeField $duplicateFieldEvidence
 Assert-Rejected 'duplicate regime receipt field' $duplicateRegimeField `
     'Dashboard regime evidence mismatch.'
 
+$caseCollidingRegimeField = New-Publication
+$caseCollisionEvidence = $caseCollidingRegimeField.evidence | ConvertFrom-Json
+$caseCollisionBound = $caseCollisionEvidence.regime_evidence.USA
+$caseCollisionBound.receipt = $caseCollisionBound.receipt.Replace(
+    '{"generated_at":',
+    '{"Schema":"hope.synthetic-regime-receipt.v1","generated_at":'
+)
+$caseCollisionBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($caseCollisionBound.receipt)
+)
+Set-PublicationEvidence $caseCollidingRegimeField $caseCollisionEvidence
+Assert-Rejected 'case-colliding regime receipt field' $caseCollidingRegimeField `
+    'Dashboard regime evidence mismatch.'
+
 $tamperedRegimeEligibility = New-Publication
 $tamperedEligibilityEvidence = $tamperedRegimeEligibility.evidence | ConvertFrom-Json
 $tamperedEligibilityBound = $tamperedEligibilityEvidence.regime_evidence.INDIA

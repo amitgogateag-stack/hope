@@ -137,7 +137,7 @@ function Confirm-UniqueJsonProperties(
 ) {
     if ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
         $names = [System.Collections.Generic.HashSet[string]]::new(
-            [System.StringComparer]::Ordinal
+            [System.StringComparer]::OrdinalIgnoreCase
         )
         foreach ($property in $Element.EnumerateObject()) {
             if (-not $names.Add($property.Name)) {
