@@ -279,7 +279,7 @@ function Convert-RegimePortfolioNumber(
         $Value -cnotmatch '^-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?$') {
         throw $Message
     }
-    $number = [double]::Zero
+    $number = [double]0
     if (-not [double]::TryParse(
             $Value,
             [Globalization.NumberStyles]::Float,
