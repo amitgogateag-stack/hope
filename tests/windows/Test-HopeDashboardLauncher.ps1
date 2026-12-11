@@ -109,11 +109,34 @@ function New-ResearchEvidence {
     }
     $regimes = @('BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS')
     foreach ($market in @('INDIA', 'USA')) {
+        $otherMarket = if ($market -eq 'INDIA') { 'USA' } else { 'INDIA' }
+        $history = @([ordered]@{
+            config_sha256 = 'd' * 64
+            decision_at = '2026-12-03T15:59:00+00:00'
+            disposition = 'NO_TRADE'
+            fresh_until = $null
+            input_sha256 = $null
+            label = 'UNKNOWN'
+            reason = 'AMBIGUOUS_FEATURES'
+            session_end = $null
+        })
         $regimeReceipt = Json-Text ([ordered]@{
             generated_at = '2026-12-03T15:59:30+00:00'
             market = $market
             postgres_major = 16
-            projection = [ordered]@{ schema = 'hope.dashboard.synthetic-regimes.v1' }
+            projection = [ordered]@{
+                markets = [ordered]@{
+                    $market = [ordered]@{
+                        freshness = 'UNAVAILABLE'
+                        history = $history
+                    }
+                    $otherMarket = [ordered]@{
+                        freshness = 'UNAVAILABLE'
+                        history = @()
+                    }
+                }
+                schema = 'hope.dashboard.synthetic-regimes.v1'
+            }
             schema = 'hope.synthetic-regime-receipt.v1'
             source_commit = $sourceCommit
             tested_commit = $testedCommit
@@ -412,6 +435,19 @@ $missingBullEvidence = $missingBull.evidence | ConvertFrom-Json
 $missingBullEvidence.ranking_evidence.INDIA.PSObject.Properties.Remove('BULL_TREND')
 Set-PublicationEvidence $missingBull $missingBullEvidence
 Assert-Rejected 'missing bull ranking' $missingBull 'Dashboard ranking regime set mismatch.'
+
+$missingRegimeMarkets = New-Publication
+$missingRegimeEvidence = $missingRegimeMarkets.evidence | ConvertFrom-Json
+$missingRegimeBound = $missingRegimeEvidence.regime_evidence.INDIA
+$missingRegimeReceipt = $missingRegimeBound.receipt | ConvertFrom-Json
+$missingRegimeReceipt.projection.PSObject.Properties.Remove('markets')
+$missingRegimeBound.receipt = Json-Text $missingRegimeReceipt
+$missingRegimeBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($missingRegimeBound.receipt)
+)
+Set-PublicationEvidence $missingRegimeMarkets $missingRegimeEvidence
+Assert-Rejected 'missing regime markets' $missingRegimeMarkets `
+    'Dashboard regime projection mismatch.'
 
 $crossedHoldout = New-Publication
 $crossedHoldoutEvidence = $crossedHoldout.evidence | ConvertFrom-Json
