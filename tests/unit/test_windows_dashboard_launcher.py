@@ -93,6 +93,9 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Dashboard metrics digest mismatch" in value
     assert "Dashboard metrics are not bound to evidence" in value
     assert "Dashboard receipt set mismatch" in value
+    assert "Confirm-UniqueJsonProperties" in value
+    assert "HashSet[string]" in value
+    assert "StringComparer]::Ordinal" in value
     assert "Confirm-DashboardResearchEvidence" in value
     assert "Dashboard evidence authority mismatch" in value
     assert "$hypothesisScopes[$hypothesis]" in value
@@ -194,6 +197,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "non-canonical raw regime timestamp",
         "future regime receipt",
         "incorrect regime freshness",
+        "duplicate regime receipt field",
         "invalid regime portfolio scope",
         "invalid regime portfolio cash",
         "unreconciled regime portfolio",

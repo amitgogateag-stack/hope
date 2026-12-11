@@ -131,12 +131,42 @@ function Confirm-ExactFields($Value, [string[]] $Expected, [string] $Message) {
     }
 }
 
+function Confirm-UniqueJsonProperties(
+    [System.Text.Json.JsonElement] $Element,
+    [string] $Message
+) {
+    if ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Object) {
+        $names = [System.Collections.Generic.HashSet[string]]::new(
+            [System.StringComparer]::Ordinal
+        )
+        foreach ($property in $Element.EnumerateObject()) {
+            if (-not $names.Add($property.Name)) {
+                throw $Message
+            }
+            Confirm-UniqueJsonProperties $property.Value $Message
+        }
+    }
+    elseif ($Element.ValueKind -eq [System.Text.Json.JsonValueKind]::Array) {
+        foreach ($item in $Element.EnumerateArray()) {
+            Confirm-UniqueJsonProperties $item $Message
+        }
+    }
+}
+
 function Convert-JsonObject([string] $Raw, [string] $Message) {
+    $document = $null
     try {
+        $document = [System.Text.Json.JsonDocument]::Parse($Raw)
+        Confirm-UniqueJsonProperties $document.RootElement $Message
         $value = $Raw | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
         throw $Message
+    }
+    finally {
+        if ($null -ne $document) {
+            $document.Dispose()
+        }
     }
     if ($null -eq $value -or $value -isnot [pscustomobject]) {
         throw $Message

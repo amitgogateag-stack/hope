@@ -550,6 +550,20 @@ Set-PublicationEvidence $incorrectRegimeFreshness $incorrectFreshnessEvidence
 Assert-Rejected 'incorrect regime freshness' $incorrectRegimeFreshness `
     'Dashboard regime projection mismatch.'
 
+$duplicateRegimeField = New-Publication
+$duplicateFieldEvidence = $duplicateRegimeField.evidence | ConvertFrom-Json
+$duplicateFieldBound = $duplicateFieldEvidence.regime_evidence.USA
+$duplicateFieldBound.receipt = $duplicateFieldBound.receipt.Replace(
+    '{"generated_at":',
+    '{"schema":"hope.synthetic-regime-receipt.v1","generated_at":'
+)
+$duplicateFieldBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($duplicateFieldBound.receipt)
+)
+Set-PublicationEvidence $duplicateRegimeField $duplicateFieldEvidence
+Assert-Rejected 'duplicate regime receipt field' $duplicateRegimeField `
+    'Dashboard regime evidence mismatch.'
+
 $tamperedRegimeEligibility = New-Publication
 $tamperedEligibilityEvidence = $tamperedRegimeEligibility.evidence | ConvertFrom-Json
 $tamperedEligibilityBound = $tamperedEligibilityEvidence.regime_evidence.INDIA
