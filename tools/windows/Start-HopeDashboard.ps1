@@ -194,9 +194,20 @@ function Confirm-BoundJson(
 function Confirm-RegimeProjection($Receipt, [string] $Market) {
     $message = 'Dashboard regime projection mismatch.'
     $generated = [DateTimeOffset]::MinValue
-    if ($Receipt.generated_at -isnot [string] -or
-        $Receipt.generated_at -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
-        -not [DateTimeOffset]::TryParse($Receipt.generated_at, [ref]$generated)) {
+    if ($Receipt.generated_at -is [string]) {
+        if ($Receipt.generated_at -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+            -not [DateTimeOffset]::TryParse($Receipt.generated_at, [ref]$generated)) {
+            throw $message
+        }
+    }
+    elseif ($Receipt.generated_at -is [DateTimeOffset]) {
+        $generated = $Receipt.generated_at
+    }
+    elseif ($Receipt.generated_at -is [DateTime] -and
+        $Receipt.generated_at.Kind -ne [DateTimeKind]::Unspecified) {
+        $generated = [DateTimeOffset]$Receipt.generated_at
+    }
+    else {
         throw $message
     }
     $projection = $Receipt.projection
