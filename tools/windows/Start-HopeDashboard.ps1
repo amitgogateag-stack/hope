@@ -191,6 +191,57 @@ function Confirm-BoundJson(
     return Convert-JsonObject $raw $Message
 }
 
+function Confirm-RegimeProjection($Receipt, [string] $Market) {
+    $message = 'Dashboard regime projection mismatch.'
+    $generated = [DateTimeOffset]::MinValue
+    if ($Receipt.generated_at -is [string]) {
+        if ($Receipt.generated_at -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+            -not [DateTimeOffset]::TryParse($Receipt.generated_at, [ref]$generated)) {
+            throw $message
+        }
+    }
+    elseif ($Receipt.generated_at -is [DateTimeOffset]) {
+        $generated = $Receipt.generated_at
+    }
+    elseif ($Receipt.generated_at -is [DateTime] -and
+        $Receipt.generated_at.Kind -ne [DateTimeKind]::Unspecified) {
+        $generated = [DateTimeOffset]$Receipt.generated_at
+    }
+    else {
+        throw $message
+    }
+    $projection = $Receipt.projection
+    Confirm-ExactFields $projection @('markets', 'schema') $message
+    if ($projection.schema -cne 'hope.dashboard.synthetic-regimes.v1') {
+        throw $message
+    }
+    $markets = @('INDIA', 'USA')
+    Confirm-ExactFields $projection.markets $markets $message
+    foreach ($name in $markets) {
+        $payload = $projection.markets.$name
+        if ($null -eq $payload -or $payload -isnot [pscustomobject]) {
+            throw $message
+        }
+        $fields = @($payload.PSObject.Properties.Name)
+        $allowed = @(
+            'eligibility_at_decision', 'freshness', 'history',
+            'portfolio_at_decision'
+        )
+        if ($fields -notcontains 'freshness' -or
+            $fields -notcontains 'history' -or
+            @($fields | Where-Object { $_ -cnotin $allowed }).Count -ne 0 -or
+            $payload.freshness -cnotin @('CURRENT', 'STALE', 'UNAVAILABLE') -or
+            $payload.history -isnot [System.Array] -or
+            @($payload.history).Count -gt 12) {
+            throw $message
+        }
+        if (($name -ceq $Market -and @($payload.history).Count -eq 0) -or
+            ($name -cne $Market -and @($payload.history).Count -ne 0)) {
+            throw $message
+        }
+    }
+}
+
 function Confirm-DashboardResearchEvidence(
     [string] $RawEvidence,
     [string] $ExpectedSource,
@@ -276,6 +327,7 @@ function Confirm-DashboardResearchEvidence(
             "$($regime.postgres_major)" -cne $ExpectedPostgresMajor) {
             throw 'Dashboard regime evidence mismatch.'
         }
+        Confirm-RegimeProjection $regime $market
 
         Confirm-ExactFields $evidence.holdout_evidence.$market $hypotheses `
             'Dashboard holdout evidence mismatch.'
