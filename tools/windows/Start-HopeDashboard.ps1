@@ -213,6 +213,46 @@ function Convert-RegimeTimestamp($Value, [string] $Message) {
     return $stamp
 }
 
+function Confirm-RegimeTimestampLexemes([string] $RawReceipt, [string] $Message) {
+    $document = $null
+    try {
+        $document = [System.Text.Json.JsonDocument]::Parse($RawReceipt)
+        $root = $document.RootElement
+        $canonical = '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})$'
+        $timestamps = @($root.GetProperty('generated_at'))
+        foreach ($market in @('INDIA', 'USA')) {
+            $payload = $root.GetProperty('projection').GetProperty('markets').GetProperty($market)
+            foreach ($row in $payload.GetProperty('history').EnumerateArray()) {
+                $timestamps += $row.GetProperty('decision_at')
+                foreach ($optional in @('session_end', 'fresh_until')) {
+                    $value = $row.GetProperty($optional)
+                    if ($value.ValueKind -ne [System.Text.Json.JsonValueKind]::Null) {
+                        $timestamps += $value
+                    }
+                }
+            }
+            $portfolio = [System.Text.Json.JsonElement]::new()
+            if ($payload.TryGetProperty('portfolio_at_decision', [ref]$portfolio)) {
+                $timestamps += $portfolio.GetProperty('as_of')
+            }
+        }
+        foreach ($timestamp in $timestamps) {
+            if ($timestamp.ValueKind -ne [System.Text.Json.JsonValueKind]::String -or
+                $timestamp.GetString() -cnotmatch $canonical) {
+                throw $Message
+            }
+        }
+    }
+    catch {
+        throw $Message
+    }
+    finally {
+        if ($null -ne $document) {
+            $document.Dispose()
+        }
+    }
+}
+
 function Confirm-RegimeEligibility(
     $Value,
     [string] $Market,
@@ -612,8 +652,9 @@ function Confirm-RegimePortfolioIdentity(
     }
 }
 
-function Confirm-RegimeProjection($Receipt, [string] $Market) {
+function Confirm-RegimeProjection($Receipt, [string] $RawReceipt, [string] $Market) {
     $message = 'Dashboard regime projection mismatch.'
+    Confirm-RegimeTimestampLexemes $RawReceipt $message
     $generated = Convert-RegimeTimestamp $Receipt.generated_at $message
     $projection = $Receipt.projection
     Confirm-ExactFields $projection @('markets', 'schema') $message
@@ -796,7 +837,7 @@ function Confirm-DashboardResearchEvidence(
             "$($regime.postgres_major)" -cne $ExpectedPostgresMajor) {
             throw 'Dashboard regime evidence mismatch.'
         }
-        Confirm-RegimeProjection $regime $market
+        Confirm-RegimeProjection $regime $evidence.regime_evidence.$market.receipt $market
 
         Confirm-ExactFields $evidence.holdout_evidence.$market $hypotheses `
             'Dashboard holdout evidence mismatch.'
