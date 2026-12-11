@@ -362,6 +362,22 @@ function Assert-Rejected([string] $Name, $Publication, [string] $Message) {
     throw "$Name unexpectedly passed."
 }
 
+$overDepthRaw = '{"value":' + ('[' * 33) + 'null' + (']' * 33) + '}'
+try {
+    Convert-JsonObject $overDepthRaw 'Authenticated JSON nesting exceeds the limit.' |
+        Out-Null
+}
+catch {
+    if ($_.Exception.Message -cne 'Authenticated JSON nesting exceeds the limit.') {
+        throw
+    }
+    Write-Host 'PASS over-depth authenticated JSON'
+    $overDepthRaw = $null
+}
+if ($null -ne $overDepthRaw) {
+    throw 'over-depth authenticated JSON unexpectedly passed.'
+}
+
 $bounded = [System.IO.MemoryStream]::new($utf8.GetBytes('12345678'))
 try {
     $boundedResult = Read-BoundedStreamBytes $bounded 8 `

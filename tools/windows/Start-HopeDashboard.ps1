@@ -156,7 +156,11 @@ function Confirm-UniqueJsonProperties(
 function Convert-JsonObject([string] $Raw, [string] $Message) {
     $document = $null
     try {
-        $document = [System.Text.Json.JsonDocument]::Parse($Raw)
+        $options = [System.Text.Json.JsonDocumentOptions]::new()
+        $options.MaxDepth = 32
+        $options.CommentHandling = [System.Text.Json.JsonCommentHandling]::Disallow
+        $options.AllowTrailingCommas = $false
+        $document = [System.Text.Json.JsonDocument]::Parse($Raw, $options)
         Confirm-UniqueJsonProperties $document.RootElement $Message
         $value = $Raw | ConvertFrom-Json -ErrorAction Stop
     }
