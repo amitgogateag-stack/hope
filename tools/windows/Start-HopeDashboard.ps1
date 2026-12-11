@@ -652,10 +652,18 @@ function Confirm-RegimePortfolioIdentity(
     }
 }
 
-function Confirm-RegimeProjection($Receipt, [string] $RawReceipt, [string] $Market) {
+function Confirm-RegimeProjection(
+    $Receipt,
+    [string] $RawReceipt,
+    [DateTimeOffset] $ObservedAt,
+    [string] $Market
+) {
     $message = 'Dashboard regime projection mismatch.'
     Confirm-RegimeTimestampLexemes $RawReceipt $message
     $generated = Convert-RegimeTimestamp $Receipt.generated_at $message
+    if ($generated -gt $ObservedAt) {
+        throw $message
+    }
     $projection = $Receipt.projection
     Confirm-ExactFields $projection @('markets', 'schema') $message
     if ($projection.schema -cne 'hope.dashboard.synthetic-regimes.v1') {
@@ -756,7 +764,8 @@ function Confirm-DashboardResearchEvidence(
     [string] $RawEvidence,
     [string] $ExpectedSource,
     [string] $ExpectedTested,
-    [string] $ExpectedPostgresMajor
+    [string] $ExpectedPostgresMajor,
+    [DateTimeOffset] $ObservedAt
 ) {
     $evidence = Convert-JsonObject $RawEvidence 'Dashboard evidence schema mismatch.'
     Confirm-ExactFields $evidence @(
@@ -837,7 +846,8 @@ function Confirm-DashboardResearchEvidence(
             "$($regime.postgres_major)" -cne $ExpectedPostgresMajor) {
             throw 'Dashboard regime evidence mismatch.'
         }
-        Confirm-RegimeProjection $regime $evidence.regime_evidence.$market.receipt $market
+        Confirm-RegimeProjection $regime `
+            $evidence.regime_evidence.$market.receipt $ObservedAt $market
 
         Confirm-ExactFields $evidence.holdout_evidence.$market $hypotheses `
             'Dashboard holdout evidence mismatch.'
@@ -1308,7 +1318,7 @@ function Confirm-DashboardPublicationBytes(
         throw "Dashboard evidence digest mismatch."
     }
     Confirm-DashboardResearchEvidence $document.evidence $ExpectedSource `
-        $ExpectedTested "$($document.postgres_major)"
+        $ExpectedTested "$($document.postgres_major)" $Now
     if ($document.metrics -isnot [string] -or
         (Get-Sha256Hex ($utf8.GetBytes($document.metrics))) -cne $document.metrics_sha256) {
         throw "Dashboard metrics digest mismatch."
