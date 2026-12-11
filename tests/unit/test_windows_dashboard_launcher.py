@@ -106,6 +106,7 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "GetProperty('portfolio_at_decision'" in value
     assert "Convert-RegimeTimestamp $row.decision_at" in value
     assert "$generated -gt $ObservedAt" in value
+    assert "$payload.freshness -cne $expectedFreshness" in value
     assert "^[0-9]{4}-[0-9]{2}-[0-9]{2}T" in value
     assert "$row.config_sha256 -cnotmatch '^[0-9a-f]{64}$'" in value
     assert "Confirm-RegimeEligibility $payload.eligibility_at_decision" in value
@@ -192,6 +193,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "tampered regime eligibility",
         "non-canonical raw regime timestamp",
         "future regime receipt",
+        "incorrect regime freshness",
         "invalid regime portfolio scope",
         "invalid regime portfolio cash",
         "unreconciled regime portfolio",

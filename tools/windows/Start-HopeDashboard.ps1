@@ -749,6 +749,24 @@ function Confirm-RegimeProjection(
                 }
             }
         }
+        $expectedFreshness = 'UNAVAILABLE'
+        if (@($payload.history).Count -gt 0) {
+            $latest = @($payload.history)[-1]
+            if ($null -ne $latest.fresh_until) {
+                $deadline = Convert-RegimeTimestamp $latest.fresh_until $message
+                $expectedFreshness = if ($generated -le $deadline) {
+                    'CURRENT'
+                } else {
+                    'STALE'
+                }
+            }
+            elseif ($latest.reason -ceq 'STALE_SESSION') {
+                $expectedFreshness = 'STALE'
+            }
+        }
+        if ($payload.freshness -cne $expectedFreshness) {
+            throw $message
+        }
         if ($fields -contains 'eligibility_at_decision') {
             Confirm-RegimeEligibility $payload.eligibility_at_decision $name `
                 @($payload.history)[-1].label $message

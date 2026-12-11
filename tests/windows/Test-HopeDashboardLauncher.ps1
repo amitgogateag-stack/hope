@@ -537,6 +537,19 @@ Set-PublicationEvidence $futureRegimeReceipt $futureRegimeEvidence
 Assert-Rejected 'future regime receipt' $futureRegimeReceipt `
     'Dashboard regime projection mismatch.'
 
+$incorrectRegimeFreshness = New-Publication
+$incorrectFreshnessEvidence = $incorrectRegimeFreshness.evidence | ConvertFrom-Json
+$incorrectFreshnessBound = $incorrectFreshnessEvidence.regime_evidence.USA
+$incorrectFreshnessReceipt = $incorrectFreshnessBound.receipt | ConvertFrom-Json
+$incorrectFreshnessReceipt.projection.markets.USA.freshness = 'CURRENT'
+$incorrectFreshnessBound.receipt = Json-Text $incorrectFreshnessReceipt
+$incorrectFreshnessBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($incorrectFreshnessBound.receipt)
+)
+Set-PublicationEvidence $incorrectRegimeFreshness $incorrectFreshnessEvidence
+Assert-Rejected 'incorrect regime freshness' $incorrectRegimeFreshness `
+    'Dashboard regime projection mismatch.'
+
 $tamperedRegimeEligibility = New-Publication
 $tamperedEligibilityEvidence = $tamperedRegimeEligibility.evidence | ConvertFrom-Json
 $tamperedEligibilityBound = $tamperedEligibilityEvidence.regime_evidence.INDIA
