@@ -102,6 +102,7 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "hope.dashboard.synthetic-regimes.v1" in value
     assert "$projection.markets $markets" in value
     assert "Convert-RegimeTimestamp $row.decision_at" in value
+    assert "^[0-9]{4}-[0-9]{2}-[0-9]{2}T" in value
     assert "$row.config_sha256 -cnotmatch '^[0-9a-f]{64}$'" in value
     assert "Confirm-RegimeEligibility $payload.eligibility_at_decision" in value
     assert "'REGIME_UNKNOWN'" in value
@@ -183,6 +184,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "missing bull ranking",
         "missing regime markets",
         "invalid regime history digest",
+        "non-ISO regime timestamp",
         "tampered regime eligibility",
         "invalid regime portfolio scope",
         "invalid regime portfolio cash",
