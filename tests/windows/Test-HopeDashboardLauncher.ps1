@@ -497,6 +497,20 @@ Set-PublicationEvidence $invalidRegimeHistory $invalidRegimeEvidence
 Assert-Rejected 'invalid regime history digest' $invalidRegimeHistory `
     'Dashboard regime projection mismatch.'
 
+$nonIsoRegimeTimestamp = New-Publication
+$nonIsoTimestampEvidence = $nonIsoRegimeTimestamp.evidence | ConvertFrom-Json
+$nonIsoTimestampBound = $nonIsoTimestampEvidence.regime_evidence.USA
+$nonIsoTimestampReceipt = $nonIsoTimestampBound.receipt | ConvertFrom-Json
+$nonIsoTimestampReceipt.projection.markets.USA.history[0].decision_at = `
+    '2026/12/03 15:59:00+00:00'
+$nonIsoTimestampBound.receipt = Json-Text $nonIsoTimestampReceipt
+$nonIsoTimestampBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($nonIsoTimestampBound.receipt)
+)
+Set-PublicationEvidence $nonIsoRegimeTimestamp $nonIsoTimestampEvidence
+Assert-Rejected 'non-ISO regime timestamp' $nonIsoRegimeTimestamp `
+    'Dashboard regime projection mismatch.'
+
 $tamperedRegimeEligibility = New-Publication
 $tamperedEligibilityEvidence = $tamperedRegimeEligibility.evidence | ConvertFrom-Json
 $tamperedEligibilityBound = $tamperedEligibilityEvidence.regime_evidence.INDIA

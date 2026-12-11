@@ -194,7 +194,8 @@ function Confirm-BoundJson(
 function Convert-RegimeTimestamp($Value, [string] $Message) {
     $stamp = [DateTimeOffset]::MinValue
     if ($Value -is [string]) {
-        if ($Value -cnotmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+        if ($Value -cnotmatch `
+                '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
             -not [DateTimeOffset]::TryParse($Value, [ref]$stamp)) {
             throw $Message
         }
