@@ -108,6 +108,13 @@ function New-ResearchEvidence {
         RSI2_REVERSAL = @('SIDEWAYS', 'SHORT_TERM_REVERSAL')
     }
     $regimes = @('BEAR_TREND', 'BULL_TREND', 'RECOVERY', 'SIDEWAYS')
+    $eligibilityFamilies = @(
+        'CROSS_SECTIONAL_MOMENTUM', 'FIFTY_TWO_WEEK_HIGH',
+        'TIME_SERIES_TREND', 'LOW_VOLATILITY_DEFENSIVE',
+        'QUALITY_DEFENSIVE', 'MULTIFACTOR_QMV',
+        'SECTOR_INDUSTRY_MOMENTUM', 'SHORT_TERM_REVERSAL',
+        'EARNINGS_DRIFT', 'VALUE_RECOVERY'
+    )
     foreach ($market in @('INDIA', 'USA')) {
         $otherMarket = if ($market -eq 'INDIA') { 'USA' } else { 'INDIA' }
         $history = @([ordered]@{
@@ -127,6 +134,9 @@ function New-ResearchEvidence {
             projection = [ordered]@{
                 markets = [ordered]@{
                     $market = [ordered]@{
+                        eligibility_at_decision = @($eligibilityFamilies | ForEach-Object {
+                            [ordered]@{ family = $_; reason = 'REGIME_UNKNOWN' }
+                        })
                         freshness = 'UNAVAILABLE'
                         history = $history
                     }
@@ -460,6 +470,20 @@ $invalidRegimeBound.sha256 = Get-Sha256Hex (
 )
 Set-PublicationEvidence $invalidRegimeHistory $invalidRegimeEvidence
 Assert-Rejected 'invalid regime history digest' $invalidRegimeHistory `
+    'Dashboard regime projection mismatch.'
+
+$tamperedRegimeEligibility = New-Publication
+$tamperedEligibilityEvidence = $tamperedRegimeEligibility.evidence | ConvertFrom-Json
+$tamperedEligibilityBound = $tamperedEligibilityEvidence.regime_evidence.INDIA
+$tamperedEligibilityReceipt = $tamperedEligibilityBound.receipt | ConvertFrom-Json
+$tamperedEligibilityReceipt.projection.markets.INDIA.eligibility_at_decision[0].reason = `
+    'ELIGIBLE_FOR_RESEARCH'
+$tamperedEligibilityBound.receipt = Json-Text $tamperedEligibilityReceipt
+$tamperedEligibilityBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($tamperedEligibilityBound.receipt)
+)
+Set-PublicationEvidence $tamperedRegimeEligibility $tamperedEligibilityEvidence
+Assert-Rejected 'tampered regime eligibility' $tamperedRegimeEligibility `
     'Dashboard regime projection mismatch.'
 
 $crossedHoldout = New-Publication
