@@ -443,6 +443,37 @@ if ($result.Slot -ne 1 -or $result.AgeSeconds -ne 30) {
 }
 Write-Host 'PASS valid publication'
 
+$escapedDuplicatePublication = $utf8.GetString((Encode-Json (New-Publication)))
+$escapedDuplicatePublication = $escapedDuplicatePublication.Replace(
+    '{"source":',
+    ('{"\u0073ource":"' + ('c' * 40) + '","source":')
+)
+try {
+    Confirm-DashboardPublicationBytes ($utf8.GetBytes($escapedDuplicatePublication)) `
+        $sourceCommit $testedCommit 390 $now | Out-Null
+}
+catch {
+    if ($_.Exception.Message -cne 'Dashboard publication schema mismatch.') {
+        throw
+    }
+    Write-Host 'PASS escaped duplicate publication field'
+    $escapedDuplicatePublication = $null
+}
+if ($null -ne $escapedDuplicatePublication) {
+    throw 'escaped duplicate publication field unexpectedly passed.'
+}
+
+$escapedDuplicateMetrics = New-Publication
+$escapedDuplicateMetrics.metrics = $escapedDuplicateMetrics.metrics.Replace(
+    '{"evidence_sha256":',
+    ('{"\u0065vidence_sha256":"' + ('f' * 64) + '","evidence_sha256":')
+)
+$escapedDuplicateMetrics.metrics_sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($escapedDuplicateMetrics.metrics)
+)
+Assert-Rejected 'escaped duplicate metrics field' $escapedDuplicateMetrics `
+    'Dashboard metrics are not valid JSON.'
+
 $stale = New-Publication
 $stale.research_started_at = '2026-12-03T15:49:00+00:00'
 $stale.research_finished_at = '2026-12-03T15:50:00+00:00'
