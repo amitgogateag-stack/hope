@@ -212,6 +212,60 @@ function Convert-RegimeTimestamp($Value, [string] $Message) {
     return $stamp
 }
 
+function Confirm-RegimeEligibility(
+    $Value,
+    [string] $Market,
+    [string] $Label,
+    [string] $Message
+) {
+    if ($Value -isnot [System.Array]) {
+        throw $Message
+    }
+    $families = @(
+        'CROSS_SECTIONAL_MOMENTUM', 'FIFTY_TWO_WEEK_HIGH',
+        'TIME_SERIES_TREND', 'LOW_VOLATILITY_DEFENSIVE',
+        'QUALITY_DEFENSIVE', 'MULTIFACTOR_QMV',
+        'SECTOR_INDUSTRY_MOMENTUM', 'SHORT_TERM_REVERSAL',
+        'EARNINGS_DRIFT', 'VALUE_RECOVERY'
+    )
+    $eligibleRegimes = @{
+        CROSS_SECTIONAL_MOMENTUM = @('BULL_TREND', 'RECOVERY')
+        FIFTY_TWO_WEEK_HIGH = @('BULL_TREND', 'RECOVERY')
+        TIME_SERIES_TREND = @('BULL_TREND', 'BEAR_TREND')
+        LOW_VOLATILITY_DEFENSIVE = @('BEAR_TREND', 'SIDEWAYS')
+        QUALITY_DEFENSIVE = @('BEAR_TREND', 'SIDEWAYS', 'RECOVERY')
+        MULTIFACTOR_QMV = @('BEAR_TREND', 'SIDEWAYS')
+        SECTOR_INDUSTRY_MOMENTUM = @('BULL_TREND')
+        SHORT_TERM_REVERSAL = @('SIDEWAYS', 'RECOVERY')
+        EARNINGS_DRIFT = @('BULL_TREND', 'SIDEWAYS', 'RECOVERY')
+        VALUE_RECOVERY = @('SIDEWAYS', 'RECOVERY')
+    }
+    $items = @($Value)
+    if ($items.Count -ne $families.Count) {
+        throw $Message
+    }
+    for ($index = 0; $index -lt $families.Count; $index += 1) {
+        $item = $items[$index]
+        $family = $families[$index]
+        Confirm-ExactFields $item @('family', 'reason') $Message
+        $reason = if ($Label -ceq 'UNKNOWN') {
+            'REGIME_UNKNOWN'
+        }
+        elseif ($family -ceq 'EARNINGS_DRIFT' -and $Market -cne 'USA') {
+            'FAMILY_MARKET_INELIGIBLE'
+        }
+        elseif ($eligibleRegimes[$family] -cnotcontains $Label) {
+            'FAMILY_REGIME_INELIGIBLE'
+        }
+        else {
+            'ELIGIBLE_FOR_RESEARCH'
+        }
+        if ($item.family -cne $family -or $item.reason -cne $reason) {
+            throw $Message
+        }
+    }
+}
+
 function Confirm-RegimeProjection($Receipt, [string] $Market) {
     $message = 'Dashboard regime projection mismatch.'
     $generated = Convert-RegimeTimestamp $Receipt.generated_at $message
@@ -299,6 +353,10 @@ function Confirm-RegimeProjection($Receipt, [string] $Market) {
                     throw $message
                 }
             }
+        }
+        if ($fields -contains 'eligibility_at_decision') {
+            Confirm-RegimeEligibility $payload.eligibility_at_decision $name `
+                @($payload.history)[-1].label $message
         }
     }
 }
