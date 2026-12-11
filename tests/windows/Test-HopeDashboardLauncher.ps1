@@ -567,6 +567,28 @@ Set-PublicationEvidence $unreconciledRegimePortfolioRatio $unreconciledRatioEvid
 Assert-Rejected 'unreconciled regime portfolio ratio' `
     $unreconciledRegimePortfolioRatio 'Dashboard regime projection mismatch.'
 
+$unroundedRegimePortfolioArithmetic = New-Publication
+$unroundedArithmeticEvidence = $unroundedRegimePortfolioArithmetic.evidence | ConvertFrom-Json
+$unroundedArithmeticBound = $unroundedArithmeticEvidence.regime_evidence.USA
+$unroundedArithmeticReceipt = $unroundedArithmeticBound.receipt | ConvertFrom-Json
+$unroundedArithmeticPortfolio = `
+    $unroundedArithmeticReceipt.projection.markets.USA.portfolio_at_decision
+$unroundedArithmeticPortfolio.realized_pnl = `
+    '12345678901234567890123456789012345678'
+$unroundedArithmeticPortfolio.unrealized_pnl = '0.5'
+$unroundedArithmeticPortfolio.gross_pnl = `
+    '12345678901234567890123456789012345678.5'
+$unroundedArithmeticPortfolio.total_pnl = `
+    '12345678901234567890123456789012345676.5'
+$unroundedArithmeticBound.receipt = Json-Text $unroundedArithmeticReceipt
+$unroundedArithmeticBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($unroundedArithmeticBound.receipt)
+)
+Set-PublicationEvidence $unroundedRegimePortfolioArithmetic `
+    $unroundedArithmeticEvidence
+Assert-Rejected 'unrounded regime portfolio arithmetic' `
+    $unroundedRegimePortfolioArithmetic 'Dashboard regime projection mismatch.'
+
 $crossedHoldout = New-Publication
 $crossedHoldoutEvidence = $crossedHoldout.evidence | ConvertFrom-Json
 $crossedHoldoutBound = $crossedHoldoutEvidence.holdout_evidence.INDIA.BREAKOUT

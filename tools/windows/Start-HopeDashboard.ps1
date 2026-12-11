@@ -330,6 +330,54 @@ function Convert-RegimePortfolioDecimal(
     }
 }
 
+function Round-RegimePortfolioDecimal($Value) {
+    $coefficient = [System.Numerics.BigInteger]$Value.Coefficient
+    $scale = [int]$Value.Scale
+    if ($coefficient -eq 0) {
+        return [pscustomobject]@{
+            Coefficient = [System.Numerics.BigInteger]0
+            Scale = 0
+        }
+    }
+    $negative = $coefficient.Sign -lt 0
+    $magnitude = [System.Numerics.BigInteger]::Abs($coefficient)
+    $digits = $magnitude.ToString(
+        [Globalization.CultureInfo]::InvariantCulture
+    ).Length
+    if ($digits -gt 38) {
+        $discarded = $digits - 38
+        $divisor = [System.Numerics.BigInteger]::Pow(
+            [System.Numerics.BigInteger]10,
+            $discarded
+        )
+        $remainder = [System.Numerics.BigInteger]0
+        $magnitude = [System.Numerics.BigInteger]::DivRem(
+            $magnitude,
+            $divisor,
+            [ref]$remainder
+        )
+        $twiceRemainder = $remainder * 2
+        if ($twiceRemainder -gt $divisor -or
+            ($twiceRemainder -eq $divisor -and $magnitude % 2 -ne 0)) {
+            $magnitude = $magnitude + [System.Numerics.BigInteger]1
+        }
+        $scale -= $discarded
+        while ($magnitude.ToString(
+                [Globalization.CultureInfo]::InvariantCulture
+            ).Length -gt 38 -and $magnitude % 10 -eq 0) {
+            $magnitude /= [System.Numerics.BigInteger]10
+            $scale--
+        }
+    }
+    if ($negative) {
+        $magnitude = -$magnitude
+    }
+    return [pscustomobject]@{
+        Coefficient = $magnitude
+        Scale = $scale
+    }
+}
+
 function Add-RegimePortfolioDecimals($Left, $Right) {
     $scale = [Math]::Max([int]$Left.Scale, [int]$Right.Scale)
     $leftCoefficient = $Left.Coefficient * [System.Numerics.BigInteger]::Pow(
@@ -340,10 +388,10 @@ function Add-RegimePortfolioDecimals($Left, $Right) {
         [System.Numerics.BigInteger]10,
         $scale - [int]$Right.Scale
     )
-    return [pscustomobject]@{
+    return Round-RegimePortfolioDecimal ([pscustomobject]@{
         Coefficient = $leftCoefficient + $rightCoefficient
         Scale = $scale
-    }
+    })
 }
 
 function Subtract-RegimePortfolioDecimals($Left, $Right) {
