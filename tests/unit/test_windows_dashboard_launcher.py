@@ -111,6 +111,10 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Convert-RegimePortfolioDecimal $Value.$field" in value
     assert "Test-RegimePortfolioDecimalEqual $sectorLongs" in value
     assert "Subtract-RegimePortfolioDecimals $exact.gross_pnl $exact.commissions" in value
+    assert "Divide-RegimePortfolioDecimals $exact.cash $exact.equity" in value
+    assert "0.88385826771653543307086614173228346457" in NATIVE_TEST.read_text(
+        encoding="utf-8"
+    )
     assert "CompareOrdinal($priorSector, $sector.sector)" in value
     assert "Dashboard ranking regime set mismatch" in value
     assert "$result.policy_sha256 -cne $ranking.policy_sha256" in value
@@ -182,6 +186,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "invalid regime portfolio scope",
         "invalid regime portfolio cash",
         "unreconciled regime portfolio",
+        "unreconciled regime portfolio ratio",
         "crossed holdout scope",
         "tampered sideways ranking",
         "detached ranking policy",
