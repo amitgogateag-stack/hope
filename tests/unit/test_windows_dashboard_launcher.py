@@ -101,6 +101,8 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "Confirm-RegimeProjection $regime $market" in value
     assert "hope.dashboard.synthetic-regimes.v1" in value
     assert "$projection.markets $markets" in value
+    assert "Convert-RegimeTimestamp $row.decision_at" in value
+    assert "$row.config_sha256 -cnotmatch '^[0-9a-f]{64}$'" in value
     assert "Dashboard ranking regime set mismatch" in value
     assert "$result.policy_sha256 -cne $ranking.policy_sha256" in value
     assert "$expectedStudySha256s.Count -lt 2" in value
@@ -166,6 +168,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "incomplete receipt set",
         "missing bull ranking",
         "missing regime markets",
+        "invalid regime history digest",
         "crossed holdout scope",
         "tampered sideways ranking",
         "detached ranking policy",
