@@ -107,6 +107,8 @@ def test_launcher_requires_fresh_digest_bound_runtime_publication():
     assert "'REGIME_UNKNOWN'" in value
     assert "Confirm-RegimePortfolioIdentity $payload.portfolio_at_decision" in value
     assert "$Value.regime_input_sha256 -cne $Decision.input_sha256" in value
+    assert "Convert-RegimePortfolioNumber $Value.$field" in value
+    assert "CompareOrdinal($priorSector, $sector.sector)" in value
     assert "Dashboard ranking regime set mismatch" in value
     assert "$result.policy_sha256 -cne $ranking.policy_sha256" in value
     assert "$expectedStudySha256s.Count -lt 2" in value
@@ -175,6 +177,7 @@ def test_native_adversarial_contract_covers_stale_identity_and_digest_failures()
         "invalid regime history digest",
         "tampered regime eligibility",
         "invalid regime portfolio scope",
+        "invalid regime portfolio cash",
         "crossed holdout scope",
         "tampered sideways ranking",
         "detached ranking policy",
