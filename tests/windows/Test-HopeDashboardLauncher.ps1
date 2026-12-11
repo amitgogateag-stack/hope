@@ -535,6 +535,20 @@ Set-PublicationEvidence $invalidRegimePortfolioCash $invalidPortfolioCashEvidenc
 Assert-Rejected 'invalid regime portfolio cash' $invalidRegimePortfolioCash `
     'Dashboard regime projection mismatch.'
 
+$unreconciledRegimePortfolio = New-Publication
+$unreconciledPortfolioEvidence = $unreconciledRegimePortfolio.evidence | ConvertFrom-Json
+$unreconciledPortfolioBound = $unreconciledPortfolioEvidence.regime_evidence.INDIA
+$unreconciledPortfolioReceipt = $unreconciledPortfolioBound.receipt | ConvertFrom-Json
+$unreconciledPortfolioReceipt.projection.markets.INDIA.portfolio_at_decision.net_exposure = `
+    '1'
+$unreconciledPortfolioBound.receipt = Json-Text $unreconciledPortfolioReceipt
+$unreconciledPortfolioBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($unreconciledPortfolioBound.receipt)
+)
+Set-PublicationEvidence $unreconciledRegimePortfolio $unreconciledPortfolioEvidence
+Assert-Rejected 'unreconciled regime portfolio' $unreconciledRegimePortfolio `
+    'Dashboard regime projection mismatch.'
+
 $crossedHoldout = New-Publication
 $crossedHoldoutEvidence = $crossedHoldout.evidence | ConvertFrom-Json
 $crossedHoldoutBound = $crossedHoldoutEvidence.holdout_evidence.INDIA.BREAKOUT

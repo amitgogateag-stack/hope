@@ -295,6 +295,69 @@ function Convert-RegimePortfolioNumber(
     return $number
 }
 
+function Convert-RegimePortfolioDecimal(
+    [string] $Value,
+    [string] $Message
+) {
+    $match = [regex]::Match(
+        $Value,
+        '^(?<sign>-?)(?<integer>[0-9]+)(?:\.(?<fraction>[0-9]+))?(?:[Ee](?<exponent>[+-]?[0-9]+))?$'
+    )
+    if (-not $match.Success) {
+        throw $Message
+    }
+    $exponent = 0
+    if ($match.Groups['exponent'].Success -and -not [int]::TryParse(
+            $match.Groups['exponent'].Value,
+            [Globalization.NumberStyles]::Integer,
+            [Globalization.CultureInfo]::InvariantCulture,
+            [ref]$exponent
+        )) {
+        throw $Message
+    }
+    $fraction = $match.Groups['fraction'].Value
+    $digits = $match.Groups['integer'].Value + $fraction
+    $coefficient = [System.Numerics.BigInteger]::Parse(
+        $digits,
+        [Globalization.CultureInfo]::InvariantCulture
+    )
+    if ($match.Groups['sign'].Value -ceq '-') {
+        $coefficient = -$coefficient
+    }
+    return [pscustomobject]@{
+        Coefficient = $coefficient
+        Scale = $fraction.Length - $exponent
+    }
+}
+
+function Add-RegimePortfolioDecimals($Left, $Right) {
+    $scale = [Math]::Max([int]$Left.Scale, [int]$Right.Scale)
+    $leftCoefficient = $Left.Coefficient * [System.Numerics.BigInteger]::Pow(
+        [System.Numerics.BigInteger]10,
+        $scale - [int]$Left.Scale
+    )
+    $rightCoefficient = $Right.Coefficient * [System.Numerics.BigInteger]::Pow(
+        [System.Numerics.BigInteger]10,
+        $scale - [int]$Right.Scale
+    )
+    return [pscustomobject]@{
+        Coefficient = $leftCoefficient + $rightCoefficient
+        Scale = $scale
+    }
+}
+
+function Subtract-RegimePortfolioDecimals($Left, $Right) {
+    $negative = [pscustomobject]@{
+        Coefficient = -$Right.Coefficient
+        Scale = $Right.Scale
+    }
+    return Add-RegimePortfolioDecimals $Left $negative
+}
+
+function Test-RegimePortfolioDecimalEqual($Left, $Right) {
+    return (Subtract-RegimePortfolioDecimals $Left $Right).Coefficient -eq 0
+}
+
 function Confirm-RegimePortfolioIdentity(
     $Value,
     [string] $Market,
@@ -322,12 +385,14 @@ function Confirm-RegimePortfolioIdentity(
         throw $Message
     }
     $numbers = @{}
+    $exact = @{}
     foreach ($field in @(
             'long_gross_exposure', 'short_gross_exposure', 'net_exposure',
             'drawdown', 'cash', 'equity', 'total_pnl', 'commissions',
             'realized_pnl', 'unrealized_pnl', 'gross_pnl'
         )) {
         $numbers[$field] = Convert-RegimePortfolioNumber $Value.$field $false $Message
+        $exact[$field] = Convert-RegimePortfolioDecimal $Value.$field $Message
     }
     foreach ($field in @(
             'gross_to_equity', 'cash_to_equity',
@@ -345,6 +410,9 @@ function Confirm-RegimePortfolioIdentity(
         throw $Message
     }
     $priorSector = $null
+    $zero = Convert-RegimePortfolioDecimal '0' $Message
+    $sectorLongs = $zero
+    $sectorShorts = $zero
     foreach ($sector in @($Value.sectors)) {
         Confirm-ExactFields $sector @(
             'sector', 'long_exposure', 'short_exposure'
@@ -360,7 +428,26 @@ function Confirm-RegimePortfolioIdentity(
         if ($long -lt 0 -or $short -lt 0 -or $long + $short -le 0) {
             throw $Message
         }
+        $sectorLongs = Add-RegimePortfolioDecimals $sectorLongs `
+            (Convert-RegimePortfolioDecimal $sector.long_exposure $Message)
+        $sectorShorts = Add-RegimePortfolioDecimals $sectorShorts `
+            (Convert-RegimePortfolioDecimal $sector.short_exposure $Message)
         $priorSector = $sector.sector
+    }
+    if (-not (Test-RegimePortfolioDecimalEqual $sectorLongs $exact.long_gross_exposure) -or
+        -not (Test-RegimePortfolioDecimalEqual $sectorShorts $exact.short_gross_exposure) -or
+        -not (Test-RegimePortfolioDecimalEqual `
+            (Subtract-RegimePortfolioDecimals $exact.long_gross_exposure $exact.short_gross_exposure) `
+            $exact.net_exposure) -or
+        -not (Test-RegimePortfolioDecimalEqual `
+            (Add-RegimePortfolioDecimals $exact.cash $exact.net_exposure) $exact.equity) -or
+        -not (Test-RegimePortfolioDecimalEqual `
+            (Add-RegimePortfolioDecimals $exact.realized_pnl $exact.unrealized_pnl) `
+            $exact.gross_pnl) -or
+        -not (Test-RegimePortfolioDecimalEqual `
+            (Subtract-RegimePortfolioDecimals $exact.gross_pnl $exact.commissions) `
+            $exact.total_pnl)) {
+        throw $Message
     }
 }
 
