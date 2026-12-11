@@ -141,24 +141,28 @@ function New-ResearchEvidence {
                         history = $history
                         portfolio_at_decision = [ordered]@{
                             as_of = '2026-12-03T15:59:00+00:00'
-                            cash = '100'
-                            cash_to_equity = '1'
-                            commissions = '0'
+                            cash = '898'
+                            cash_to_equity = '0.88385826771653543307086614173228346457'
+                            commissions = '2'
                             currency = $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' })
                             drawdown = '0'
-                            equity = '100'
-                            gross_pnl = '0'
-                            gross_to_equity = '0'
-                            long_gross_exposure = '0'
-                            max_exit_bars_at_observed_volume = '0'
-                            net_exposure = '0'
+                            equity = '1016'
+                            gross_pnl = '18'
+                            gross_to_equity = '0.34842519685039370078740157480314960630'
+                            long_gross_exposure = '236'
+                            max_exit_bars_at_observed_volume = '0.02'
+                            net_exposure = '118'
                             realized_pnl = '0'
                             regime_input_sha256 = $null
                             scope_sha256 = 'e' * 64
-                            sectors = @()
-                            short_gross_exposure = '0'
-                            total_pnl = '0'
-                            unrealized_pnl = '0'
+                            sectors = @([ordered]@{
+                                sector = 'TECHNOLOGY'
+                                long_exposure = '236'
+                                short_exposure = '118'
+                            })
+                            short_gross_exposure = '118'
+                            total_pnl = '16'
+                            unrealized_pnl = '18'
                         }
                     }
                     $otherMarket = [ordered]@{
@@ -548,6 +552,20 @@ $unreconciledPortfolioBound.sha256 = Get-Sha256Hex (
 Set-PublicationEvidence $unreconciledRegimePortfolio $unreconciledPortfolioEvidence
 Assert-Rejected 'unreconciled regime portfolio' $unreconciledRegimePortfolio `
     'Dashboard regime projection mismatch.'
+
+$unreconciledRegimePortfolioRatio = New-Publication
+$unreconciledRatioEvidence = $unreconciledRegimePortfolioRatio.evidence | ConvertFrom-Json
+$unreconciledRatioBound = $unreconciledRatioEvidence.regime_evidence.USA
+$unreconciledRatioReceipt = $unreconciledRatioBound.receipt | ConvertFrom-Json
+$unreconciledRatioReceipt.projection.markets.USA.portfolio_at_decision.gross_to_equity = `
+    '0.3'
+$unreconciledRatioBound.receipt = Json-Text $unreconciledRatioReceipt
+$unreconciledRatioBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($unreconciledRatioBound.receipt)
+)
+Set-PublicationEvidence $unreconciledRegimePortfolioRatio $unreconciledRatioEvidence
+Assert-Rejected 'unreconciled regime portfolio ratio' `
+    $unreconciledRegimePortfolioRatio 'Dashboard regime projection mismatch.'
 
 $crossedHoldout = New-Publication
 $crossedHoldoutEvidence = $crossedHoldout.evidence | ConvertFrom-Json

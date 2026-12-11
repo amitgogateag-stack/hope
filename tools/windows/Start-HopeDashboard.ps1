@@ -358,6 +358,93 @@ function Test-RegimePortfolioDecimalEqual($Left, $Right) {
     return (Subtract-RegimePortfolioDecimals $Left $Right).Coefficient -eq 0
 }
 
+function Divide-RegimePortfolioDecimals($Numerator, $Denominator, [string] $Message) {
+    if ($Denominator.Coefficient -eq 0) {
+        throw $Message
+    }
+    if ($Numerator.Coefficient -eq 0) {
+        return [pscustomobject]@{
+            Coefficient = [System.Numerics.BigInteger]0
+            Scale = 0
+        }
+    }
+    $negative = ($Numerator.Coefficient.Sign -lt 0) -xor
+        ($Denominator.Coefficient.Sign -lt 0)
+    $numeratorCoefficient = [System.Numerics.BigInteger]::Abs(
+        $Numerator.Coefficient
+    )
+    $denominatorCoefficient = [System.Numerics.BigInteger]::Abs(
+        $Denominator.Coefficient
+    )
+    $shift = [int]$Denominator.Scale - [int]$Numerator.Scale
+    if ($shift -ge 0) {
+        $numeratorCoefficient *= [System.Numerics.BigInteger]::Pow(
+            [System.Numerics.BigInteger]10,
+            $shift
+        )
+    }
+    else {
+        $denominatorCoefficient *= [System.Numerics.BigInteger]::Pow(
+            [System.Numerics.BigInteger]10,
+            -$shift
+        )
+    }
+    $numeratorDigits = $numeratorCoefficient.ToString(
+        [Globalization.CultureInfo]::InvariantCulture
+    ).Length
+    $denominatorDigits = $denominatorCoefficient.ToString(
+        [Globalization.CultureInfo]::InvariantCulture
+    ).Length
+    $adjusted = $numeratorDigits - $denominatorDigits
+    if ($adjusted -ge 0) {
+        if ($numeratorCoefficient -lt $denominatorCoefficient *
+                [System.Numerics.BigInteger]::Pow(
+                    [System.Numerics.BigInteger]10,
+                    $adjusted
+                )) {
+            $adjusted--
+        }
+    }
+    elseif ($numeratorCoefficient * [System.Numerics.BigInteger]::Pow(
+                [System.Numerics.BigInteger]10,
+                -$adjusted
+            ) -lt $denominatorCoefficient) {
+        $adjusted--
+    }
+    $scale = 37 - $adjusted
+    if ($scale -ge 0) {
+        $numeratorCoefficient *= [System.Numerics.BigInteger]::Pow(
+            [System.Numerics.BigInteger]10,
+            $scale
+        )
+    }
+    else {
+        $denominatorCoefficient *= [System.Numerics.BigInteger]::Pow(
+            [System.Numerics.BigInteger]10,
+            -$scale
+        )
+    }
+    $remainder = [System.Numerics.BigInteger]0
+    $coefficient = [System.Numerics.BigInteger]::DivRem(
+        $numeratorCoefficient,
+        $denominatorCoefficient,
+        [ref]$remainder
+    )
+    $twiceRemainder = $remainder * 2
+    if ($twiceRemainder -gt $denominatorCoefficient -or
+        ($twiceRemainder -eq $denominatorCoefficient -and
+            $coefficient % 2 -ne 0)) {
+        $coefficient++
+    }
+    if ($negative) {
+        $coefficient = -$coefficient
+    }
+    return [pscustomobject]@{
+        Coefficient = $coefficient
+        Scale = $scale
+    }
+}
+
 function Confirm-RegimePortfolioIdentity(
     $Value,
     [string] $Market,
@@ -399,6 +486,12 @@ function Confirm-RegimePortfolioIdentity(
             'max_exit_bars_at_observed_volume'
         )) {
         $numbers[$field] = Convert-RegimePortfolioNumber $Value.$field $true $Message
+        if ($null -ne $Value.$field) {
+            $exact[$field] = Convert-RegimePortfolioDecimal $Value.$field $Message
+        }
+        else {
+            $exact[$field] = $null
+        }
     }
     if ($numbers.long_gross_exposure -lt 0 -or
         $numbers.short_gross_exposure -lt 0 -or
@@ -447,6 +540,25 @@ function Confirm-RegimePortfolioIdentity(
         -not (Test-RegimePortfolioDecimalEqual `
             (Subtract-RegimePortfolioDecimals $exact.gross_pnl $exact.commissions) `
             $exact.total_pnl)) {
+        throw $Message
+    }
+    if ($numbers.equity -gt 0) {
+        if ($null -eq $exact.gross_to_equity -or
+            $null -eq $exact.cash_to_equity -or
+            -not (Test-RegimePortfolioDecimalEqual `
+                (Divide-RegimePortfolioDecimals `
+                    (Add-RegimePortfolioDecimals `
+                        $exact.long_gross_exposure $exact.short_gross_exposure) `
+                    $exact.equity $Message) `
+                $exact.gross_to_equity) -or
+            -not (Test-RegimePortfolioDecimalEqual `
+                (Divide-RegimePortfolioDecimals $exact.cash $exact.equity $Message) `
+                $exact.cash_to_equity)) {
+            throw $Message
+        }
+    }
+    elseif ($null -ne $exact.gross_to_equity -or
+        $null -ne $exact.cash_to_equity) {
         throw $Message
     }
 }
