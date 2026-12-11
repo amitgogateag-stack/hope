@@ -266,6 +266,34 @@ function Confirm-RegimeEligibility(
     }
 }
 
+function Confirm-RegimePortfolioIdentity(
+    $Value,
+    [string] $Market,
+    $Decision,
+    [string] $Message
+) {
+    Confirm-ExactFields $Value @(
+        'as_of', 'cash', 'cash_to_equity', 'commissions', 'currency',
+        'drawdown', 'equity', 'gross_pnl', 'gross_to_equity',
+        'long_gross_exposure', 'max_exit_bars_at_observed_volume',
+        'net_exposure', 'realized_pnl', 'regime_input_sha256', 'scope_sha256',
+        'sectors', 'short_gross_exposure', 'total_pnl', 'unrealized_pnl'
+    ) $Message
+    if ($null -eq $Decision) {
+        throw $Message
+    }
+    $asOf = Convert-RegimeTimestamp $Value.as_of $Message
+    $decisionAt = Convert-RegimeTimestamp $Decision.decision_at $Message
+    $currency = if ($Market -ceq 'INDIA') { 'INR' } else { 'USD' }
+    if ($Value.currency -cne $currency -or
+        $Value.scope_sha256 -isnot [string] -or
+        $Value.scope_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $Value.regime_input_sha256 -cne $Decision.input_sha256 -or
+        $asOf -ne $decisionAt) {
+        throw $Message
+    }
+}
+
 function Confirm-RegimeProjection($Receipt, [string] $Market) {
     $message = 'Dashboard regime projection mismatch.'
     $generated = Convert-RegimeTimestamp $Receipt.generated_at $message
@@ -357,6 +385,10 @@ function Confirm-RegimeProjection($Receipt, [string] $Market) {
         if ($fields -contains 'eligibility_at_decision') {
             Confirm-RegimeEligibility $payload.eligibility_at_decision $name `
                 @($payload.history)[-1].label $message
+        }
+        if ($fields -contains 'portfolio_at_decision') {
+            Confirm-RegimePortfolioIdentity $payload.portfolio_at_decision $name `
+                @($payload.history)[-1] $message
         }
     }
 }

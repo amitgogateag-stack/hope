@@ -139,6 +139,27 @@ function New-ResearchEvidence {
                         })
                         freshness = 'UNAVAILABLE'
                         history = $history
+                        portfolio_at_decision = [ordered]@{
+                            as_of = '2026-12-03T15:59:00+00:00'
+                            cash = '100'
+                            cash_to_equity = '1'
+                            commissions = '0'
+                            currency = $(if ($market -eq 'INDIA') { 'INR' } else { 'USD' })
+                            drawdown = '0'
+                            equity = '100'
+                            gross_pnl = '0'
+                            gross_to_equity = '0'
+                            long_gross_exposure = '0'
+                            max_exit_bars_at_observed_volume = '0'
+                            net_exposure = '0'
+                            realized_pnl = '0'
+                            regime_input_sha256 = $null
+                            scope_sha256 = 'e' * 64
+                            sectors = @()
+                            short_gross_exposure = '0'
+                            total_pnl = '0'
+                            unrealized_pnl = '0'
+                        }
                     }
                     $otherMarket = [ordered]@{
                         freshness = 'UNAVAILABLE'
@@ -484,6 +505,20 @@ $tamperedEligibilityBound.sha256 = Get-Sha256Hex (
 )
 Set-PublicationEvidence $tamperedRegimeEligibility $tamperedEligibilityEvidence
 Assert-Rejected 'tampered regime eligibility' $tamperedRegimeEligibility `
+    'Dashboard regime projection mismatch.'
+
+$invalidRegimePortfolio = New-Publication
+$invalidPortfolioEvidence = $invalidRegimePortfolio.evidence | ConvertFrom-Json
+$invalidPortfolioBound = $invalidPortfolioEvidence.regime_evidence.INDIA
+$invalidPortfolioReceipt = $invalidPortfolioBound.receipt | ConvertFrom-Json
+$invalidPortfolioReceipt.projection.markets.INDIA.portfolio_at_decision.scope_sha256 = `
+    'invalid'
+$invalidPortfolioBound.receipt = Json-Text $invalidPortfolioReceipt
+$invalidPortfolioBound.sha256 = Get-Sha256Hex (
+    $utf8.GetBytes($invalidPortfolioBound.receipt)
+)
+Set-PublicationEvidence $invalidRegimePortfolio $invalidPortfolioEvidence
+Assert-Rejected 'invalid regime portfolio scope' $invalidRegimePortfolio `
     'Dashboard regime projection mismatch.'
 
 $crossedHoldout = New-Publication
