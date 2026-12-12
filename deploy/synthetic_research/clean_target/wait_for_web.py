@@ -27,7 +27,7 @@ def read(o, route):
     return payload
 
 
-def wait_until_ready(expected_index, timeout=30, *, opener=None,
+def wait_until_ready(expected_assets, timeout=30, *, opener=None,
                      clock=time.monotonic, epoch=time.time, sleep=time.sleep):
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     deadline = clock() + timeout
@@ -39,8 +39,10 @@ def wait_until_ready(expected_index, timeout=30, *, opener=None,
                 raise
             sleep(min(0.1, remaining))
             continue
-        if hashlib.sha256(page).digest() != expected_index:
-            raise ValueError("unexpected clean dashboard page")
+        for route, expected in expected_assets.items():
+            asset = page if route == "/" else read(opener, route)
+            if hashlib.sha256(asset).digest() != expected:
+                raise ValueError(f"unexpected clean dashboard asset: {route}")
         publication = publication_status(json.loads(read(opener, "/current.json")), epoch())
         if (publication["state"] != "CURRENT" or publication["integrity_valid"] is not True
                 or not 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS):
@@ -50,5 +52,13 @@ def wait_until_ready(expected_index, timeout=30, *, opener=None,
 
 
 if __name__ == "__main__":
-    index = trusted_file(Path(__file__).resolve().with_name("index.html"), LIMIT)
-    wait_until_ready(hashlib.sha256(index).digest())
+    directory = Path(__file__).resolve().parent
+    assets = {
+        route: hashlib.sha256(trusted_file(directory / name, LIMIT)).digest()
+        for route, name in (
+            ("/", "index.html"),
+            ("/runtime.js", "runtime.js"),
+            ("/synthetic.js", "verified_renderer.js"),
+        )
+    }
+    wait_until_ready(assets)
