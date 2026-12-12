@@ -36,6 +36,22 @@ def command(*args):
     return subprocess.check_output(args, text=True, timeout=30)
 
 
+def parse_journal_rows(raw):
+    """Decode journal JSON lines without hiding malformed source evidence."""
+    entries = []
+    invalid_lines = []
+    for line_number, line in enumerate(raw.splitlines(), 1):
+        try:
+            row = json.loads(line)
+        except (TypeError, ValueError):
+            row = None
+        if type(row) is not dict:
+            invalid_lines.append(line_number)
+            continue
+        entries.append(row)
+    return entries, invalid_lines
+
+
 def summarize(entries, first, last):
     published = Counter()
     publication_digests = {}
@@ -506,6 +522,7 @@ def runtime_acceptance(report):
             report.get("reused_publication_invocations") == {}
         ),
         "trusted_runtime_event_provenance": report.get("untrusted_runtime_events") == [],
+        "valid_journal_json_lines": report.get("invalid_journal_lines") == [],
         "valid_journal_timestamps": report.get("invalid_journal_timestamps") == [],
         "no_invalid_publication_events": report.get("invalid_publication_events") == [],
         "publication_slots_match_journal": report.get("publication_slot_mismatches") == [],
@@ -640,8 +657,9 @@ def main():
                    "-o", "json", "--no-pager",
                    "--output-fields=MESSAGE,INVOCATION_ID,_SYSTEMD_INVOCATION_ID,_PID,UNIT,MESSAGE_ID,"
                    "CPU_USAGE_NSEC,MEMORY_PEAK")
-    entries = [json.loads(row) for row in rows.splitlines()]
+    entries, invalid_journal_lines = parse_journal_rows(rows)
     report = summarize(entries, args.first_slot, end)
+    report["invalid_journal_lines"] = invalid_journal_lines
     report["refresh_service_resources"] = refresh_resource_accounting(entries, args.first_slot, end)
     if end < min(now // 300, args.first_slot + args.slots - 1):
         open_slots = summarize(entries, end + 1, now // 300)
