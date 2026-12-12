@@ -460,6 +460,36 @@ def test_publication_is_bound_to_its_exact_lifecycle_event_counts():
     assert result["lifecycle_sequences_by_invocation"] == {
         invocation: {name: ["RESERVED", "CREATED", "CLEANED"]},
     }
+    assert result["lifecycle_at_publication_by_invocation"] == {
+        invocation: [{
+            "events": {"RESERVED": 1, "CREATED": 1, "CLEANED": 1},
+            "sequences": {name: ["RESERVED", "CREATED", "CLEANED"]},
+        }],
+    }
+
+
+def test_publication_snapshot_does_not_include_later_cleanup():
+    invocation = "runtime-invocation"
+    timestamp = str(10 * 300 * 1_000_000)
+    name = "hope_lab_chain_" + "8" * 32
+    events = [
+        {"lifecycle": "RESERVED", "database": name},
+        {"lifecycle": "CREATED", "database": name, "oid": 77},
+        journal_event(state="CURRENT", slot=10, publication_sha256="a" * 64),
+        {"lifecycle": "CLEANED", "database": name},
+    ]
+    entries = [
+        {"MESSAGE": json.dumps(event), "_SYSTEMD_INVOCATION_ID": invocation,
+         "__REALTIME_TIMESTAMP": timestamp}
+        for event in events
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["lifecycle_events_by_invocation"][invocation]["CLEANED"] == 1
+    snapshot = result["lifecycle_at_publication_by_invocation"][invocation][0]
+    assert snapshot["events"] == {"RESERVED": 1, "CREATED": 1}
+    assert snapshot["sequences"][name] == ["RESERVED", "CREATED"]
 
 
 def test_unknown_lifecycle_event_cannot_hide_interrupted_creation():
@@ -632,6 +662,18 @@ def acceptable_runtime():
             }
             for slot in range(100, 388)
         },
+        "lifecycle_at_publication_by_invocation": {
+            f"runtime-{slot}": [{
+                "events": {"RESERVED": 6, "CREATED": 6, "CLEANED": 6},
+                "sequences": {
+                    "hope_lab_chain_" + f"{slot:028x}{case:04x}": [
+                        "RESERVED", "CREATED", "CLEANED",
+                    ]
+                    for case in range(6)
+                },
+            }]
+            for slot in range(100, 388)
+        },
         "database_growth_bytes": 0,
         "disk_growth_kib": 0,
         "inventory_topology_valid": True,
@@ -798,6 +840,17 @@ def test_acceptance_requires_six_distinct_ordered_database_lifecycles():
     report = acceptable_runtime()
     sequences = report["lifecycle_sequences_by_invocation"]["runtime-100"]
     sequences.pop(next(iter(sequences)))
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
+
+
+def test_acceptance_rejects_cleanup_recorded_only_after_publication():
+    report = acceptable_runtime()
+    snapshot = report["lifecycle_at_publication_by_invocation"]["runtime-100"][0]
+    snapshot["events"]["CLEANED"] = 5
 
     result = runtime_acceptance(report)
 
