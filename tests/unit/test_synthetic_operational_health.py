@@ -24,6 +24,7 @@ from operational_health import (  # noqa: E402
     inventory_baseline_status,
     inventory_status,
     observe_publication,
+    parse_journal_rows,
     publication_status,
     refresh_resource_accounting,
     runtime_acceptance,
@@ -40,6 +41,19 @@ def test_observer_reads_the_publication_configured_in_the_clean_web_unit():
     start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
     state = start.split("--state ", 1)[1]
     assert PUBLICATION_PATH == Path(state) / "current.json"
+
+
+def test_malformed_journal_json_is_reported_without_exposing_line_content():
+    entries, invalid_lines = parse_journal_rows("\n".join((
+        '{"MESSAGE":"first"}',
+        'not-json secret-bearing-content',
+        '[]',
+        'null',
+        '{"MESSAGE":"last"}',
+    )))
+
+    assert entries == [{"MESSAGE": "first"}, {"MESSAGE": "last"}]
+    assert invalid_lines == [2, 3, 4]
 
 
 def publication():
@@ -540,6 +554,7 @@ def acceptable_runtime():
         "duplicate_publications": 0,
         "reused_publication_invocations": {},
         "untrusted_runtime_events": [],
+        "invalid_journal_lines": [],
         "invalid_journal_timestamps": [],
         "invalid_publication_events": [],
         "publication_slot_mismatches": [],
@@ -605,6 +620,8 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
         (lambda value: value.update(untrusted_runtime_events=[{
             "state": "CURRENT", "observed_slot": 100,
         }]), "trusted_runtime_event_provenance"),
+        (lambda value: value.update(invalid_journal_lines=[2]),
+         "valid_journal_json_lines"),
         (lambda value: value.update(invalid_journal_timestamps=[{
             "timestamp_type": "str",
         }]), "valid_journal_timestamps"),
