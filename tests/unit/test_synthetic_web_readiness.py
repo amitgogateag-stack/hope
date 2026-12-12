@@ -126,7 +126,9 @@ def test_service_unavailable_retry_remains_bounded():
     ticks = iter((0, 0.5, 1))
     sleeps = []
 
-    with pytest.raises(TimeoutError, match="did not reach readiness"):
+    with pytest.raises(TimeoutError, match=(
+        "did not reach readiness; last retryable failure: HTTP 503 /$"
+    )):
         readiness.wait_until_ready(
             EXPECTED, timeout=1, opener=opener, clock=lambda: next(ticks),
             epoch=lambda: 1, sleep=sleeps.append,
@@ -134,6 +136,38 @@ def test_service_unavailable_retry_remains_bounded():
 
     assert opener.routes == ["/"]
     assert sleeps == [0.1]
+
+
+def test_terminal_retry_diagnostic_identifies_publication_route():
+    unavailable = HTTPError(
+        readiness.BASE + "/current.json", 503, "unavailable", {}, None,
+    )
+    opener = Opener(
+        {**ASSETS, "/current.json": PUBLICATION},
+        errors=(None, None, None, unavailable),
+    )
+    ticks = iter((0, 0.5, 1))
+
+    with pytest.raises(TimeoutError, match=(
+        "last retryable failure: HTTP 503 /current.json$"
+    )):
+        readiness.wait_until_ready(
+            EXPECTED, timeout=1, opener=opener, clock=lambda: next(ticks),
+            epoch=lambda: 1, sleep=lambda _seconds: None,
+        )
+
+
+def test_terminal_retry_diagnostic_identifies_connection_refusal():
+    opener = Opener({**ASSETS, "/current.json": PUBLICATION}, failures=1)
+    ticks = iter((0, 0.5, 1))
+
+    with pytest.raises(TimeoutError, match=(
+        "last retryable failure: connection refused$"
+    )):
+        readiness.wait_until_ready(
+            EXPECTED, timeout=1, opener=opener, clock=lambda: next(ticks),
+            epoch=lambda: 1, sleep=lambda _seconds: None,
+        )
 
 
 @pytest.mark.parametrize("status", (400, 401, 403, 404, 500, 502, 504))
