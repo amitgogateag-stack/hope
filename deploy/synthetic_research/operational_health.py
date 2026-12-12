@@ -67,6 +67,7 @@ def summarize(entries, first, last):
     lifecycle_at_publication_by_invocation = defaultdict(list)
     lifecycle_by_database = {}
     created_oids = {}
+    created_oids_by_invocation = defaultdict(dict)
     invocations = {}
     overlap = 0
     invalid_publications = []
@@ -148,6 +149,7 @@ def summarize(entries, first, last):
                             for database, actions
                             in lifecycle_sequences_by_invocation[invocation].items()
                         },
+                        "created_oids": dict(created_oids_by_invocation[invocation]),
                     })
                     digest = event.get("publication_sha256")
                     if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
@@ -168,6 +170,7 @@ def summarize(entries, first, last):
                 oid = event.get("oid")
                 if action == "CREATED" and type(oid) is int and oid > 0:
                     created_oids[(invocation, database)] = oid
+                    created_oids_by_invocation[invocation][database] = oid
         db = DROP_ERROR.fullmatch(message) if attempt is not None else None
         if db and attempt is not None:
             attempt.setdefault("failed_drops", []).append(db.group(1))
@@ -217,6 +220,10 @@ def summarize(entries, first, last):
                 for database, actions in sorted(sequences.items())
             }
             for invocation, sequences in sorted(lifecycle_sequences_by_invocation.items())
+        },
+        "lifecycle_created_oids_by_invocation": {
+            invocation: dict(sorted(oids.items()))
+            for invocation, oids in sorted(created_oids_by_invocation.items())
         },
         "lifecycle_at_publication_by_invocation": {
             invocation: snapshots
@@ -543,11 +550,14 @@ def runtime_acceptance(report):
     lifecycle_sequences = report.get("lifecycle_sequences_by_invocation")
     if type(lifecycle_sequences) is not dict:
         lifecycle_sequences = {}
+    lifecycle_created_oids = report.get("lifecycle_created_oids_by_invocation")
+    if type(lifecycle_created_oids) is not dict:
+        lifecycle_created_oids = {}
     lifecycle_at_publication = report.get("lifecycle_at_publication_by_invocation")
     if type(lifecycle_at_publication) is not dict:
         lifecycle_at_publication = {}
 
-    def clean_lifecycle(events, sequences):
+    def clean_lifecycle(events, sequences, created_oids):
         return (
             type(events) is dict
             and events == {
@@ -564,6 +574,10 @@ def runtime_acceptance(report):
                 and actions == ["RESERVED", "CREATED", "CLEANED"]
                 for database, actions in sequences.items()
             )
+            and type(created_oids) is dict
+            and set(created_oids) == set(sequences)
+            and all(type(oid) is int and oid > 0 for oid in created_oids.values())
+            and len(set(created_oids.values())) == len(RECEIPTS)
         )
     exact_window = (
         type(first_slot) is int and first_slot >= 0
@@ -627,6 +641,7 @@ def runtime_acceptance(report):
                 and clean_lifecycle(
                     lifecycle_by_invocation.get(invocations[0]),
                     lifecycle_sequences.get(invocations[0]),
+                    lifecycle_created_oids.get(invocations[0]),
                 )
                 and type(lifecycle_at_publication.get(invocations[0])) is list
                 and len(lifecycle_at_publication[invocations[0]]) == 1
@@ -634,6 +649,7 @@ def runtime_acceptance(report):
                 and clean_lifecycle(
                     lifecycle_at_publication[invocations[0]][0].get("events"),
                     lifecycle_at_publication[invocations[0]][0].get("sequences"),
+                    lifecycle_at_publication[invocations[0]][0].get("created_oids"),
                 )
                 for invocations in publication_invocations.values()
             )

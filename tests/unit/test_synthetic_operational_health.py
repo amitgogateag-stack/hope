@@ -460,10 +460,14 @@ def test_publication_is_bound_to_its_exact_lifecycle_event_counts():
     assert result["lifecycle_sequences_by_invocation"] == {
         invocation: {name: ["RESERVED", "CREATED", "CLEANED"]},
     }
+    assert result["lifecycle_created_oids_by_invocation"] == {
+        invocation: {name: 77},
+    }
     assert result["lifecycle_at_publication_by_invocation"] == {
         invocation: [{
             "events": {"RESERVED": 1, "CREATED": 1, "CLEANED": 1},
             "sequences": {name: ["RESERVED", "CREATED", "CLEANED"]},
+            "created_oids": {name: 77},
         }],
     }
 
@@ -490,6 +494,7 @@ def test_publication_snapshot_does_not_include_later_cleanup():
     snapshot = result["lifecycle_at_publication_by_invocation"][invocation][0]
     assert snapshot["events"] == {"RESERVED": 1, "CREATED": 1}
     assert snapshot["sequences"][name] == ["RESERVED", "CREATED"]
+    assert snapshot["created_oids"] == {name: 77}
 
 
 def test_unknown_lifecycle_event_cannot_hide_interrupted_creation():
@@ -662,6 +667,13 @@ def acceptable_runtime():
             }
             for slot in range(100, 388)
         },
+        "lifecycle_created_oids_by_invocation": {
+            f"runtime-{slot}": {
+                "hope_lab_chain_" + f"{slot:028x}{case:04x}": slot * 10 + case + 1
+                for case in range(6)
+            }
+            for slot in range(100, 388)
+        },
         "lifecycle_at_publication_by_invocation": {
             f"runtime-{slot}": [{
                 "events": {"RESERVED": 6, "CREATED": 6, "CLEANED": 6},
@@ -669,6 +681,10 @@ def acceptable_runtime():
                     "hope_lab_chain_" + f"{slot:028x}{case:04x}": [
                         "RESERVED", "CREATED", "CLEANED",
                     ]
+                    for case in range(6)
+                },
+                "created_oids": {
+                    "hope_lab_chain_" + f"{slot:028x}{case:04x}": slot * 10 + case + 1
                     for case in range(6)
                 },
             }]
@@ -851,6 +867,33 @@ def test_acceptance_rejects_cleanup_recorded_only_after_publication():
     report = acceptable_runtime()
     snapshot = report["lifecycle_at_publication_by_invocation"]["runtime-100"][0]
     snapshot["events"]["CLEANED"] = 5
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda oids: oids.pop(next(iter(oids))),
+    lambda oids: oids.update({next(iter(oids)): True}),
+    lambda oids: oids.update({list(oids)[1]: oids[list(oids)[0]]}),
+])
+def test_acceptance_requires_six_distinct_positive_created_oids(mutation):
+    report = acceptable_runtime()
+    oids = report["lifecycle_created_oids_by_invocation"]["runtime-100"]
+    mutation(oids)
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
+
+
+def test_acceptance_requires_created_oids_before_publication():
+    report = acceptable_runtime()
+    snapshot = report["lifecycle_at_publication_by_invocation"]["runtime-100"][0]
+    snapshot["created_oids"].pop(next(iter(snapshot["created_oids"])))
 
     result = runtime_acceptance(report)
 
