@@ -45,6 +45,8 @@ def summarize(entries, first, last):
     created_oids = {}
     invocations = {}
     overlap = 0
+    invalid_publications = []
+    publication_slot_mismatches = []
     for row in entries:
         message = row.get("MESSAGE")
         invocation = row.get("_SYSTEMD_INVOCATION_ID") or row.get("INVOCATION_ID")
@@ -66,16 +68,29 @@ def summarize(entries, first, last):
             } or "state" in event:
                 event = None
         if isinstance(event, dict):
-            slot = event.get("slot", at // 300)
+            slot = event.get("slot")
+            observed_slot = at // 300
             state = event.get("state")
             runtime_event = event.get("runtime_event") == RUNTIME_EVENT
-            if (runtime_event and state == "CURRENT" and type(slot) is int
-                    and first <= slot <= last):
-                published[slot] += 1
-                digest = event.get("publication_sha256")
-                if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
-                    publication_digests.setdefault(slot, []).append(digest)
-                latest = max(latest or at, at)
+            if runtime_event and state == "CURRENT":
+                if type(slot) is not int:
+                    invalid_publications.append({
+                        "invocation": invocation,
+                        "slot_type": type(slot).__name__,
+                        "observed_slot": observed_slot,
+                    })
+                elif slot != observed_slot:
+                    publication_slot_mismatches.append({
+                        "invocation": invocation,
+                        "publication_slot": slot,
+                        "observed_slot": observed_slot,
+                    })
+                elif first <= slot <= last:
+                    published[slot] += 1
+                    digest = event.get("publication_sha256")
+                    if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
+                        publication_digests.setdefault(slot, []).append(digest)
+                    latest = max(latest or at, at)
             if runtime_event and state == "FAILED" and type(slot) is int:
                 attempt.update(slot=slot, reason=event.get("code"), stage=event.get("stage"))
             if runtime_event and state == "BUSY":
@@ -123,6 +138,8 @@ def summarize(entries, first, last):
         "publication_sha256_by_slot": {
             str(slot): digests for slot, digests in sorted(publication_digests.items())
         },
+        "invalid_publication_events": invalid_publications,
+        "publication_slot_mismatches": publication_slot_mismatches,
         "overlap_refusals": overlap, "failures": failed,
         "lifecycle_events_observed": dict(lifecycle),
         "tracked_interrupted_databases": sorted(
@@ -440,6 +457,8 @@ def runtime_acceptance(report):
         "no_failed_invocations": report.get("failed_invocations") == 0,
         "no_unaccounted_slots": report.get("unaccounted_slots") == [],
         "no_duplicate_publications": report.get("duplicate_publications") == 0,
+        "no_invalid_publication_events": report.get("invalid_publication_events") == [],
+        "publication_slots_match_journal": report.get("publication_slot_mismatches") == [],
         "every_slot_has_publication_digest": (
             exact_window
             and set(publication_digests) == {

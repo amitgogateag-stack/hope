@@ -87,6 +87,42 @@ def test_marked_runtime_publication_is_counted():
     assert result["publication_sha256_by_slot"] == {"10": [digest]}
 
 
+@pytest.mark.parametrize("slot", [None, True, "10"])
+def test_current_publication_requires_an_explicit_integer_slot(slot):
+    event = journal_event(state="CURRENT", publication_sha256="a" * 64)
+    if slot is not None:
+        event["slot"] = slot
+    result = summarize([{
+        "MESSAGE": json.dumps(event),
+        "_SYSTEMD_INVOCATION_ID": "runtime",
+        "__REALTIME_TIMESTAMP": "3000000000",
+    }], 10, 10)
+
+    assert result["successful_slots"] == 0
+    assert result["publication_sha256_by_slot"] == {}
+    assert result["invalid_publication_events"] == [{
+        "invocation": "runtime",
+        "slot_type": "NoneType" if slot is None else type(slot).__name__,
+        "observed_slot": 10,
+    }]
+
+
+def test_delayed_or_replayed_publication_does_not_fill_an_earlier_slot():
+    result = summarize([{
+        "MESSAGE": json.dumps(journal_event(
+            state="CURRENT", slot=10, publication_sha256="a" * 64
+        )),
+        "_SYSTEMD_INVOCATION_ID": "runtime",
+        "__REALTIME_TIMESTAMP": "3300000000",
+    }], 10, 11)
+
+    assert result["successful_slots"] == 0
+    assert result["slots_without_success"] == [10, 11]
+    assert result["publication_slot_mismatches"] == [{
+        "invocation": "runtime", "publication_slot": 10, "observed_slot": 11,
+    }]
+
+
 def test_resource_accounting_binds_to_a_single_publication_and_trusted_manager_record():
     publication_row = {
         "MESSAGE": json.dumps(journal_event(state="CURRENT", slot=10)),
@@ -433,6 +469,8 @@ def acceptable_runtime():
         "failed_invocations": 0,
         "unaccounted_slots": [],
         "duplicate_publications": 0,
+        "invalid_publication_events": [],
+        "publication_slot_mismatches": [],
         "overlap_refusals": 0,
         "failures_in_unsettled_slots": {},
         "publication": {
@@ -487,6 +525,11 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
          "inventory_identity_unchanged"),
         (lambda value: value.update(control_database_connections=1),
          "control_database_quiescent"),
+        (lambda value: value.update(invalid_publication_events=[{"slot_type": "bool"}]),
+         "no_invalid_publication_events"),
+        (lambda value: value.update(publication_slot_mismatches=[{
+            "publication_slot": 100, "observed_slot": 101,
+        }]), "publication_slots_match_journal"),
         (lambda value: value["timer"].update(UnitFileState="disabled"),
          "timer_active_waiting_enabled"),
     ],
