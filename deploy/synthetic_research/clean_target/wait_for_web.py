@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +32,7 @@ def wait_until_ready(expected_assets, timeout=30, *, opener=None,
                      clock=time.monotonic, epoch=time.time, sleep=time.sleep):
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     deadline = clock() + timeout
+    last_retryable_failure = None
     while (remaining := deadline - clock()) > 0:
         try:
             page = read(opener, "/")
@@ -44,19 +46,27 @@ def wait_until_ready(expected_assets, timeout=30, *, opener=None,
         except HTTPError as error:
             if error.code != 503:
                 raise
+            requested = error.geturl()
+            route = urlsplit(requested).path if isinstance(requested, str) else "<unknown>"
+            last_retryable_failure = f"HTTP 503 {route}"
             error.close()
             sleep(min(0.1, remaining))
             continue
         except URLError as error:
             if not isinstance(error.reason, ConnectionRefusedError):
                 raise
+            last_retryable_failure = "connection refused"
             sleep(min(0.1, remaining))
             continue
         if (publication["state"] != "CURRENT" or publication["integrity_valid"] is not True
                 or not 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS):
             raise ValueError("clean dashboard publication is invalid or stale")
         return publication["slot"]
-    raise TimeoutError("clean dashboard did not reach readiness")
+    detail = (
+        f"; last retryable failure: {last_retryable_failure}"
+        if last_retryable_failure else ""
+    )
+    raise TimeoutError(f"clean dashboard did not reach readiness{detail}")
 
 
 if __name__ == "__main__":
