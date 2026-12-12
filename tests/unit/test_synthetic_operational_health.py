@@ -626,7 +626,7 @@ def test_inventory_baseline_requires_exact_canonical_identity_digest():
 
 
 def acceptable_runtime():
-    publication_sha256 = "a" * 64
+    publication_sha256 = f"{387:064x}"
     return {
         "first_slot": 100,
         "last_due_slot": 387,
@@ -649,7 +649,7 @@ def acceptable_runtime():
             "age_seconds": 30, "publication_sha256": publication_sha256,
         },
         "publication_sha256_by_slot": {
-            str(slot): [publication_sha256] for slot in range(100, 388)
+            str(slot): [f"{slot:064x}"] for slot in range(100, 388)
         },
         "publication_invocations_by_slot": {
             str(slot): [f"runtime-{slot}"] for slot in range(100, 388)
@@ -840,6 +840,19 @@ def test_acceptance_binds_final_publication_bytes_to_final_journal_event():
 
     assert result["status"] == "FAIL_CLOSED"
     assert "final_publication_journal_bound" in result["failed_checks"]
+
+
+def test_acceptance_rejects_publication_digest_reuse_across_slots():
+    report = acceptable_runtime()
+    report["publication_sha256_by_slot"]["101"] = [
+        report["publication_sha256_by_slot"]["100"][0]
+    ]
+
+    result = runtime_acceptance(report)
+
+    assert result["checks"]["every_slot_has_publication_digest"] is True
+    assert result["status"] == "FAIL_CLOSED"
+    assert "unique_publication_digest_per_slot" in result["failed_checks"]
 
 
 def test_acceptance_rejects_cleanup_failure_even_after_six_cleanups():

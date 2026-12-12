@@ -594,6 +594,14 @@ def runtime_acceptance(report):
         if type(snapshot) is not dict or type(snapshot.get("created_oids")) is not dict:
             continue
         publication_identities.extend(snapshot["created_oids"].items())
+    publication_digest_values = [
+        digests[0]
+        for digests in publication_digests.values()
+        if type(digests) is list
+        and len(digests) == 1
+        and type(digests[0]) is str
+        and re.fullmatch(r"[0-9a-f]{64}", digests[0]) is not None
+    ]
     exact_window = (
         type(first_slot) is int and first_slot >= 0
         and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
@@ -636,6 +644,11 @@ def runtime_acceptance(report):
                 and re.fullmatch(r"[0-9a-f]{64}", digests[0]) is not None
                 for digests in publication_digests.values()
             )
+        ),
+        "unique_publication_digest_per_slot": (
+            exact_window
+            and len(publication_digest_values) == ACCEPTANCE_SLOTS
+            and len(set(publication_digest_values)) == ACCEPTANCE_SLOTS
         ),
         "every_publication_has_clean_lifecycle": (
             exact_window
