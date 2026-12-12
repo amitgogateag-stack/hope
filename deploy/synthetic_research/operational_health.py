@@ -39,6 +39,7 @@ def command(*args):
 def summarize(entries, first, last):
     published = Counter()
     publication_digests = {}
+    publication_slots_by_invocation = defaultdict(set)
     latest = None
     lifecycle = Counter()
     lifecycle_by_database = {}
@@ -87,6 +88,7 @@ def summarize(entries, first, last):
                     })
                 elif first <= slot <= last:
                     published[slot] += 1
+                    publication_slots_by_invocation[invocation].add(slot)
                     digest = event.get("publication_sha256")
                     if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
                         publication_digests.setdefault(slot, []).append(digest)
@@ -137,6 +139,11 @@ def summarize(entries, first, last):
         "duplicate_publications": sum(count - 1 for count in published.values()),
         "publication_sha256_by_slot": {
             str(slot): digests for slot, digests in sorted(publication_digests.items())
+        },
+        "reused_publication_invocations": {
+            invocation: sorted(slots)
+            for invocation, slots in sorted(publication_slots_by_invocation.items())
+            if len(slots) > 1
         },
         "invalid_publication_events": invalid_publications,
         "publication_slot_mismatches": publication_slot_mismatches,
@@ -457,6 +464,9 @@ def runtime_acceptance(report):
         "no_failed_invocations": report.get("failed_invocations") == 0,
         "no_unaccounted_slots": report.get("unaccounted_slots") == [],
         "no_duplicate_publications": report.get("duplicate_publications") == 0,
+        "one_publication_slot_per_invocation": (
+            report.get("reused_publication_invocations") == {}
+        ),
         "no_invalid_publication_events": report.get("invalid_publication_events") == [],
         "publication_slots_match_journal": report.get("publication_slot_mismatches") == [],
         "every_slot_has_publication_digest": (
