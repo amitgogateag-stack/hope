@@ -868,6 +868,23 @@ def test_acceptance_derives_publication_invocation_uniqueness_from_slot_map():
     assert "unique_publication_invocation_per_slot" in result["failed_checks"]
 
 
+def test_acceptance_rejects_lifecycle_evidence_unbound_to_a_publication():
+    report = acceptable_runtime()
+    report["lifecycle_events_by_invocation"]["unbound-runtime"] = {
+        "RESERVED": 1,
+    }
+    report["lifecycle_sequences_by_invocation"]["unbound-runtime"] = {
+        "hope_lab_chain_" + "f" * 32: ["RESERVED"],
+    }
+    report["lifecycle_created_oids_by_invocation"]["unbound-runtime"] = {}
+
+    result = runtime_acceptance(report)
+
+    assert result["checks"]["every_publication_has_clean_lifecycle"] is True
+    assert result["status"] == "FAIL_CLOSED"
+    assert "no_unbound_lifecycle_invocations" in result["failed_checks"]
+
+
 def test_acceptance_rejects_cleanup_failure_even_after_six_cleanups():
     report = acceptable_runtime()
     report["lifecycle_events_by_invocation"]["runtime-100"]["CLEANUP_FAILED"] = 1

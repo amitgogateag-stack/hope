@@ -610,6 +610,7 @@ def runtime_acceptance(report):
         and type(invocations[0]) is str
         and invocations[0]
     ]
+    publication_invocation_set = set(publication_invocation_values)
     exact_window = (
         type(first_slot) is int and first_slot >= 0
         and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
@@ -638,7 +639,20 @@ def runtime_acceptance(report):
         "unique_publication_invocation_per_slot": (
             exact_window
             and len(publication_invocation_values) == ACCEPTANCE_SLOTS
-            and len(set(publication_invocation_values)) == ACCEPTANCE_SLOTS
+            and len(publication_invocation_set) == ACCEPTANCE_SLOTS
+        ),
+        "no_unbound_lifecycle_invocations": (
+            exact_window
+            and len(publication_invocation_set) == ACCEPTANCE_SLOTS
+            and all(
+                set(evidence) == publication_invocation_set
+                for evidence in (
+                    lifecycle_by_invocation,
+                    lifecycle_sequences,
+                    lifecycle_created_oids,
+                    lifecycle_at_publication,
+                )
+            )
         ),
         "trusted_runtime_event_provenance": report.get("untrusted_runtime_events") == [],
         "valid_journal_json_lines": report.get("invalid_journal_lines") == [],
