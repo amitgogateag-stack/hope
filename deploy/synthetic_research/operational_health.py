@@ -30,6 +30,9 @@ ACCEPTANCE_SLOTS = 288
 MAX_PUBLICATION_AGE_SECONDS = 390
 RESOURCE_ACCOUNTING_MESSAGE = "ae8f7b866b0347b9af31fe1c80b127c0"
 RESOURCE_FIELDS = {"cpu_nanoseconds": "CPU_USAGE_NSEC", "memory_peak_bytes": "MEMORY_PEAK"}
+LIFECYCLE_EVENTS = frozenset({
+    "RESERVED", "CREATED", "CLEANED", "CLEANUP_FAILED", "RECOVERED",
+})
 
 
 def command(*args):
@@ -56,8 +59,11 @@ def summarize(entries, first, last):
     published = Counter()
     publication_digests = {}
     publication_slots_by_invocation = defaultdict(set)
+    publication_invocations_by_slot = defaultdict(list)
     latest = None
     lifecycle = Counter()
+    lifecycle_by_invocation = defaultdict(Counter)
+    lifecycle_sequences_by_invocation = defaultdict(lambda: defaultdict(list))
     lifecycle_by_database = {}
     created_oids = {}
     invocations = {}
@@ -133,6 +139,7 @@ def summarize(entries, first, last):
                 elif first <= slot <= last:
                     published[slot] += 1
                     publication_slots_by_invocation[invocation].add(slot)
+                    publication_invocations_by_slot[slot].append(invocation)
                     digest = event.get("publication_sha256")
                     if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
                         publication_digests.setdefault(slot, []).append(digest)
@@ -142,10 +149,12 @@ def summarize(entries, first, last):
             if runtime_event and state == "BUSY":
                 overlap += 1
             action = event.get("lifecycle")
-            if action in {"CLEANED", "CLEANUP_FAILED", "RECOVERED"}:
+            if action in LIFECYCLE_EVENTS:
                 lifecycle[action] += 1
+                lifecycle_by_invocation[invocation][action] += 1
             database = event.get("database")
-            if action and isinstance(database, str):
+            if action in LIFECYCLE_EVENTS and isinstance(database, str):
+                lifecycle_sequences_by_invocation[invocation][database].append(action)
                 lifecycle_by_database[database] = {"event": action, "invocation": invocation}
                 oid = event.get("oid")
                 if action == "CREATED" and type(oid) is int and oid > 0:
@@ -184,6 +193,21 @@ def summarize(entries, first, last):
         "duplicate_publications": sum(count - 1 for count in published.values()),
         "publication_sha256_by_slot": {
             str(slot): digests for slot, digests in sorted(publication_digests.items())
+        },
+        "publication_invocations_by_slot": {
+            str(slot): invocations
+            for slot, invocations in sorted(publication_invocations_by_slot.items())
+        },
+        "lifecycle_events_by_invocation": {
+            invocation: dict(counts)
+            for invocation, counts in sorted(lifecycle_by_invocation.items())
+        },
+        "lifecycle_sequences_by_invocation": {
+            invocation: {
+                database: actions
+                for database, actions in sorted(sequences.items())
+            }
+            for invocation, sequences in sorted(lifecycle_sequences_by_invocation.items())
         },
         "reused_publication_invocations": {
             invocation: sorted(slots)
@@ -496,6 +520,15 @@ def runtime_acceptance(report):
     publication_digests = report.get("publication_sha256_by_slot")
     if type(publication_digests) is not dict:
         publication_digests = {}
+    publication_invocations = report.get("publication_invocations_by_slot")
+    if type(publication_invocations) is not dict:
+        publication_invocations = {}
+    lifecycle_by_invocation = report.get("lifecycle_events_by_invocation")
+    if type(lifecycle_by_invocation) is not dict:
+        lifecycle_by_invocation = {}
+    lifecycle_sequences = report.get("lifecycle_sequences_by_invocation")
+    if type(lifecycle_sequences) is not dict:
+        lifecycle_sequences = {}
     exact_window = (
         type(first_slot) is int and first_slot >= 0
         and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
@@ -537,6 +570,32 @@ def runtime_acceptance(report):
                 and type(digests[0]) is str
                 and re.fullmatch(r"[0-9a-f]{64}", digests[0]) is not None
                 for digests in publication_digests.values()
+            )
+        ),
+        "every_publication_has_clean_lifecycle": (
+            exact_window
+            and set(publication_invocations) == {
+                str(slot) for slot in range(first_slot, last_slot + 1)
+            }
+            and all(
+                type(invocations) is list
+                and len(invocations) == 1
+                and type(invocations[0]) is str
+                and lifecycle_by_invocation.get(invocations[0]) == {
+                    "RESERVED": len(RECEIPTS),
+                    "CREATED": len(RECEIPTS),
+                    "CLEANED": len(RECEIPTS),
+                }
+                and type(lifecycle_sequences.get(invocations[0])) is dict
+                and len(lifecycle_sequences[invocations[0]]) == len(RECEIPTS)
+                and all(
+                    type(database) is str
+                    and TEMPORARY_DATABASE.fullmatch(database) is not None
+                    and actions == ["RESERVED", "CREATED", "CLEANED"]
+                    for database, actions
+                    in lifecycle_sequences[invocations[0]].items()
+                )
+                for invocations in publication_invocations.values()
             )
         ),
         "no_overlap_refusals": (

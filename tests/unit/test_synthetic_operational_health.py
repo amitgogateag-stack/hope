@@ -435,6 +435,55 @@ def test_failed_lifecycle_preserves_created_database_oid_evidence():
     assert result["tracked_interrupted_database_oids"] == {name: 77}
 
 
+def test_publication_is_bound_to_its_exact_lifecycle_event_counts():
+    invocation = "runtime-invocation"
+    timestamp = str(10 * 300 * 1_000_000)
+    name = "hope_lab_chain_" + "9" * 32
+    events = [
+        {"lifecycle": "RESERVED", "database": name},
+        {"lifecycle": "CREATED", "database": name, "oid": 77},
+        {"lifecycle": "CLEANED", "database": name},
+        journal_event(state="CURRENT", slot=10, publication_sha256="a" * 64),
+    ]
+    entries = [
+        {"MESSAGE": json.dumps(event), "_SYSTEMD_INVOCATION_ID": invocation,
+         "__REALTIME_TIMESTAMP": timestamp}
+        for event in events
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["publication_invocations_by_slot"] == {"10": [invocation]}
+    assert result["lifecycle_events_by_invocation"] == {
+        invocation: {"RESERVED": 1, "CREATED": 1, "CLEANED": 1},
+    }
+    assert result["lifecycle_sequences_by_invocation"] == {
+        invocation: {name: ["RESERVED", "CREATED", "CLEANED"]},
+    }
+
+
+def test_unknown_lifecycle_event_cannot_hide_interrupted_creation():
+    name = "hope_lab_chain_" + "a" * 32
+    invocation = "runtime-invocation"
+    timestamp = str(10 * 300 * 1_000_000)
+    events = [
+        {"lifecycle": "CREATED", "database": name, "oid": 77},
+        {"lifecycle": "UNKNOWN", "database": name},
+        journal_event(state="FAILED", slot=10, code="INTERRUPTED"),
+    ]
+    entries = [
+        {"MESSAGE": json.dumps(event), "_SYSTEMD_INVOCATION_ID": invocation,
+         "__REALTIME_TIMESTAMP": timestamp}
+        for event in events
+    ]
+
+    result = summarize(entries, 10, 10)
+
+    assert result["tracked_interrupted_databases"] == [name]
+    assert result["tracked_interrupted_database_oids"] == {name: 77}
+    assert result["lifecycle_events_observed"] == {"CREATED": 1}
+
+
 def test_one_failed_invocation_retains_all_distinct_teardown_names():
     first = "hope_lab_chain_" + "1" * 32
     second = "hope_lab_chain_" + "2" * 32
@@ -567,6 +616,22 @@ def acceptable_runtime():
         "publication_sha256_by_slot": {
             str(slot): [publication_sha256] for slot in range(100, 388)
         },
+        "publication_invocations_by_slot": {
+            str(slot): [f"runtime-{slot}"] for slot in range(100, 388)
+        },
+        "lifecycle_events_by_invocation": {
+            f"runtime-{slot}": {"RESERVED": 6, "CREATED": 6, "CLEANED": 6}
+            for slot in range(100, 388)
+        },
+        "lifecycle_sequences_by_invocation": {
+            f"runtime-{slot}": {
+                "hope_lab_chain_" + f"{slot:028x}{case:04x}": [
+                    "RESERVED", "CREATED", "CLEANED",
+                ]
+                for case in range(6)
+            }
+            for slot in range(100, 388)
+        },
         "database_growth_bytes": 0,
         "disk_growth_kib": 0,
         "inventory_topology_valid": True,
@@ -628,6 +693,9 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
         (lambda value: value.update(publication_slot_mismatches=[{
             "publication_slot": 100, "observed_slot": 101,
         }]), "publication_slots_match_journal"),
+        (lambda value: value["lifecycle_events_by_invocation"]["runtime-100"].update(
+            CLEANED=5
+        ), "every_publication_has_clean_lifecycle"),
         (lambda value: value["timer"].update(UnitFileState="disabled"),
          "timer_active_waiting_enabled"),
     ],
@@ -714,6 +782,28 @@ def test_acceptance_binds_final_publication_bytes_to_final_journal_event():
 
     assert result["status"] == "FAIL_CLOSED"
     assert "final_publication_journal_bound" in result["failed_checks"]
+
+
+def test_acceptance_rejects_cleanup_failure_even_after_six_cleanups():
+    report = acceptable_runtime()
+    report["lifecycle_events_by_invocation"]["runtime-100"]["CLEANUP_FAILED"] = 1
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
+
+
+def test_acceptance_requires_six_distinct_ordered_database_lifecycles():
+    report = acceptable_runtime()
+    sequences = report["lifecycle_sequences_by_invocation"]["runtime-100"]
+    sequences.pop(next(iter(sequences)))
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
+
 
 @pytest.mark.parametrize("field,check", [
     ("database_growth_bytes", "no_database_growth"),
