@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,16 +34,24 @@ def wait_until_ready(expected_assets, timeout=30, *, opener=None,
     while (remaining := deadline - clock()) > 0:
         try:
             page = read(opener, "/")
+            for route, expected in expected_assets.items():
+                asset = page if route == "/" else read(opener, route)
+                if hashlib.sha256(asset).digest() != expected:
+                    raise ValueError(f"unexpected clean dashboard asset: {route}")
+            publication = publication_status(
+                json.loads(read(opener, "/current.json")), epoch()
+            )
+        except HTTPError as error:
+            if error.code != 503:
+                raise
+            error.close()
+            sleep(min(0.1, remaining))
+            continue
         except URLError as error:
             if not isinstance(error.reason, ConnectionRefusedError):
                 raise
             sleep(min(0.1, remaining))
             continue
-        for route, expected in expected_assets.items():
-            asset = page if route == "/" else read(opener, route)
-            if hashlib.sha256(asset).digest() != expected:
-                raise ValueError(f"unexpected clean dashboard asset: {route}")
-        publication = publication_status(json.loads(read(opener, "/current.json")), epoch())
         if (publication["state"] != "CURRENT" or publication["integrity_valid"] is not True
                 or not 0 <= publication["age_seconds"] <= MAX_PUBLICATION_AGE_SECONDS):
             raise ValueError("clean dashboard publication is invalid or stale")
