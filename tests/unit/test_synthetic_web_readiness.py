@@ -22,8 +22,10 @@ SPEC.loader.exec_module(readiness)
 
 
 class Response:
-    def __init__(self, payload):
+    def __init__(self, payload, headers, status=200):
         self.payload = payload
+        self.headers = headers
+        self.status = status
 
     def __enter__(self):
         return self
@@ -34,12 +36,17 @@ class Response:
     def read(self, _limit):
         return self.payload
 
+    def getheader(self, name):
+        return self.headers.get(name)
+
 
 class Opener:
-    def __init__(self, payloads, failures=0, errors=()):
+    def __init__(self, payloads, failures=0, errors=(), headers=None, statuses=None):
         self.payloads = payloads
         self.failures = failures
         self.errors = list(errors)
+        self.headers = headers or {}
+        self.statuses = statuses or {}
         self.routes = []
 
     def open(self, url, timeout):
@@ -53,7 +60,8 @@ class Opener:
         if self.failures:
             self.failures -= 1
             raise URLError(ConnectionRefusedError())
-        return Response(self.payloads[route])
+        headers = self.headers.get(route, readiness.EXPECTED_RESPONSE_HEADERS[route])
+        return Response(self.payloads[route], headers, self.statuses.get(route, 200))
 
 
 ASSETS = {
@@ -183,6 +191,42 @@ def test_non_503_http_failure_is_not_retried(status):
 
     assert observed.value.code == status
     assert opener.routes == ["/"]
+
+
+@pytest.mark.parametrize("route", ("/", "/runtime.js", "/synthetic.js", "/current.json"))
+def test_any_wrong_content_type_fails_closed(monkeypatch, route):
+    monkeypatch.setattr(readiness, "publication_status", verified)
+    headers = dict(readiness.EXPECTED_RESPONSE_HEADERS[route])
+    headers["Content-Type"] = "application/octet-stream"
+
+    with pytest.raises(ValueError, match="unexpected clean dashboard header"):
+        readiness.wait_until_ready(
+            EXPECTED, opener=Opener(
+                {**ASSETS, "/current.json": PUBLICATION}, headers={route: headers},
+            ), clock=lambda: 0, epoch=lambda: 1, sleep=lambda _seconds: None,
+        )
+
+
+@pytest.mark.parametrize("name", tuple(readiness.COMMON_HEADERS))
+def test_any_missing_security_header_fails_closed(name):
+    headers = dict(readiness.EXPECTED_RESPONSE_HEADERS["/"])
+    del headers[name]
+
+    with pytest.raises(ValueError, match="unexpected clean dashboard header"):
+        readiness.wait_until_ready(
+            EXPECTED, opener=Opener(
+                {**ASSETS, "/current.json": PUBLICATION}, headers={"/": headers},
+            ), clock=lambda: 0, epoch=lambda: 1, sleep=lambda _seconds: None,
+        )
+
+
+def test_successful_non_200_response_fails_closed():
+    with pytest.raises(ValueError, match="unexpected clean dashboard status"):
+        readiness.wait_until_ready(
+            EXPECTED, opener=Opener(
+                {**ASSETS, "/current.json": PUBLICATION}, statuses={"/": 204},
+            ), clock=lambda: 0, epoch=lambda: 1, sleep=lambda _seconds: None,
+        )
 
 
 @pytest.mark.parametrize("route", ("/", "/runtime.js", "/synthetic.js"))
