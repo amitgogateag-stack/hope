@@ -159,6 +159,23 @@ def test_user_invocation_field_cannot_supply_runtime_event_provenance():
     }]
 
 
+@pytest.mark.parametrize("stamp", [None, True, 3000000000, "", "not-a-time", "1" * 21])
+def test_invalid_journal_timestamp_is_reported_without_crashing(stamp):
+    result = summarize([{
+        "MESSAGE": json.dumps(journal_event(
+            state="CURRENT", slot=10, publication_sha256="a" * 64
+        )),
+        "_SYSTEMD_INVOCATION_ID": "runtime",
+        "__REALTIME_TIMESTAMP": stamp,
+    }], 10, 10)
+
+    assert result["successful_slots"] == 0
+    assert result["slots_without_success"] == [10]
+    assert result["invalid_journal_timestamps"] == [{
+        "timestamp_type": type(stamp).__name__,
+    }]
+
+
 def test_systemd_manager_failure_requires_pid1_unit_provenance():
     base = {
         "MESSAGE": "Failed with result 'exit-code'",
@@ -523,6 +540,7 @@ def acceptable_runtime():
         "duplicate_publications": 0,
         "reused_publication_invocations": {},
         "untrusted_runtime_events": [],
+        "invalid_journal_timestamps": [],
         "invalid_publication_events": [],
         "publication_slot_mismatches": [],
         "overlap_refusals": 0,
@@ -587,6 +605,9 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
         (lambda value: value.update(untrusted_runtime_events=[{
             "state": "CURRENT", "observed_slot": 100,
         }]), "trusted_runtime_event_provenance"),
+        (lambda value: value.update(invalid_journal_timestamps=[{
+            "timestamp_type": "str",
+        }]), "valid_journal_timestamps"),
         (lambda value: value.update(publication_slot_mismatches=[{
             "publication_slot": 100, "observed_slot": 101,
         }]), "publication_slots_match_journal"),
