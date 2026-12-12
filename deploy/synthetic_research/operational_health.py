@@ -579,6 +579,21 @@ def runtime_acceptance(report):
             and all(type(oid) is int and oid > 0 for oid in created_oids.values())
             and len(set(created_oids.values())) == len(RECEIPTS)
         )
+
+    publication_identities = []
+    for invocations in publication_invocations.values():
+        if (
+            type(invocations) is not list or len(invocations) != 1
+            or type(invocations[0]) is not str
+        ):
+            continue
+        snapshots = lifecycle_at_publication.get(invocations[0])
+        if type(snapshots) is not list or len(snapshots) != 1:
+            continue
+        snapshot = snapshots[0]
+        if type(snapshot) is not dict or type(snapshot.get("created_oids")) is not dict:
+            continue
+        publication_identities.extend(snapshot["created_oids"].items())
     exact_window = (
         type(first_slot) is int and first_slot >= 0
         and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
@@ -653,6 +668,21 @@ def runtime_acceptance(report):
                 )
                 for invocations in publication_invocations.values()
             )
+        ),
+        "unique_database_identities_across_window": (
+            exact_window
+            and len(publication_identities) == ACCEPTANCE_SLOTS * len(RECEIPTS)
+            and all(
+                type(database) is str
+                and TEMPORARY_DATABASE.fullmatch(database) is not None
+                and type(oid) is int
+                and oid > 0
+                for database, oid in publication_identities
+            )
+            and len({database for database, _oid in publication_identities})
+            == len(publication_identities)
+            and len({oid for _database, oid in publication_identities})
+            == len(publication_identities)
         ),
         "no_overlap_refusals": (
             type(report.get("overlap_refusals")) is int

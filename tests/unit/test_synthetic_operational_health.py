@@ -901,6 +901,57 @@ def test_acceptance_requires_created_oids_before_publication():
     assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
 
 
+@pytest.mark.parametrize("reuse", ["database", "oid"])
+def test_acceptance_rejects_database_identity_reuse_across_slots(reuse):
+    report = acceptable_runtime()
+    first = report["lifecycle_at_publication_by_invocation"]["runtime-100"][0]
+    second = report["lifecycle_at_publication_by_invocation"]["runtime-101"][0]
+    first_database, first_oid = next(iter(first["created_oids"].items()))
+    second_database = next(iter(second["created_oids"]))
+
+    if reuse == "database":
+        second_actions = second["sequences"].pop(second_database)
+        second_oid = second["created_oids"].pop(second_database)
+        second["sequences"][first_database] = second_actions
+        second["created_oids"][first_database] = second_oid
+        final_actions = report["lifecycle_sequences_by_invocation"]["runtime-101"].pop(
+            second_database
+        )
+        final_oid = report["lifecycle_created_oids_by_invocation"]["runtime-101"].pop(
+            second_database
+        )
+        report["lifecycle_sequences_by_invocation"]["runtime-101"][first_database] = (
+            final_actions
+        )
+        report["lifecycle_created_oids_by_invocation"]["runtime-101"][first_database] = (
+            final_oid
+        )
+    else:
+        second["created_oids"][second_database] = first_oid
+        report["lifecycle_created_oids_by_invocation"]["runtime-101"][second_database] = (
+            first_oid
+        )
+
+    result = runtime_acceptance(report)
+
+    assert result["checks"]["every_publication_has_clean_lifecycle"] is True
+    assert result["status"] == "FAIL_CLOSED"
+    assert "unique_database_identities_across_window" in result["failed_checks"]
+
+
+def test_acceptance_fails_closed_on_unhashable_database_oid_evidence():
+    report = acceptable_runtime()
+    snapshot = report["lifecycle_at_publication_by_invocation"]["runtime-100"][0]
+    database = next(iter(snapshot["created_oids"]))
+    snapshot["created_oids"][database] = []
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert "every_publication_has_clean_lifecycle" in result["failed_checks"]
+    assert "unique_database_identities_across_window" in result["failed_checks"]
+
+
 @pytest.mark.parametrize("field,check", [
     ("database_growth_bytes", "no_database_growth"),
     ("disk_growth_kib", "no_cluster_disk_growth"),
