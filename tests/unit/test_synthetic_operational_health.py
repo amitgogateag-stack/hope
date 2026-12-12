@@ -144,6 +144,37 @@ def test_one_invocation_cannot_publish_multiple_scheduled_slots():
     }
 
 
+def test_user_invocation_field_cannot_supply_runtime_event_provenance():
+    result = summarize([{
+        "MESSAGE": json.dumps(journal_event(
+            state="CURRENT", slot=10, publication_sha256="a" * 64
+        )),
+        "INVOCATION_ID": "application-supplied",
+        "__REALTIME_TIMESTAMP": "3000000000",
+    }], 10, 10)
+
+    assert result["successful_slots"] == 0
+    assert result["untrusted_runtime_events"] == [{
+        "state": "CURRENT", "observed_slot": 10,
+    }]
+
+
+def test_systemd_manager_failure_requires_pid1_unit_provenance():
+    base = {
+        "MESSAGE": "Failed with result 'exit-code'",
+        "INVOCATION_ID": "manager",
+        "__REALTIME_TIMESTAMP": "3000000000",
+    }
+
+    assert summarize([base], 10, 10)["failed_invocations"] == 0
+    assert summarize([{**base, "_PID": "1"}], 10, 10)["failed_invocations"] == 0
+    result = summarize([{**base, "_PID": "1", "UNIT": UNIT}], 10, 10)
+    assert result["failed_invocations"] == 1
+    assert result["failures"] == {
+        "manager": {"slot": 10, "reason": "exit-code"},
+    }
+
+
 def test_resource_accounting_binds_to_a_single_publication_and_trusted_manager_record():
     publication_row = {
         "MESSAGE": json.dumps(journal_event(state="CURRENT", slot=10)),
@@ -491,6 +522,7 @@ def acceptable_runtime():
         "unaccounted_slots": [],
         "duplicate_publications": 0,
         "reused_publication_invocations": {},
+        "untrusted_runtime_events": [],
         "invalid_publication_events": [],
         "publication_slot_mismatches": [],
         "overlap_refusals": 0,
@@ -552,6 +584,9 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
         (lambda value: value.update(reused_publication_invocations={
             "reused-runtime": [100, 101],
         }), "one_publication_slot_per_invocation"),
+        (lambda value: value.update(untrusted_runtime_events=[{
+            "state": "CURRENT", "observed_slot": 100,
+        }]), "trusted_runtime_event_provenance"),
         (lambda value: value.update(publication_slot_mismatches=[{
             "publication_slot": 100, "observed_slot": 101,
         }]), "publication_slots_match_journal"),
