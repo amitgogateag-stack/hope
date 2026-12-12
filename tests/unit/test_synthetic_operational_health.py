@@ -123,6 +123,27 @@ def test_delayed_or_replayed_publication_does_not_fill_an_earlier_slot():
     }]
 
 
+def test_one_invocation_cannot_publish_multiple_scheduled_slots():
+    entries = [
+        {
+            "MESSAGE": json.dumps(journal_event(
+                state="CURRENT", slot=slot, publication_sha256=str(slot) * 64
+            )),
+            "_SYSTEMD_INVOCATION_ID": "reused-runtime",
+            "__REALTIME_TIMESTAMP": str(slot * 300 * 1_000_000),
+        }
+        for slot in (1, 2)
+    ]
+
+    result = summarize(entries, 1, 2)
+
+    assert result["successful_slots"] == 2
+    assert result["duplicate_publications"] == 0
+    assert result["reused_publication_invocations"] == {
+        "reused-runtime": [1, 2],
+    }
+
+
 def test_resource_accounting_binds_to_a_single_publication_and_trusted_manager_record():
     publication_row = {
         "MESSAGE": json.dumps(journal_event(state="CURRENT", slot=10)),
@@ -469,6 +490,7 @@ def acceptable_runtime():
         "failed_invocations": 0,
         "unaccounted_slots": [],
         "duplicate_publications": 0,
+        "reused_publication_invocations": {},
         "invalid_publication_events": [],
         "publication_slot_mismatches": [],
         "overlap_refusals": 0,
@@ -527,6 +549,9 @@ def test_complete_clean_window_passes_only_synthetic_runtime_acceptance():
          "control_database_quiescent"),
         (lambda value: value.update(invalid_publication_events=[{"slot_type": "bool"}]),
          "no_invalid_publication_events"),
+        (lambda value: value.update(reused_publication_invocations={
+            "reused-runtime": [100, 101],
+        }), "one_publication_slot_per_invocation"),
         (lambda value: value.update(publication_slot_mismatches=[{
             "publication_slot": 100, "observed_slot": 101,
         }]), "publication_slots_match_journal"),
