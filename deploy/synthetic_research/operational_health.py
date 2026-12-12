@@ -48,15 +48,23 @@ def summarize(entries, first, last):
     overlap = 0
     invalid_publications = []
     publication_slot_mismatches = []
+    untrusted_runtime_events = []
     for row in entries:
         message = row.get("MESSAGE")
-        invocation = row.get("_SYSTEMD_INVOCATION_ID") or row.get("INVOCATION_ID")
-        if not isinstance(message, str) or not invocation:
+        trusted_invocation = row.get("_SYSTEMD_INVOCATION_ID")
+        if not isinstance(trusted_invocation, str) or not trusted_invocation:
+            trusted_invocation = None
+        manager_invocation = row.get("INVOCATION_ID")
+        if (
+            not isinstance(manager_invocation, str) or not manager_invocation
+            or row.get("_PID") != "1" or row.get("UNIT") != UNIT
+        ):
+            manager_invocation = None
+        if not isinstance(message, str):
             continue
         at = int(row["__REALTIME_TIMESTAMP"]) // 1_000_000
         if not first <= at // 300 <= last:
             continue
-        attempt = invocations.setdefault(invocation, {})
         prefixed = message.startswith(".{")
         try:
             event = json.loads(message[1:] if prefixed else message)
@@ -68,11 +76,24 @@ def summarize(entries, first, last):
                 "RESERVED", "CREATED", "CLEANED", "CLEANUP_FAILED", "RECOVERED",
             } or "state" in event:
                 event = None
-        if isinstance(event, dict):
+        runtime_event = (
+            isinstance(event, dict) and event.get("runtime_event") == RUNTIME_EVENT
+        )
+        if runtime_event and trusted_invocation is None:
+            untrusted_runtime_events.append({
+                "state": event.get("state"),
+                "observed_slot": at // 300,
+            })
+        if trusted_invocation is not None:
+            invocation = trusted_invocation
+            attempt = invocations.setdefault(invocation, {})
+        else:
+            invocation = None
+            attempt = None
+        if isinstance(event, dict) and invocation is not None:
             slot = event.get("slot")
             observed_slot = at // 300
             state = event.get("state")
-            runtime_event = event.get("runtime_event") == RUNTIME_EVENT
             if runtime_event and state == "CURRENT":
                 if type(slot) is not int:
                     invalid_publications.append({
@@ -106,12 +127,13 @@ def summarize(entries, first, last):
                 oid = event.get("oid")
                 if action == "CREATED" and type(oid) is int and oid > 0:
                     created_oids[(invocation, database)] = oid
-        db = DROP_ERROR.fullmatch(message)
-        if db:
+        db = DROP_ERROR.fullmatch(message) if attempt is not None else None
+        if db and attempt is not None:
             attempt.setdefault("failed_drops", []).append(db.group(1))
-        if "permission denied to terminate process" in message:
+        if attempt is not None and "permission denied to terminate process" in message:
             attempt["database_error"] = "permission_denied_to_terminate_process"
-        if "Failed with result '" in message:
+        if manager_invocation is not None and "Failed with result '" in message:
+            attempt = invocations.setdefault(manager_invocation, {})
             attempt.setdefault("slot", at // 300)
             attempt.setdefault("reason", message.split("Failed with result '", 1)[1].split("'", 1)[0])
     failed = {key: value for key, value in invocations.items() if value.get("reason")}
@@ -147,6 +169,7 @@ def summarize(entries, first, last):
         },
         "invalid_publication_events": invalid_publications,
         "publication_slot_mismatches": publication_slot_mismatches,
+        "untrusted_runtime_events": untrusted_runtime_events,
         "overlap_refusals": overlap, "failures": failed,
         "lifecycle_events_observed": dict(lifecycle),
         "tracked_interrupted_databases": sorted(
@@ -467,6 +490,7 @@ def runtime_acceptance(report):
         "one_publication_slot_per_invocation": (
             report.get("reused_publication_invocations") == {}
         ),
+        "trusted_runtime_event_provenance": report.get("untrusted_runtime_events") == [],
         "no_invalid_publication_events": report.get("invalid_publication_events") == [],
         "publication_slots_match_journal": report.get("publication_slot_mismatches") == [],
         "every_slot_has_publication_digest": (
