@@ -49,6 +49,7 @@ def summarize(entries, first, last):
     invalid_publications = []
     publication_slot_mismatches = []
     untrusted_runtime_events = []
+    invalid_journal_timestamps = []
     for row in entries:
         message = row.get("MESSAGE")
         trusted_invocation = row.get("_SYSTEMD_INVOCATION_ID")
@@ -62,7 +63,13 @@ def summarize(entries, first, last):
             manager_invocation = None
         if not isinstance(message, str):
             continue
-        at = int(row["__REALTIME_TIMESTAMP"]) // 1_000_000
+        stamp = row.get("__REALTIME_TIMESTAMP")
+        if not isinstance(stamp, str) or not re.fullmatch(r"[0-9]{1,20}", stamp):
+            invalid_journal_timestamps.append({
+                "timestamp_type": type(stamp).__name__,
+            })
+            continue
+        at = int(stamp) // 1_000_000
         if not first <= at // 300 <= last:
             continue
         prefixed = message.startswith(".{")
@@ -170,6 +177,7 @@ def summarize(entries, first, last):
         "invalid_publication_events": invalid_publications,
         "publication_slot_mismatches": publication_slot_mismatches,
         "untrusted_runtime_events": untrusted_runtime_events,
+        "invalid_journal_timestamps": invalid_journal_timestamps,
         "overlap_refusals": overlap, "failures": failed,
         "lifecycle_events_observed": dict(lifecycle),
         "tracked_interrupted_databases": sorted(
@@ -498,6 +506,7 @@ def runtime_acceptance(report):
             report.get("reused_publication_invocations") == {}
         ),
         "trusted_runtime_event_provenance": report.get("untrusted_runtime_events") == [],
+        "valid_journal_timestamps": report.get("invalid_journal_timestamps") == [],
         "no_invalid_publication_events": report.get("invalid_publication_events") == [],
         "publication_slots_match_journal": report.get("publication_slot_mismatches") == [],
         "every_slot_has_publication_digest": (
