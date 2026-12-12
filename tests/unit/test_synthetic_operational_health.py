@@ -605,6 +605,29 @@ def test_runtime_acceptance_fails_closed_on_observation_gap(mutate, failed):
     assert result["authorizes_paper"] is result["authorizes_live"] is False
 
 
+@pytest.mark.parametrize(
+    "field,value,failed",
+    [
+        ("failed_invocations", False, "no_failed_invocations"),
+        ("duplicate_publications", False, "no_duplicate_publications"),
+        ("overlap_refusals", False, "no_overlap_refusals"),
+        ("inventory_row_count", True, "clean_single_control_database"),
+        ("control_database_count", True, "clean_single_control_database"),
+        ("temporary_name_count", False, "clean_single_control_database"),
+        ("control_database_connections", False, "control_database_quiescent"),
+    ],
+)
+def test_runtime_acceptance_rejects_boolean_count_evidence(field, value, failed):
+    report = acceptable_runtime()
+    report[field] = value
+
+    result = runtime_acceptance(report)
+
+    assert result["status"] == "FAIL_CLOSED"
+    assert failed in result["failed_checks"]
+    assert result["authorizes_paper"] is result["authorizes_live"] is False
+
+
 def test_control_database_session_cannot_pass_clean_runtime_acceptance():
     report = acceptable_runtime()
     inventory = inventory_status([

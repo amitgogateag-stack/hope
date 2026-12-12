@@ -481,12 +481,19 @@ def runtime_acceptance(report):
     checks = {
         "full_24_hour_window": exact_window,
         "every_slot_published_once": (
-            report.get("successful_slots") == ACCEPTANCE_SLOTS
+            type(report.get("successful_slots")) is int
+            and report["successful_slots"] == ACCEPTANCE_SLOTS
             and report.get("slots_without_success") == []
         ),
-        "no_failed_invocations": report.get("failed_invocations") == 0,
+        "no_failed_invocations": (
+            type(report.get("failed_invocations")) is int
+            and report["failed_invocations"] == 0
+        ),
         "no_unaccounted_slots": report.get("unaccounted_slots") == [],
-        "no_duplicate_publications": report.get("duplicate_publications") == 0,
+        "no_duplicate_publications": (
+            type(report.get("duplicate_publications")) is int
+            and report["duplicate_publications"] == 0
+        ),
         "one_publication_slot_per_invocation": (
             report.get("reused_publication_invocations") == {}
         ),
@@ -506,7 +513,10 @@ def runtime_acceptance(report):
                 for digests in publication_digests.values()
             )
         ),
-        "no_overlap_refusals": report.get("overlap_refusals") == 0,
+        "no_overlap_refusals": (
+            type(report.get("overlap_refusals")) is int
+            and report["overlap_refusals"] == 0
+        ),
         "no_unsettled_failures": report.get("failures_in_unsettled_slots") == {},
         "current_authenticated_publication": (
             publication.get("state") == "CURRENT"
@@ -537,12 +547,16 @@ def runtime_acceptance(report):
             report.get("inventory_identity_matches_baseline") is True
         ),
         "clean_single_control_database": (
-            report.get("inventory_row_count") == 1
-            and report.get("control_database_count") == 1
-            and report.get("temporary_name_count") == 0
+            type(report.get("inventory_row_count")) is int
+            and report["inventory_row_count"] == 1
+            and type(report.get("control_database_count")) is int
+            and report["control_database_count"] == 1
+            and type(report.get("temporary_name_count")) is int
+            and report["temporary_name_count"] == 0
         ),
         "control_database_quiescent": (
-            report.get("control_database_connections") == 0
+            type(report.get("control_database_connections")) is int
+            and report["control_database_connections"] == 0
         ),
         "no_orphan_candidates": all(
             report.get(field) == [] for field in (
