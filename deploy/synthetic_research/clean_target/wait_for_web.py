@@ -13,6 +13,25 @@ from operational_health import MAX_PUBLICATION_AGE_SECONDS, publication_status
 from runtime import LIMIT, trusted_file
 
 BASE = "http://127.0.0.1:8798"
+CSP = (
+    "default-src 'none'; script-src 'self'; connect-src 'self'; "
+    "style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+)
+COMMON_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": CSP,
+}
+EXPECTED_RESPONSE_HEADERS = {
+    "/": {**COMMON_HEADERS, "Content-Type": "text/html; charset=utf-8"},
+    "/runtime.js": {
+        **COMMON_HEADERS, "Content-Type": "text/javascript; charset=utf-8",
+    },
+    "/synthetic.js": {
+        **COMMON_HEADERS, "Content-Type": "text/javascript; charset=utf-8",
+    },
+    "/current.json": {**COMMON_HEADERS, "Content-Type": "application/json"},
+}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -22,6 +41,11 @@ class NoRedirect(HTTPRedirectHandler):
 
 def read(o, route):
     with o.open(BASE + route, timeout=1) as response:
+        if response.status != 200:
+            raise ValueError(f"unexpected clean dashboard status: {route}")
+        for name, expected in EXPECTED_RESPONSE_HEADERS[route].items():
+            if response.getheader(name) != expected:
+                raise ValueError(f"unexpected clean dashboard header: {route} {name}")
         payload = response.read(LIMIT + 1)
     if len(payload) > LIMIT:
         raise ValueError("clean dashboard response too large")
