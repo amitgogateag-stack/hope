@@ -855,6 +855,19 @@ def test_acceptance_rejects_publication_digest_reuse_across_slots():
     assert "unique_publication_digest_per_slot" in result["failed_checks"]
 
 
+def test_acceptance_derives_publication_invocation_uniqueness_from_slot_map():
+    report = acceptable_runtime()
+    report["publication_invocations_by_slot"]["101"] = ["runtime-100"]
+    del report["lifecycle_at_publication_by_invocation"]["runtime-101"]
+
+    result = runtime_acceptance(report)
+
+    assert result["checks"]["one_publication_slot_per_invocation"] is True
+    assert result["checks"]["every_publication_has_clean_lifecycle"] is True
+    assert result["status"] == "FAIL_CLOSED"
+    assert "unique_publication_invocation_per_slot" in result["failed_checks"]
+
+
 def test_acceptance_rejects_cleanup_failure_even_after_six_cleanups():
     report = acceptable_runtime()
     report["lifecycle_events_by_invocation"]["runtime-100"]["CLEANUP_FAILED"] = 1
