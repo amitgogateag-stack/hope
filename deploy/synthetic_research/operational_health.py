@@ -64,6 +64,7 @@ def summarize(entries, first, last):
     lifecycle = Counter()
     lifecycle_by_invocation = defaultdict(Counter)
     lifecycle_sequences_by_invocation = defaultdict(lambda: defaultdict(list))
+    lifecycle_at_publication_by_invocation = defaultdict(list)
     lifecycle_by_database = {}
     created_oids = {}
     invocations = {}
@@ -140,6 +141,14 @@ def summarize(entries, first, last):
                     published[slot] += 1
                     publication_slots_by_invocation[invocation].add(slot)
                     publication_invocations_by_slot[slot].append(invocation)
+                    lifecycle_at_publication_by_invocation[invocation].append({
+                        "events": dict(lifecycle_by_invocation[invocation]),
+                        "sequences": {
+                            database: list(actions)
+                            for database, actions
+                            in lifecycle_sequences_by_invocation[invocation].items()
+                        },
+                    })
                     digest = event.get("publication_sha256")
                     if type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest):
                         publication_digests.setdefault(slot, []).append(digest)
@@ -208,6 +217,11 @@ def summarize(entries, first, last):
                 for database, actions in sorted(sequences.items())
             }
             for invocation, sequences in sorted(lifecycle_sequences_by_invocation.items())
+        },
+        "lifecycle_at_publication_by_invocation": {
+            invocation: snapshots
+            for invocation, snapshots
+            in sorted(lifecycle_at_publication_by_invocation.items())
         },
         "reused_publication_invocations": {
             invocation: sorted(slots)
@@ -529,6 +543,28 @@ def runtime_acceptance(report):
     lifecycle_sequences = report.get("lifecycle_sequences_by_invocation")
     if type(lifecycle_sequences) is not dict:
         lifecycle_sequences = {}
+    lifecycle_at_publication = report.get("lifecycle_at_publication_by_invocation")
+    if type(lifecycle_at_publication) is not dict:
+        lifecycle_at_publication = {}
+
+    def clean_lifecycle(events, sequences):
+        return (
+            type(events) is dict
+            and events == {
+                "RESERVED": len(RECEIPTS),
+                "CREATED": len(RECEIPTS),
+                "CLEANED": len(RECEIPTS),
+            }
+            and type(sequences) is dict
+            and len(sequences) == len(RECEIPTS)
+            and all(
+                type(database) is str
+                and TEMPORARY_DATABASE.fullmatch(database) is not None
+                and type(actions) is list
+                and actions == ["RESERVED", "CREATED", "CLEANED"]
+                for database, actions in sequences.items()
+            )
+        )
     exact_window = (
         type(first_slot) is int and first_slot >= 0
         and type(last_slot) is int and last_slot == first_slot + ACCEPTANCE_SLOTS - 1
@@ -577,23 +613,27 @@ def runtime_acceptance(report):
             and set(publication_invocations) == {
                 str(slot) for slot in range(first_slot, last_slot + 1)
             }
+            and set(lifecycle_at_publication) == {
+                invocations[0]
+                for invocations in publication_invocations.values()
+                if type(invocations) is list
+                and len(invocations) == 1
+                and type(invocations[0]) is str
+            }
             and all(
                 type(invocations) is list
                 and len(invocations) == 1
                 and type(invocations[0]) is str
-                and lifecycle_by_invocation.get(invocations[0]) == {
-                    "RESERVED": len(RECEIPTS),
-                    "CREATED": len(RECEIPTS),
-                    "CLEANED": len(RECEIPTS),
-                }
-                and type(lifecycle_sequences.get(invocations[0])) is dict
-                and len(lifecycle_sequences[invocations[0]]) == len(RECEIPTS)
-                and all(
-                    type(database) is str
-                    and TEMPORARY_DATABASE.fullmatch(database) is not None
-                    and actions == ["RESERVED", "CREATED", "CLEANED"]
-                    for database, actions
-                    in lifecycle_sequences[invocations[0]].items()
+                and clean_lifecycle(
+                    lifecycle_by_invocation.get(invocations[0]),
+                    lifecycle_sequences.get(invocations[0]),
+                )
+                and type(lifecycle_at_publication.get(invocations[0])) is list
+                and len(lifecycle_at_publication[invocations[0]]) == 1
+                and type(lifecycle_at_publication[invocations[0]][0]) is dict
+                and clean_lifecycle(
+                    lifecycle_at_publication[invocations[0]][0].get("events"),
+                    lifecycle_at_publication[invocations[0]][0].get("sequences"),
                 )
                 for invocations in publication_invocations.values()
             )
